@@ -3,6 +3,7 @@
     "pages/Onboarding",
     "pages/Settings",
     "pages/InfoPage",
+    "pages/PrivacyPolicy",
     "pages/ImePanel"
   ]
 }

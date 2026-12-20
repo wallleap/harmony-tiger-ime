@@ -309,6 +309,14 @@ struct Settings {
       });
   }
 
+  private openPrivacyPolicy(): void {
+    this.getUIContext().getRouter()
+      .pushUrl({ url: 'pages/PrivacyPolicy' })
+      .catch(() => {
+        this.showToast('无法打开隐私协议');
+      });
+  }
+
   private openExternal(url: string): void {
     try {
       this.uiContext().openLink(url, { appLinkingOnly: false }).catch(() => {
@@ -429,6 +437,16 @@ struct Settings {
                   padBottom: 8,
                   onTap: () => {
                     this.openInfo('privacy');
+                  }
+                })
+                this.RowDivider()
+                SettingsLinkRow({
+                  title: '隐私协议',
+                  subtitle: '在应用内查看完整的隐私政策',
+                  padTop: 8,
+                  padBottom: 8,
+                  onTap: () => {
+                    this.openPrivacyPolicy();
                   }
                 })
                 this.RowDivider()
