@@ -3,9 +3,9 @@ import {
   inputMethodEngine
 } from '@kit.IMEKit';
 import { display } from '@kit.ArkUI';
-import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { Action as InputAction, KeyCode, KeyEvent as InputKeyEvent } from '@kit.InputKit';
+import { Action as InputAction, inputDevice, KeyCode, KeyEvent as InputKeyEvent } from '@kit.InputKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   cancel as nativeCancel,
@@ -39,8 +39,15 @@ import {
   DEFAULT_MODEL_VIEW,
   DEFAULT_SETTINGS,
   DEFAULT_STATUS_VIEW,
+  EMPTY_FLOATING_TOOL_REQUEST,
   EMPTY_CURSOR,
   EMPTY_SNAPSHOT,
+  FLOATING_CANDIDATE_BAR_HEIGHT,
+  FLOATING_CANDIDATE_EXPANDED_HEIGHT,
+  FLOATING_TOOLBAR_WINDOW_HEIGHT,
+  FLOATING_TOOLBAR_WINDOW_WIDTH,
+  FloatingToolRequest,
+  FloatingToolbarPosition,
   ImeSettings,
   ModelView,
   normalizeSettings,
@@ -53,6 +60,9 @@ import {
   STORAGE_CONTROLLER,
   STORAGE_CURSOR,
   STORAGE_ENTER_ACTION_LABEL,
+  STORAGE_FLOATING_CANDIDATES_EXPANDED,
+  STORAGE_FLOATING_TOOL_REQUEST,
+  STORAGE_HAS_PHYSICAL_KEYBOARD,
   STORAGE_INIT_ERROR,
   STORAGE_INPUT_PATTERN,
   STORAGE_IS_2IN1,
@@ -67,7 +77,8 @@ import {
   STORAGE_SHIFT_LOCKED,
   STORAGE_SNAPSHOT,
   STORAGE_SOFT_SHIFT,
-  STORAGE_STATUS
+  STORAGE_STATUS,
+  STORAGE_TEMPORARY_SOFT_KEYBOARD
 } from './ImeTypes';
 import { ClipboardStore } from './ClipboardStore';
 import { ModelManager } from './ModelManager';
@@ -113,10 +124,16 @@ export function getImeController(): ImeController | null {
 }
 
 function errorText(error: Error): string {
-  if (error.message && error.message.length > 0) {
-    return error.message;
+  try {
+    const code = (error as BusinessError).code;
+    if (error.message && error.message.length > 0) {
+      return code === undefined ? error.message : `${code}: ${error.message}`;
+    }
+    const serialized = JSON.stringify(error);
+    return serialized && serialized.length > 0 ? serialized : 'unknown error';
+  } catch (_error) {
+    return 'unknown error';
   }
-  return JSON.stringify(error);
 }
 
 function emptyOutcome(): NativeKeyOutcome {
@@ -209,12 +226,36 @@ export class ImeController {
   private inputClient: inputMethodEngine.InputClient | null = null;
   private editorAttribute: inputMethodEngine.EditorAttribute | null = null;
   private panel: inputMethodEngine.Panel | null = null;
+  private toolbarPanel: inputMethodEngine.Panel | null = null;
   private panelFlag: number = -1;
   private softKeyboardLayoutKey: string = '';
   private darkKeyboard: boolean = false;
   private panelView: string = 'keyboard';
   private is2in1: boolean = false;
+  private hasPhysicalKeyboard: boolean = false;
+  private temporarySoftKeyboard: boolean = false;
+  private panelInitializing: boolean = false;
+  private toolbarPanelTask: Promise<inputMethodEngine.Panel | null> | null = null;
+  private inputDeviceRefreshSequence: number = 0;
+  private candidatePanelExpanded: boolean = false;
   private candidateShown: boolean = false;
+  private toolbarShown: boolean = false;
+  private toolbarPositionX: number = -1;
+  private toolbarPositionY: number = -1;
+  private toolbarDragOriginX: number = 0;
+  private toolbarDragOriginY: number = 0;
+  private toolbarDragStartPointerX: number = 0;
+  private toolbarDragStartPointerY: number = 0;
+  private toolbarMoveTargetX: number = 0;
+  private toolbarMoveTargetY: number = 0;
+  private toolbarMoving: boolean = false;
+  private toolbarNativeMoving: boolean = false;
+  private toolbarDragClamped: boolean = false;
+  private toolbarLayoutKey: string = '';
+  private toolbarSyncSequence: number = 0;
+  private toolbarRequestSequence: number = 0;
+  private toolbarRecoverSequence: number = 0;
+  private focusReconcileSequence: number = 0;
   private previewSupported: boolean = false;
   private previewActive: boolean = false;
   private fallbackPreviewLength: number = 0;
@@ -239,6 +280,8 @@ export class ImeController {
     keyboardController: inputMethodEngine.KeyboardController,
     inputClient: inputMethodEngine.InputClient
   ): void => {
+    hilog.info(DOMAIN, TAG, 'inputStart');
+    this.focusReconcileSequence++;
     this.keyboardController = keyboardController;
     this.inputClient = inputClient;
     this.localTarget = null;
@@ -271,9 +314,16 @@ export class ImeController {
       }
     }
     this.refreshStatus();
+    this.ensureFloatingToolbarVisible();
   };
 
   private readonly onInputStopCallback = (): void => {
+    hilog.info(DOMAIN, TAG, 'inputStop');
+    this.finishInputSession();
+  };
+
+  private finishInputSession(): void {
+    this.focusReconcileSequence++;
     this.localTarget = null;
     this.localLiteralMode = false;
     this.cleanupFallbackPreviewOnStop();
@@ -281,7 +331,7 @@ export class ImeController {
       try {
         nativeCancel(this.handle);
       } catch (error) {
-        hilog.warn(DOMAIN, TAG, 'cancel on inputStop failed: %{public}s', errorText(error as Error));
+        hilog.warn(DOMAIN, TAG, 'cancel on input finish failed: %{public}s', errorText(error as Error));
       }
     }
     this.keyboardController = null;
@@ -292,6 +342,10 @@ export class ImeController {
     this.undoDeleteHistory = [];
     this.activeDeleteRunText = '';
     this.deleteRunActive = false;
+    this.setTemporarySoftKeyboard(false);
+    this.hideFloatingToolbar().catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'hide floating toolbar failed: %{public}s', errorText(error));
+    });
     if (this.handle > 0) {
       const view = this.readSnapshotView();
       this.publishSnapshot(view);
@@ -299,6 +353,48 @@ export class ImeController {
     if (this.panelView !== this.basePanelView()) {
       this.setPanelView(this.basePanelView());
     }
+  }
+
+  private hasInputFocus(): boolean {
+    if (this.inputClient === null) {
+      return false;
+    }
+    try {
+      this.inputClient.getEditorAttributeSync();
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  private reconcileInputFocus(delayMs: number): void {
+    const sequence = ++this.focusReconcileSequence;
+    const check = (): void => {
+      if (this.destroyed || sequence !== this.focusReconcileSequence) {
+        return;
+      }
+      if (this.inputClient !== null && !this.hasInputFocus()) {
+        this.finishInputSession();
+      }
+    };
+    if (delayMs <= 0) {
+      check();
+      return;
+    }
+    setTimeout(check, delayMs);
+  }
+
+  private readonly onKeyboardHide = (): void => {
+    if (this.destroyed) {
+      return;
+    }
+    // 物理键盘候选模式下，输入框失焦时系统只下发 keyboardHide，不一定会回调 inputStop。
+    if (!this.temporarySoftKeyboard && !this.hasInputFocus()) {
+      this.finishInputSession();
+      return;
+    }
+    // 软键盘收起或切换窗口时焦点状态可能稍后才更新，延迟复核一次。
+    this.reconcileInputFocus(80);
   };
 
   private readonly onEditorAttributeChanged = (attribute: inputMethodEngine.EditorAttribute): void => {
@@ -313,10 +409,58 @@ export class ImeController {
     return this.handlePhysicalKey(event);
   };
 
+  private readonly onInputDeviceChanged = (event: inputDevice.DeviceListener): void => {
+    if (this.destroyed) {
+      return;
+    }
+    hilog.info(DOMAIN, TAG, 'input device changed: %{public}s %{public}d', event.type, event.deviceId);
+    this.refreshPhysicalKeyboardState().catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'refresh input device failed: %{public}s', errorText(error));
+    });
+  };
+
+  private readonly onPanelHide = (): void => {
+    if (this.destroyed || !this.temporarySoftKeyboard) {
+      return;
+    }
+    this.setTemporarySoftKeyboard(false);
+    if (this.isManagementView()) {
+      return;
+    }
+    if (!this.hasInputFocus()) {
+      this.finishInputSession();
+      return;
+    }
+    this.restoreCandidatePanelMode();
+  };
+
+  private readonly onToolbarPanelHide = (): void => {
+    hilog.info(DOMAIN, TAG, 'toolbar panel hide');
+    this.toolbarShown = false;
+    if (this.destroyed || !this.canShowFloatingToolbar()) {
+      return;
+    }
+    if (!this.hasInputFocus()) {
+      this.finishInputSession();
+      return;
+    }
+    this.scheduleToolbarRecovery();
+  };
+
+  private scheduleToolbarRecovery(): void {
+    const sequence = ++this.toolbarRecoverSequence;
+    setTimeout(() => {
+      if (this.destroyed || sequence !== this.toolbarRecoverSequence || !this.canShowFloatingToolbar()) {
+        return;
+      }
+      this.ensureFloatingToolbarVisible();
+    }, 120);
+  };
+
   private readonly onCursorContextChanged = (x: number, y: number, height: number): void => {
     this.cursor = { x: x, y: y, height: height, valid: true };
     AppStorage.setOrCreate(STORAGE_CURSOR, this.cursor);
-    if (this.is2in1 && this.panelView === 'candidate') {
+    if (this.hasActiveCandidatePanel() && this.panelView === 'candidate') {
       this.positionCandidatePanel().catch((error: Error) => {
         hilog.warn(DOMAIN, TAG, 'position candidate failed: %{public}s', errorText(error));
       });
@@ -348,7 +492,8 @@ export class ImeController {
     this.publishSettings();
     this.loadClipboardData();
     this.is2in1 = deviceInfo.deviceType === '2in1';
-    this.panelView = this.is2in1 ? 'candidate' : 'keyboard';
+    this.hasPhysicalKeyboard = false;
+    this.panelView = 'keyboard';
     AppStorage.setOrCreate(STORAGE_READY, false);
     AppStorage.setOrCreate(STORAGE_INIT_ERROR, '');
     AppStorage.setOrCreate(STORAGE_SNAPSHOT, EMPTY_SNAPSHOT);
@@ -356,6 +501,10 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_MODEL, DEFAULT_MODEL_VIEW);
     AppStorage.setOrCreate(STORAGE_SECURITY_FULL, false);
     AppStorage.setOrCreate(STORAGE_IS_2IN1, this.is2in1);
+    AppStorage.setOrCreate(STORAGE_HAS_PHYSICAL_KEYBOARD, false);
+    AppStorage.setOrCreate(STORAGE_TEMPORARY_SOFT_KEYBOARD, false);
+    AppStorage.setOrCreate(STORAGE_FLOATING_CANDIDATES_EXPANDED, false);
+    AppStorage.setOrCreate(STORAGE_FLOATING_TOOL_REQUEST, EMPTY_FLOATING_TOOL_REQUEST);
     AppStorage.setOrCreate(STORAGE_PANEL_VIEW, this.panelView);
     AppStorage.setOrCreate(STORAGE_SCHEME_NAME, schemeName(this.settings.schemeId));
     AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, EMPTY_KEYBOARD_INSETS);
@@ -369,6 +518,9 @@ export class ImeController {
     this.registerListeners();
     this.startClipboardMonitor();
     this.initializeEngine();
+    this.refreshPhysicalKeyboardState().catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'initial physical keyboard check failed: %{public}s', errorText(error));
+    });
     this.initializePanel().catch((error: Error) => {
       hilog.error(DOMAIN, TAG, 'panel initialization failed: %{public}s', errorText(error));
     });
@@ -377,6 +529,7 @@ export class ImeController {
 
   onDestroy(): void {
     this.destroyed = true;
+    this.focusReconcileSequence++;
     this.stopClipboardMonitor();
     this.unregisterListeners();
     if (this.handle > 0) {
@@ -390,11 +543,31 @@ export class ImeController {
     this.ready = false;
     if (this.panel !== null) {
       try {
+        this.panel.off('hide', this.onPanelHide);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'panel hide listener unregister failed: %{public}s', errorText(error as Error));
+      }
+      try {
         inputMethodEngine.getInputMethodAbility().destroyPanel(this.panel);
       } catch (error) {
         hilog.warn(DOMAIN, TAG, 'destroyPanel failed: %{public}s', errorText(error as Error));
       }
       this.panel = null;
+    }
+    if (this.toolbarPanel !== null) {
+      try {
+        this.toolbarPanel.off('hide', this.onToolbarPanelHide);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'toolbar hide listener unregister failed: %{public}s', errorText(error as Error));
+      }
+      try {
+        inputMethodEngine.getInputMethodAbility().destroyPanel(this.toolbarPanel);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'destroy toolbar panel failed: %{public}s', errorText(error as Error));
+      }
+      this.toolbarPanel = null;
+      this.toolbarShown = false;
+      this.toolbarLayoutKey = '';
     }
   }
 
@@ -806,8 +979,10 @@ export class ImeController {
     }
     this.panelView = view;
     AppStorage.setOrCreate(STORAGE_PANEL_VIEW, view);
-    if (this.is2in1 && this.panel !== null) {
-      this.applyPanelLayout().catch((error: Error) => {
+    if (this.panel !== null) {
+      const showFixedPanel = view === 'keyboard' &&
+        this.panelFlag !== inputMethodEngine.PanelFlag.FLG_FIXED;
+      this.applyPanelLayout(showFixedPanel).catch((error: Error) => {
         hilog.warn(DOMAIN, TAG, 'switch panel view failed: %{public}s', errorText(error));
       });
     }
@@ -819,7 +994,175 @@ export class ImeController {
   }
 
   basePanelView(): string {
-    return this.is2in1 ? 'candidate' : 'keyboard';
+    return this.hasActiveCandidatePanel() ? 'candidate' : 'keyboard';
+  }
+
+  showSoftKeyboard(): void {
+    if (!this.hasPhysicalKeyboard) {
+      return;
+    }
+    this.setCandidatePanelExpanded(false);
+    this.hideFloatingToolbar().catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'hide floating toolbar failed: %{public}s', errorText(error));
+    });
+    this.setTemporarySoftKeyboard(true);
+    this.setPanelView('keyboard');
+  }
+
+  openFloatingSettings(): void {
+    if (!this.hasActiveCandidatePanel()) {
+      return;
+    }
+    this.setCandidatePanelExpanded(false);
+    this.hideFloatingToolbar().catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'hide floating toolbar failed: %{public}s', errorText(error));
+    });
+    this.setPanelView('settings');
+  }
+
+  requestFloatingTool(action: string): void {
+    if (!this.hasPhysicalKeyboard) {
+      return;
+    }
+    this.showSoftKeyboard();
+    const request: FloatingToolRequest = {
+      id: ++this.toolbarRequestSequence,
+      action: action
+    };
+    AppStorage.setOrCreate(STORAGE_FLOATING_TOOL_REQUEST, request);
+  }
+
+  beginFloatingToolbarDrag(pointerXVp: number, pointerYVp: number): void {
+    if (this.toolbarPanel === null || !this.toolbarShown || this.destroyed) {
+      return;
+    }
+    this.toolbarDragOriginX = this.toolbarPositionX;
+    this.toolbarDragOriginY = this.toolbarPositionY;
+    this.toolbarDragStartPointerX = pointerXVp;
+    this.toolbarDragStartPointerY = pointerYVp;
+    this.toolbarNativeMoving = false;
+    this.toolbarDragClamped = false;
+    try {
+      this.toolbarPanel.startMoving();
+      this.toolbarNativeMoving = true;
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'toolbar startMoving failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  moveFloatingToolbarBy(pointerXVp: number, pointerYVp: number): void {
+    if (this.toolbarPanel === null || !this.toolbarShown || this.destroyed) {
+      return;
+    }
+    this.updateFloatingToolbarPosition(pointerXVp, pointerYVp);
+    if (this.toolbarNativeMoving || this.toolbarMoving) {
+      return;
+    }
+    this.toolbarMoving = true;
+    this.flushFloatingToolbarMove().catch((error: Error) => {
+      this.toolbarMoving = false;
+      hilog.warn(DOMAIN, TAG, 'move floating toolbar failed: %{public}s', errorText(error));
+    });
+  }
+
+  endFloatingToolbarDrag(pointerXVp?: number, pointerYVp?: number): void {
+    if (pointerXVp !== undefined && pointerYVp !== undefined) {
+      this.updateFloatingToolbarPosition(pointerXVp, pointerYVp);
+    }
+    const wasNativeMoving = this.toolbarNativeMoving;
+    this.toolbarNativeMoving = false;
+    if (this.toolbarPanel === null || !this.toolbarShown || this.destroyed) {
+      this.toolbarDragClamped = false;
+      return;
+    }
+    if (!wasNativeMoving) {
+      if (!this.toolbarMoving) {
+        this.toolbarMoving = true;
+        this.flushFloatingToolbarMove().catch((error: Error) => {
+          this.toolbarMoving = false;
+          hilog.warn(DOMAIN, TAG, 'settle floating toolbar failed: %{public}s', errorText(error));
+        });
+      }
+      this.toolbarDragClamped = false;
+      return;
+    }
+    if (!this.toolbarDragClamped) {
+      return;
+    }
+    this.toolbarDragClamped = false;
+    if (this.toolbarMoving) {
+      return;
+    }
+    this.toolbarMoving = true;
+    this.flushFloatingToolbarMove().catch((error: Error) => {
+      this.toolbarMoving = false;
+      hilog.warn(DOMAIN, TAG, 'settle floating toolbar failed: %{public}s', errorText(error));
+    });
+  }
+
+  private updateFloatingToolbarPosition(pointerXVp: number, pointerYVp: number): void {
+    const screen = display.getDefaultDisplaySync();
+    const density = screen.densityPixels > 0 ? screen.densityPixels : 1;
+    const width = Math.min(Math.round(FLOATING_TOOLBAR_WINDOW_WIDTH * density), screen.width);
+    const height = Math.min(Math.round(FLOATING_TOOLBAR_WINDOW_HEIGHT * density),
+      Math.floor(screen.height * 0.7));
+    const rawX = this.toolbarDragOriginX +
+      Math.round((pointerXVp - this.toolbarDragStartPointerX) * density);
+    const rawY = this.toolbarDragOriginY +
+      Math.round((pointerYVp - this.toolbarDragStartPointerY) * density);
+    const position = this.clampFloatingToolbarPosition(screen, width, height, rawX, rawY);
+    this.toolbarDragClamped = position.x !== rawX || position.y !== rawY;
+    this.toolbarPositionX = position.x;
+    this.toolbarPositionY = position.y;
+    this.toolbarMoveTargetX = position.x;
+    this.toolbarMoveTargetY = position.y;
+  }
+
+  private async flushFloatingToolbarMove(): Promise<void> {
+    while (this.toolbarPanel !== null && this.toolbarShown && !this.destroyed) {
+      const targetX = this.toolbarMoveTargetX;
+      const targetY = this.toolbarMoveTargetY;
+      await this.toolbarPanel.moveTo(targetX, targetY);
+      if (targetX === this.toolbarMoveTargetX && targetY === this.toolbarMoveTargetY) {
+        this.toolbarMoving = false;
+        return;
+      }
+    }
+    this.toolbarMoving = false;
+  }
+
+  setCandidatePanelExpanded(expanded: boolean): void {
+    if (this.candidatePanelExpanded === expanded) {
+      return;
+    }
+    this.candidatePanelExpanded = expanded;
+    AppStorage.setOrCreate(STORAGE_FLOATING_CANDIDATES_EXPANDED, expanded);
+    if (this.panel === null || !this.hasActiveCandidatePanel() || this.isManagementView()) {
+      return;
+    }
+    this.positionCandidatePanel().catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'resize candidate panel failed: %{public}s', errorText(error));
+    });
+  }
+
+  private restoreCandidatePanelMode(): void {
+    this.panelView = 'candidate';
+    AppStorage.setOrCreate(STORAGE_PANEL_VIEW, 'candidate');
+    if (this.panel === null || this.panelFlag === inputMethodEngine.PanelFlag.FLAG_CANDIDATE) {
+      return;
+    }
+    try {
+      this.panel.changeFlag(inputMethodEngine.PanelFlag.FLAG_CANDIDATE);
+      this.panelFlag = inputMethodEngine.PanelFlag.FLAG_CANDIDATE;
+      this.candidateShown = false;
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'restore candidate flag failed: %{public}s', errorText(error as Error));
+      return;
+    }
+    this.positionCandidatePanel().catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'restore candidate position failed: %{public}s', errorText(error));
+    });
+    this.ensureFloatingToolbarVisible();
   }
 
   backPanelView(): boolean {
@@ -829,6 +1172,11 @@ export class ImeController {
     }
     if (this.panelView === 'settings') {
       this.setPanelView(this.basePanelView());
+      return true;
+    }
+    if (this.temporarySoftKeyboard) {
+      this.setTemporarySoftKeyboard(false);
+      this.setPanelView('candidate');
       return true;
     }
     return false;
@@ -1412,6 +1760,7 @@ export class ImeController {
     ability.on('inputStart', this.onInputStartCallback);
     ability.on('inputStop', this.onInputStopCallback);
     ability.on('securityModeChange', this.onSecurityModeChanged);
+    ability.on('keyboardHide', this.onKeyboardHide);
 
     const keyboardDelegate = inputMethodEngine.getKeyboardDelegate();
     this.keyboardDelegate = keyboardDelegate;
@@ -1423,11 +1772,16 @@ export class ImeController {
       if (this.destroyed) {
         return;
       }
-      this.applyPanelLayout().catch((error: Error) => {
+      this.applyPanelLayout(false).catch((error: Error) => {
         hilog.warn(DOMAIN, TAG, 'display change layout failed: %{public}s', errorText(error));
       });
     };
     display.on('change', this.displayCallback);
+    try {
+      inputDevice.on('change', this.onInputDeviceChanged);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'input device listener register failed: %{public}s', errorText(error as Error));
+    }
   }
 
   private unregisterListeners(): void {
@@ -1436,6 +1790,7 @@ export class ImeController {
         this.inputMethodAbility.off('inputStart', this.onInputStartCallback);
         this.inputMethodAbility.off('inputStop', this.onInputStopCallback);
         this.inputMethodAbility.off('securityModeChange', this.onSecurityModeChanged);
+        this.inputMethodAbility.off('keyboardHide', this.onKeyboardHide);
       } catch (error) {
         hilog.warn(DOMAIN, TAG, 'ability unregister failed: %{public}s', errorText(error as Error));
       }
@@ -1458,6 +1813,11 @@ export class ImeController {
         hilog.warn(DOMAIN, TAG, 'display unregister failed: %{public}s', errorText(error as Error));
       }
       this.displayCallback = null;
+    }
+    try {
+      inputDevice.off('change', this.onInputDeviceChanged);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'input device listener unregister failed: %{public}s', errorText(error as Error));
     }
   }
 
@@ -1751,8 +2111,9 @@ export class ImeController {
   private publishSnapshot(view: SnapshotView): void {
     this.snapshot = view;
     AppStorage.setOrCreate(STORAGE_SNAPSHOT, view);
-    if (this.is2in1) {
+    if (this.hasPhysicalKeyboard) {
       this.updateCandidateVisibility();
+      this.ensureFloatingToolbarVisible();
     }
   }
 
@@ -1873,43 +2234,151 @@ export class ImeController {
   }
 
   private async initializePanel(): Promise<void> {
-    if (this.panel !== null) {
+    if (this.panel !== null || this.panelInitializing) {
       return;
     }
-    const panelFlag = this.is2in1
-      ? inputMethodEngine.PanelFlag.FLAG_CANDIDATE
-      : inputMethodEngine.PanelFlag.FLG_FIXED;
-    const info: inputMethodEngine.PanelInfo = {
-      type: inputMethodEngine.PanelType.SOFT_KEYBOARD,
-      flag: panelFlag
-    };
-    const panel = await inputMethodEngine.getInputMethodAbility().createPanel(this.context, info);
-    if (this.destroyed) {
-      try {
-        inputMethodEngine.getInputMethodAbility().destroyPanel(panel);
-      } catch (error) {
-        hilog.warn(DOMAIN, TAG, 'destroy late panel failed: %{public}s', errorText(error as Error));
+    this.panelInitializing = true;
+    try {
+      const panelFlag = inputMethodEngine.PanelFlag.FLG_FIXED;
+      const info: inputMethodEngine.PanelInfo = {
+        type: inputMethodEngine.PanelType.SOFT_KEYBOARD,
+        flag: panelFlag
+      };
+      const panel = await inputMethodEngine.getInputMethodAbility().createPanel(this.context, info);
+      if (this.destroyed || this.panel !== null) {
+        try {
+          inputMethodEngine.getInputMethodAbility().destroyPanel(panel);
+        } catch (error) {
+          hilog.warn(DOMAIN, TAG, 'destroy late panel failed: %{public}s', errorText(error as Error));
+        }
+        return;
       }
-      return;
+      await panel.setUiContent('pages/ImePanel');
+      if (this.destroyed || this.panel !== null) {
+        try {
+          inputMethodEngine.getInputMethodAbility().destroyPanel(panel);
+        } catch (error) {
+          hilog.warn(DOMAIN, TAG, 'destroy late panel failed: %{public}s', errorText(error as Error));
+        }
+        return;
+      }
+      this.panel = panel;
+      this.panelFlag = panelFlag;
+      try {
+        panel.on('hide', this.onPanelHide);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'panel hide listener register failed: %{public}s', errorText(error as Error));
+      }
+      await this.applyPanelLayout(false);
+    } finally {
+      this.panelInitializing = false;
     }
-    this.panel = panel;
-    this.panelFlag = panelFlag;
-    await panel.setUiContent('pages/ImePanel');
-    await this.applyPanelLayout();
   }
 
-  private async applyPanelLayout(): Promise<void> {
+  private async applyPanelLayout(showFixedPanel: boolean = false): Promise<void> {
     if (this.panel === null) {
       return;
     }
-    if (this.is2in1) {
-      if (this.isManagementView()) {
+    if (this.isManagementView()) {
+      if (this.hasActiveCandidatePanel()) {
         await this.showPcManagementPanel();
       } else {
-        await this.showPcCandidatePanel();
+        await this.showFixedKeyboardPanel(showFixedPanel);
       }
+    } else if (this.hasActiveCandidatePanel()) {
+      await this.showPcCandidatePanel();
     } else {
-      await this.applySoftKeyboardLayout();
+      await this.showFixedKeyboardPanel(showFixedPanel);
+    }
+  }
+
+  private hasActiveCandidatePanel(): boolean {
+    return this.hasPhysicalKeyboard && !this.temporarySoftKeyboard;
+  }
+
+  private setTemporarySoftKeyboard(value: boolean): void {
+    if (this.temporarySoftKeyboard === value) {
+      return;
+    }
+    this.temporarySoftKeyboard = value;
+    AppStorage.setOrCreate(STORAGE_TEMPORARY_SOFT_KEYBOARD, value);
+  }
+
+  private isPhysicalKeyboard(deviceId: number, device: inputDevice.InputDeviceData): boolean {
+    const virtual = deviceInfo.sdkApiVersion >= 23 && device.isVirtual === true;
+    if (!device.sources.includes('keyboard') || virtual) {
+      return false;
+    }
+    const name = device.name.toLowerCase();
+    if (name.includes('virtual') || name.includes('模拟')) {
+      return false;
+    }
+    try {
+      const keyboardType = inputDevice.getKeyboardTypeSync(deviceId);
+      if (keyboardType === inputDevice.KeyboardType.ALPHABETIC_KEYBOARD) {
+        return true;
+      }
+      if (keyboardType === inputDevice.KeyboardType.DIGITAL_KEYBOARD ||
+        keyboardType === inputDevice.KeyboardType.HANDWRITING_PEN ||
+        keyboardType === inputDevice.KeyboardType.REMOTE_CONTROL) {
+        return false;
+      }
+      const supported = inputDevice.supportKeysSync(deviceId, [KeyCode.KEYCODE_A, KeyCode.KEYCODE_SPACE]);
+      return supported.length === 2 && supported[0] && supported[1];
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'query keyboard type failed: %{public}s', errorText(error as Error));
+      return false;
+    }
+  }
+
+  private async refreshPhysicalKeyboardState(): Promise<void> {
+    const sequence = ++this.inputDeviceRefreshSequence;
+    try {
+      const deviceIds = await inputDevice.getDeviceList();
+      let hasKeyboard = false;
+      for (let index = 0; index < deviceIds.length; index++) {
+        try {
+          const device = inputDevice.getDeviceInfoSync(deviceIds[index]);
+          if (this.isPhysicalKeyboard(deviceIds[index], device)) {
+            hasKeyboard = true;
+            break;
+          }
+        } catch (error) {
+          hilog.warn(DOMAIN, TAG, 'getDeviceInfoSync failed: %{public}s', errorText(error as Error));
+        }
+      }
+      if (this.destroyed || sequence !== this.inputDeviceRefreshSequence) {
+        return;
+      }
+      this.applyPhysicalKeyboardState(hasKeyboard);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'getDeviceList failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  private applyPhysicalKeyboardState(hasKeyboard: boolean): void {
+    if (this.hasPhysicalKeyboard === hasKeyboard) {
+      return;
+    }
+    this.hasPhysicalKeyboard = hasKeyboard;
+    AppStorage.setOrCreate(STORAGE_HAS_PHYSICAL_KEYBOARD, hasKeyboard);
+    this.setTemporarySoftKeyboard(false);
+    hilog.info(DOMAIN, TAG, 'physical keyboard state: %{public}s', hasKeyboard ? 'true' : 'false');
+    if (this.isManagementView()) {
+      if (this.panel !== null) {
+        this.applyPanelLayout(false).catch((error: Error) => {
+          hilog.warn(DOMAIN, TAG, 'apply physical keyboard layout failed: %{public}s', errorText(error));
+        });
+      }
+      return;
+    }
+    const nextView = this.basePanelView();
+    if (this.panelView !== nextView) {
+      this.setPanelView(nextView);
+    } else if (this.panel !== null) {
+      this.applyPanelLayout(false).catch((error: Error) => {
+        hilog.warn(DOMAIN, TAG, 'apply physical keyboard layout failed: %{public}s', errorText(error));
+      });
     }
   }
 
@@ -2020,12 +2489,21 @@ export class ImeController {
     if (this.panel === null) {
       return;
     }
-    if (this.panelFlag !== inputMethodEngine.PanelFlag.FLAG_CANDIDATE) {
+    AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, EMPTY_KEYBOARD_INSETS);
+    const flagChanged = this.panelFlag !== inputMethodEngine.PanelFlag.FLAG_CANDIDATE;
+    if (flagChanged) {
       this.panel.changeFlag(inputMethodEngine.PanelFlag.FLAG_CANDIDATE);
       this.panelFlag = inputMethodEngine.PanelFlag.FLAG_CANDIDATE;
+      this.candidateShown = false;
+      try {
+        await this.panel.hide();
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'reset candidate visibility failed: %{public}s', errorText(error as Error));
+      }
     }
     await this.positionCandidatePanel();
     this.updateCandidateVisibility();
+    await this.showFloatingToolbarIfNeeded();
   }
 
   private async positionCandidatePanel(): Promise<void> {
@@ -2034,20 +2512,35 @@ export class ImeController {
     }
     const screen = display.getDefaultDisplaySync();
     const density = screen.densityPixels > 0 ? screen.densityPixels : 1;
-    const width = Math.min(Math.round(520 * density), screen.width);
-    const height = Math.min(Math.round(236 * density), Math.floor(screen.height * 0.45));
-    let x = Math.max(0, screen.width - width - Math.round(16 * density));
-    let y = Math.max(0, screen.height - height - Math.round(72 * density));
+    const margin = Math.round(8 * density);
+    const width = Math.min(Math.round(420 * density), Math.max(1, screen.width - 2 * margin));
+    const contentHeight = this.candidatePanelExpanded
+      ? FLOATING_CANDIDATE_EXPANDED_HEIGHT
+      : FLOATING_CANDIDATE_BAR_HEIGHT;
+    const height = Math.min(Math.round(contentHeight * density), Math.floor(screen.height * 0.6));
+    const maxX = Math.max(margin, screen.width - width - margin);
+    let x = maxX;
+    let y = Math.max(margin, screen.height - height - Math.round(132 * density));
     if (this.cursor.valid) {
       const gap = Math.round(10 * density);
-      const candidateX = Math.min(
-        Math.max(0, this.cursor.x),
-        Math.max(0, screen.width - width)
-      );
+      const candidateX = Math.min(Math.max(margin, this.cursor.x), maxX);
       const below = this.cursor.y + this.cursor.height + gap;
       const above = this.cursor.y - height - gap;
+      const belowFits = below + height <= screen.height - margin;
+      const aboveFits = above >= margin;
+      const cursorInLowerHalf = this.cursor.y + this.cursor.height > screen.height * 0.55;
       x = candidateX;
-      y = below + height <= screen.height ? below : Math.max(0, above);
+      if (aboveFits && (!belowFits || cursorInLowerHalf)) {
+        // Cursor context only exposes the caret line, not the full editor bounds.
+        // Prefer above the caret near the bottom so a multi-line input box is not covered.
+        y = above;
+      } else if (belowFits) {
+        y = below;
+      } else if (aboveFits) {
+        y = above;
+      } else {
+        y = Math.max(margin, screen.height - height - margin);
+      }
     }
     await this.panel.resize(width, height);
     await this.panel.moveTo(Math.round(x), Math.round(y));
@@ -2057,6 +2550,7 @@ export class ImeController {
     if (this.panel === null) {
       return;
     }
+    await this.hideFloatingToolbar();
     if (this.panelFlag !== inputMethodEngine.PanelFlag.FLG_FLOATING) {
       this.panel.changeFlag(inputMethodEngine.PanelFlag.FLG_FLOATING);
       this.panelFlag = inputMethodEngine.PanelFlag.FLG_FLOATING;
@@ -2073,11 +2567,38 @@ export class ImeController {
     this.candidateShown = true;
   }
 
+  private async showFixedKeyboardPanel(showPanel: boolean): Promise<void> {
+    const panel = this.panel;
+    if (panel === null) {
+      return;
+    }
+    await this.hideFloatingToolbar();
+    if (this.panelFlag !== inputMethodEngine.PanelFlag.FLG_FIXED) {
+      panel.changeFlag(inputMethodEngine.PanelFlag.FLG_FIXED);
+      this.panelFlag = inputMethodEngine.PanelFlag.FLG_FIXED;
+      this.softKeyboardLayoutKey = '';
+      this.candidateShown = false;
+    }
+    await this.applySoftKeyboardLayout();
+    if (showPanel && this.panel === panel) {
+      this.candidateShown = false;
+      await panel.show();
+    }
+  }
+
   private updateCandidateVisibility(): void {
-    if (!this.is2in1 || this.panel === null || this.isManagementView()) {
+    if (!this.hasActiveCandidatePanel() || this.panelFlag !== inputMethodEngine.PanelFlag.FLAG_CANDIDATE ||
+      this.panel === null || this.isManagementView()) {
       return;
     }
     const shouldShow = this.snapshot.raw.length > 0;
+    if (!shouldShow && this.candidatePanelExpanded) {
+      this.candidatePanelExpanded = false;
+      AppStorage.setOrCreate(STORAGE_FLOATING_CANDIDATES_EXPANDED, false);
+      this.positionCandidatePanel().catch((error: Error) => {
+        hilog.warn(DOMAIN, TAG, 'reset candidate size failed: %{public}s', errorText(error));
+      });
+    }
     if (shouldShow && !this.candidateShown) {
       this.candidateShown = true;
       this.panel.show().catch((error: Error) => {
@@ -2090,6 +2611,154 @@ export class ImeController {
         hilog.warn(DOMAIN, TAG, 'candidate hide failed: %{public}s', errorText(error));
       });
     }
+  }
+
+  private ensureFloatingToolbarVisible(): void {
+    if (!this.canShowFloatingToolbar() || (this.toolbarPanel !== null && this.toolbarShown)) {
+      return;
+    }
+    this.showFloatingToolbarIfNeeded().catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'show floating toolbar failed: %{public}s', errorText(error));
+    });
+  }
+
+  private canShowFloatingToolbar(): boolean {
+    if (!this.hasPhysicalKeyboard || this.temporarySoftKeyboard || this.isManagementView()) {
+      return false;
+    }
+    // 物理键盘模式（手机、平板与 2-in-1）下，悬浮工具条仅在输入框聚焦时显示。
+    return this.keyboardController !== null;
+  }
+
+  private ensureToolbarPanel(): Promise<inputMethodEngine.Panel | null> {
+    if (this.toolbarPanel !== null) {
+      return Promise.resolve(this.toolbarPanel);
+    }
+    if (this.toolbarPanelTask !== null) {
+      return this.toolbarPanelTask;
+    }
+    const task = this.createToolbarPanel();
+    this.toolbarPanelTask = task;
+    task.then(() => {
+      if (this.toolbarPanelTask === task) {
+        this.toolbarPanelTask = null;
+      }
+    }, () => {
+      if (this.toolbarPanelTask === task) {
+        this.toolbarPanelTask = null;
+      }
+    });
+    return task;
+  }
+
+  private async createToolbarPanel(): Promise<inputMethodEngine.Panel | null> {
+    try {
+      const info: inputMethodEngine.PanelInfo = {
+        type: inputMethodEngine.PanelType.STATUS_BAR
+      };
+      const panel = await inputMethodEngine.getInputMethodAbility().createPanel(this.context, info);
+      if (this.destroyed || this.toolbarPanel !== null) {
+        inputMethodEngine.getInputMethodAbility().destroyPanel(panel);
+        return this.toolbarPanel;
+      }
+      await panel.setUiContent('pages/FloatingToolbar');
+      if (this.destroyed || this.toolbarPanel !== null) {
+        inputMethodEngine.getInputMethodAbility().destroyPanel(panel);
+        return this.toolbarPanel;
+      }
+      this.toolbarPanel = panel;
+      try {
+        panel.on('hide', this.onToolbarPanelHide);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'toolbar hide listener register failed: %{public}s', errorText(error as Error));
+      }
+      return panel;
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'create floating toolbar panel failed: %{public}s', errorText(error as Error));
+      return null;
+    }
+  }
+
+  private async showFloatingToolbarIfNeeded(): Promise<void> {
+    if (!this.canShowFloatingToolbar() || this.destroyed) {
+      return;
+    }
+    const sequence = ++this.toolbarSyncSequence;
+    const panel = await this.ensureToolbarPanel();
+    if (panel === null || sequence !== this.toolbarSyncSequence || !this.canShowFloatingToolbar()) {
+      return;
+    }
+    const screen = display.getDefaultDisplaySync();
+    const density = screen.densityPixels > 0 ? screen.densityPixels : 1;
+    const width = Math.min(Math.round(FLOATING_TOOLBAR_WINDOW_WIDTH * density), screen.width);
+    const height = Math.min(Math.round(FLOATING_TOOLBAR_WINDOW_HEIGHT * density),
+      Math.floor(screen.height * 0.7));
+    const defaultX = Math.round((screen.width - width) / 2);
+    const defaultY = Math.max(0, screen.height - height - Math.round(132 * density));
+    const rawX = this.toolbarPositionX < 0 ? defaultX : this.toolbarPositionX;
+    const rawY = this.toolbarPositionY < 0 ? defaultY : this.toolbarPositionY;
+    const position = this.clampFloatingToolbarPosition(screen, width, height,
+      rawX, rawY);
+    const layoutKey = `${screen.width}:${screen.height}:${screen.rotation}:${density}`;
+    const needsLayout = this.toolbarLayoutKey !== layoutKey;
+    if (needsLayout) {
+      try {
+        await panel.resize(width, height);
+        await panel.moveTo(position.x, position.y);
+        this.toolbarLayoutKey = layoutKey;
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'layout floating toolbar failed: %{public}s', errorText(error as Error));
+      }
+    }
+    if (sequence !== this.toolbarSyncSequence || !this.canShowFloatingToolbar()) {
+      return;
+    }
+    this.toolbarPositionX = position.x;
+    this.toolbarPositionY = position.y;
+    this.toolbarMoveTargetX = position.x;
+    this.toolbarMoveTargetY = position.y;
+    if (!this.toolbarShown) {
+      this.toolbarShown = true;
+      try {
+        hilog.info(DOMAIN, TAG, 'show floating toolbar');
+        await panel.show();
+      } catch (error) {
+        this.toolbarShown = false;
+        hilog.warn(DOMAIN, TAG, 'show floating toolbar failed: %{public}s', errorText(error as Error));
+      }
+    }
+  }
+
+  private async hideFloatingToolbar(): Promise<void> {
+    this.toolbarRecoverSequence++;
+    this.toolbarSyncSequence++;
+    const panel = this.toolbarPanel;
+    if (panel === null || !this.toolbarShown) {
+      return;
+    }
+    this.toolbarShown = false;
+    try {
+      hilog.info(DOMAIN, TAG, 'hide floating toolbar');
+      await panel.hide();
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'hide floating toolbar failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  private clampFloatingToolbarPosition(
+    screen: display.Display,
+    width: number,
+    height: number,
+    rawX: number,
+    rawY: number
+  ): FloatingToolbarPosition {
+    const margin = 0;
+    const maxX = Math.max(margin, screen.width - width - margin);
+    const maxY = Math.max(margin, screen.height - height - margin);
+    return {
+      x: Math.max(margin, Math.min(Math.round(rawX), maxX)),
+      y: Math.max(margin, Math.min(Math.round(rawY), maxY))
+    };
   }
 
   private mapKeyCode(code: number): number {

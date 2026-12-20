@@ -10,6 +10,8 @@ export const STORAGE_SECURITY_FULL: string = 'imeSecurityFull';
 export const STORAGE_PANEL_VIEW: string = 'imePanelView';
 export const STORAGE_SCHEME_NAME: string = 'imeSchemeName';
 export const STORAGE_IS_2IN1: string = 'imeIs2in1';
+export const STORAGE_HAS_PHYSICAL_KEYBOARD: string = 'imeHasPhysicalKeyboard';
+export const STORAGE_TEMPORARY_SOFT_KEYBOARD: string = 'imeTemporarySoftKeyboard';
 export const STORAGE_SOFT_SHIFT: string = 'imeSoftShift';
 export const STORAGE_SHIFT_LOCKED: string = 'imeShiftLocked';
 export const STORAGE_PRIVATE_INPUT: string = 'imePrivateInput';
@@ -20,6 +22,26 @@ export const STORAGE_CONTROLLER: string = 'imeController';
 export const STORAGE_CLIPBOARD_ITEMS: string = 'imeClipboardItems';
 export const STORAGE_PHRASE_ITEMS: string = 'imePhraseItems';
 export const STORAGE_CLIPBOARD_AVAILABLE: string = 'imeClipboardAvailable';
+export const STORAGE_FLOATING_CANDIDATES_EXPANDED: string = 'imeFloatingCandidatesExpanded';
+export const STORAGE_FLOATING_TOOL_REQUEST: string = 'imeFloatingToolRequest';
+export const FLOATING_TOOLBAR_HEIGHT: number = 48;
+export const FLOATING_TOOLBAR_WIDTH: number = 261;
+export const FLOATING_TOOLBAR_WINDOW_WIDTH: number = 285;
+export const FLOATING_TOOLBAR_WINDOW_HEIGHT: number = 72;
+export const FLOATING_CANDIDATE_BAR_HEIGHT: number = 64;
+export const FLOATING_CANDIDATE_EXPANDED_HEIGHT: number = 252;
+
+export interface FloatingToolbarPosition {
+  x: number;
+  y: number;
+}
+
+export interface FloatingToolRequest {
+  id: number;
+  action: string;
+}
+
+export const EMPTY_FLOATING_TOOL_REQUEST: FloatingToolRequest = { id: 0, action: '' };
 
 export interface CandidateView {
   display: string;

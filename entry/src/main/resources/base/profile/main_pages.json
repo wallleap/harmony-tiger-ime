@@ -6,7 +6,8 @@
     "pages/ModelSettings",
     "pages/InfoPage",
     "pages/PrivacyPolicy",
-    "pages/ImePanel"
+    "pages/ImePanel",
+    "pages/FloatingToolbar"
   ]
 }
 
