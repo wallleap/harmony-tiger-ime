@@ -116,6 +116,7 @@ export interface LocalTextTarget {
 }
 
 export const STORAGE_INPUT_SESSION = 'imeInputSession';
+export const STORAGE_VOICE_CONTINUOUS = 'imeVoiceContinuous';
 export const EMPTY_KEYBOARD_INSETS: KeyboardPanelInsets = { extended: false, left: 0, right: 0, bottom: 0 };
 export const STORAGE_KEYBOARD_INSETS = 'imeKeyboardPanelInsets';
 const PORTRAIT_SOFT_KEYBOARD_HEIGHT = 278;
@@ -442,6 +443,13 @@ export class ImeController {
       this.finishInputSession();
       return;
     }
+    if (AppStorage.get<boolean>(STORAGE_VOICE_CONTINUOUS) === true) {
+      if (this.hasInputFocus()) {
+        this.stopVoice();
+      } else {
+        this.cancelVoice();
+      }
+    }
     // 软键盘收起或切换窗口时焦点状态可能稍后才更新，延迟复核一次。
     this.reconcileInputFocus(80);
   };
@@ -570,6 +578,7 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_CURSOR, EMPTY_CURSOR);
     AppStorage.setOrCreate(STORAGE_VOICE_TEXT, '');
     AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
+    AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, false);
     AppStorage.setOrCreate(STORAGE_VOICE_KEY_SAVED, this.voiceKeyStore.hasSavedKey());
     AppStorage.setOrCreate(STORAGE_VOICE_OPEN_KEY_ENTRY, 0);
     AppStorage.setOrCreate(STORAGE_VOICE_HOTWORDS, []);
@@ -2278,6 +2287,7 @@ export class ImeController {
         this.voiceExpectedCursor = -1;
         const newline = this.voiceNewlinePending;
         this.voiceNewlinePending = false;
+        AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, false);
         AppStorage.setOrCreate(STORAGE_VOICE_TEXT, '');
         AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
         AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
@@ -2345,8 +2355,20 @@ export class ImeController {
     return cursor >= lower && cursor <= upper;
   }
 
+  keepVoiceRecording(): boolean {
+    const state = AppStorage.get<string>(STORAGE_VOICE_STATE);
+    if (!this.voiceHoldActive || this.voicePhysicalTrigger || this.voice === null ||
+      (state !== 'connecting' && state !== 'recording')) {
+      return false;
+    }
+    this.voiceHoldActive = false;
+    AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, true);
+    return true;
+  }
+
   stopVoice(newline: boolean = false): void {
     this.voiceHoldActive = false;
+    AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, false);
     AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
     if (this.voice === null) {
       this.voiceNewlinePending = false;
@@ -2365,6 +2387,7 @@ export class ImeController {
     this.voiceHoldActive = false;
     this.voicePreflight = false;
     this.voiceNewlinePending = false;
+    AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, false);
     if (this.altVoiceTimer >= 0) {
       clearTimeout(this.altVoiceTimer);
       this.altVoiceTimer = -1;
@@ -2392,6 +2415,7 @@ export class ImeController {
   private cancelVoiceAfterEditorChange(): void {
     this.voiceSequence++;
     this.voiceNewlinePending = false;
+    AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, false);
     const voice = this.voice;
     this.voice = null;
     voice?.cancel();
@@ -2418,6 +2442,7 @@ export class ImeController {
   private cancelVoiceWithoutEditor(): void {
     this.voiceSequence++;
     this.voiceNewlinePending = false;
+    AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, false);
     const voice = this.voice;
     this.voice = null;
     voice?.cancel();
