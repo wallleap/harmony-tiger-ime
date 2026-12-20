@@ -7,7 +7,7 @@ export interface ImeScheme {
   resources: string[];
 }
 
-export const DEFAULT_SCHEME_ID: string = 'tiger_words';
+export const DEFAULT_SCHEME_ID: string = 'tiger_sentence';
 
 export const IME_SCHEMES: ImeScheme[] = [
   {

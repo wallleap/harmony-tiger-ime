@@ -82,11 +82,13 @@ import {
 } from './ImeTypes';
 import { ClipboardStore } from './ClipboardStore';
 import { ModelManager } from './ModelManager';
-import { DEFAULT_SCHEME_ID, findScheme, ImeScheme, normalizeSchemeId, schemeName } from './SchemeCatalog';
+import { findScheme, ImeScheme, normalizeSchemeId, schemeName } from './SchemeCatalog';
 import { SettingsStore } from './SettingsStore';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'TigerController';
+// The unprefixed journal and learning files predate scheme switching and belong to the original default scheme.
+const LEGACY_DATA_SCHEME_ID: string = 'tiger_words';
 
 export interface KeyboardPanelInsets {
   extended: boolean;
@@ -1693,7 +1695,7 @@ export class ImeController {
   }
 
   private userJournalPathFor(scheme: ImeScheme): string {
-    if (scheme.id === DEFAULT_SCHEME_ID) {
+    if (scheme.id === LEGACY_DATA_SCHEME_ID) {
       return `${this.configDirectory}/user-journal.txt`;
     }
     const directory = `${this.configDirectory}/schemes/${scheme.id}`;
@@ -1704,7 +1706,7 @@ export class ImeController {
   }
 
   private learningPathFor(scheme: ImeScheme): string {
-    if (scheme.id === DEFAULT_SCHEME_ID) {
+    if (scheme.id === LEGACY_DATA_SCHEME_ID) {
       return `${this.learningDirectory}/sentence-learning.tsv`;
     }
     const directory = `${this.learningDirectory}/schemes/${scheme.id}`;
