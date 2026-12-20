@@ -13,12 +13,16 @@ const TAG: string = 'TigerClipboardStore';
 export class ClipboardStore {
   private readonly clipboardPath: string;
   private readonly clipboardTemporaryPath: string;
+  private readonly clipboardShownPath: string;
+  private readonly clipboardShownTemporaryPath: string;
   private readonly phrasePath: string;
   private readonly phraseTemporaryPath: string;
 
   constructor(configDirectory: string) {
     this.clipboardPath = `${configDirectory}/clipboard.json`;
     this.clipboardTemporaryPath = `${configDirectory}/clipboard.json.tmp`;
+    this.clipboardShownPath = `${configDirectory}/clipboard-shown.json`;
+    this.clipboardShownTemporaryPath = `${configDirectory}/clipboard-shown.json.tmp`;
     this.phrasePath = `${configDirectory}/phrases.json`;
     this.phraseTemporaryPath = `${configDirectory}/phrases.json.tmp`;
   }
@@ -53,6 +57,33 @@ export class ClipboardStore {
 
   saveClipboard(items: ClipboardItemView[]): void {
     this.writeAtomically(this.clipboardTemporaryPath, this.clipboardPath, JSON.stringify(items));
+  }
+
+  loadShownClipboardIds(): string[] {
+    if (!fs.accessSync(this.clipboardShownPath)) {
+      return [];
+    }
+    try {
+      const parsed = JSON.parse(fs.readTextSync(this.clipboardShownPath)) as string[];
+      if (!Array.isArray(parsed)) {
+        return [];
+      }
+      const ids: string[] = [];
+      for (let index = 0; index < parsed.length; index++) {
+        const id = parsed[index];
+        if (typeof id === 'string' && id.length > 0) {
+          ids.push(id);
+        }
+      }
+      return ids;
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'Failed to read shown clipboard ids: %{public}s', JSON.stringify(error));
+      return [];
+    }
+  }
+
+  saveShownClipboardIds(ids: string[]): void {
+    this.writeAtomically(this.clipboardShownTemporaryPath, this.clipboardShownPath, JSON.stringify(ids));
   }
 
   loadPhrases(): PhraseItemView[] {

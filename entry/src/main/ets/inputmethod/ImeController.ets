@@ -1520,9 +1520,11 @@ export class ImeController {
   }
 
   markClipboardCandidateShown(id: string): void {
-    if (id.length > 0) {
-      this.clipboardCandidateShownIds.add(id);
+    if (id.length === 0 || this.clipboardCandidateShownIds.has(id)) {
+      return;
     }
+    this.clipboardCandidateShownIds.add(id);
+    this.saveClipboardShownIds();
   }
 
   commitPhraseItem(id: string): boolean {
@@ -1545,11 +1547,12 @@ export class ImeController {
 
   clearClipboard(): void {
     this.clipboardCandidateShownIds.clear();
-    if (this.clipboardItems.length === 0) {
-      return;
+    if (this.clipboardItems.length > 0) {
+      this.clipboardItems = [];
+      this.saveClipboardItems();
+    } else {
+      this.saveClipboardShownIds();
     }
-    this.clipboardItems = [];
-    this.saveClipboardItems();
   }
 
   addClipboardToPhrases(id: string): boolean {
@@ -1626,6 +1629,13 @@ export class ImeController {
   private loadClipboardData(): void {
     this.clipboardItems = this.clipboardStore.loadClipboard();
     this.phraseItems = this.clipboardStore.loadPhrases();
+    const shownIds = this.clipboardStore.loadShownClipboardIds();
+    this.clipboardCandidateShownIds = new Set<string>();
+    for (let index = 0; index < shownIds.length; index++) {
+      if (this.findClipboardItem(shownIds[index]) !== null) {
+        this.clipboardCandidateShownIds.add(shownIds[index]);
+      }
+    }
     this.publishClipboardItems();
     this.publishPhraseItems();
   }
@@ -1811,12 +1821,48 @@ export class ImeController {
   }
 
   private saveClipboardItems(): void {
+    this.pruneClipboardShownIds();
     try {
       this.clipboardStore.saveClipboard(this.clipboardItems);
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'save clipboard history failed: %{public}s', errorText(error as Error));
     }
+    this.saveClipboardShownIds();
     this.publishClipboardItems();
+  }
+
+  private pruneClipboardShownIds(): void {
+    if (this.clipboardCandidateShownIds.size === 0) {
+      return;
+    }
+    const existingIds = new Set<string>();
+    for (let index = 0; index < this.clipboardItems.length; index++) {
+      existingIds.add(this.clipboardItems[index].id);
+    }
+    const staleIds: string[] = [];
+    this.clipboardCandidateShownIds.forEach((id: string) => {
+      if (!existingIds.has(id)) {
+        staleIds.push(id);
+      }
+    });
+    for (let index = 0; index < staleIds.length; index++) {
+      this.clipboardCandidateShownIds.delete(staleIds[index]);
+    }
+  }
+
+  private saveClipboardShownIds(): void {
+    const ids: string[] = [];
+    for (let index = 0; index < this.clipboardItems.length; index++) {
+      const id = this.clipboardItems[index].id;
+      if (this.clipboardCandidateShownIds.has(id)) {
+        ids.push(id);
+      }
+    }
+    try {
+      this.clipboardStore.saveShownClipboardIds(ids);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'save shown clipboard ids failed: %{public}s', errorText(error as Error));
+    }
   }
 
   private savePhraseItems(): void {

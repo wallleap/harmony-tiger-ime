@@ -84,6 +84,7 @@ const TOOLBAR_LEFT_FADE_START = TOOLBAR_EDGE_ICON_INSET + TOOLBAR_APP_ICON_SIZE 
 const TOOLBAR_RIGHT_FADE_START = TOOLBAR_EDGE_ICON_INSET + TOOLBAR_ICON_SIZE / 2 + TOOLBAR_FADE_ICON_GAP;
 const TOOLBAR_VISIBLE_SHORTCUTS = 5;
 const CANDIDATE_PAGE_SWIPE_DISTANCE = 32;
+const PHRASE_CANDIDATE_LIMIT = 5;
 const KEY_RADIUS = 7;
 const KEY_SWIPE_THRESHOLD = 10;
 const KEY_FAST_SWIPE_SPEED = 300;
@@ -1061,7 +1062,7 @@ struct ImePanel {
   @StorageLink(STORAGE_ENTER_ACTION_LABEL) enterActionLabel: string = '';
   @StorageLink(STORAGE_KEYBOARD_INSETS) keyboardInsets: KeyboardPanelInsets = EMPTY_KEYBOARD_INSETS;
   @StorageLink(STORAGE_CLIPBOARD_ITEMS) @Watch('onClipboardItemsChanged') clipboardItems: ClipboardItemView[] = [];
-  @StorageLink(STORAGE_PHRASE_ITEMS) phraseItems: PhraseItemView[] = [];
+  @StorageLink(STORAGE_PHRASE_ITEMS) @Watch('onPhraseItemsChanged') phraseItems: PhraseItemView[] = [];
   @StorageLink(STORAGE_CLIPBOARD_PERMISSION_GRANTED) @Watch('onClipboardPermissionChanged')
     clipboardPermissionGranted: boolean = false;
   @StorageLink(STORAGE_CLIPBOARD_PERMISSION_REQUESTING) clipboardPermissionRequesting: boolean = false;
@@ -1095,6 +1096,7 @@ struct ImePanel {
   @State clipboardTab: number = 0;
   @State clipboardMenuVisible: boolean = false;
   @State clipboardCandidateId: string = '';
+  @State phraseCandidates: PhraseItemView[] = [];
   @State confirmClearClipboard: boolean = false;
   @State phraseManageVisible: boolean = false;
   @State phraseEditorVisible: boolean = false;
@@ -1153,6 +1155,7 @@ struct ImePanel {
 
   aboutToAppear(): void {
     this.previousPanelView = this.panelView;
+    this.refreshPhraseCandidates();
     this.presentClipboardCandidateIfNeeded();
     const listener = this.getUIContext().getMediaQuery().matchMediaSync('(dark-mode: true)');
     this.darkSkin = listener.matches;
@@ -1675,15 +1678,20 @@ struct ImePanel {
   }
 
   onCandidateSnapshotChanged(): void {
-    if (this.snapshot.raw.length > 0 || this.snapshot.candidates.length > 0) {
+    this.refreshPhraseCandidates();
+    if (this.snapshot.raw.length > 0 || this.hasCandidateContent()) {
       this.clearActiveClipboardCandidate();
     }
-    if (this.snapshot.candidates.length === 0) {
+    if (!this.hasCandidateContent()) {
       this.setFloatingCandidatesExpanded(false);
     }
-    if (this.snapshot.raw.length === 0 && this.snapshot.candidates.length === 0) {
+    if (this.snapshot.raw.length === 0 && !this.hasCandidateContent()) {
       this.presentClipboardCandidateIfNeeded();
     }
+  }
+
+  onPhraseItemsChanged(): void {
+    this.refreshPhraseCandidates();
   }
 
   onFloatingToolRequestChanged(): void {
@@ -1742,6 +1750,25 @@ struct ImePanel {
       return this.snapshot.surface;
     }
     return this.snapshot.raw;
+  }
+
+  private refreshPhraseCandidates(): void {
+    const raw = this.snapshot.raw.trim().toLowerCase();
+    const matches: PhraseItemView[] = [];
+    if (raw.length > 0 && !this.privateInput) {
+      for (let index = 0; index < this.phraseItems.length && matches.length < PHRASE_CANDIDATE_LIMIT; index++) {
+        const item = this.phraseItems[index];
+        const code = item.code.trim().toLowerCase();
+        if (code.length > 0 && code === raw) {
+          matches.push(item);
+        }
+      }
+    }
+    this.phraseCandidates = matches;
+  }
+
+  private hasCandidateContent(): boolean {
+    return this.snapshot.candidates.length > 0 || this.phraseCandidates.length > 0;
   }
 
   private candidateCompositionHeight(): number {
@@ -2261,6 +2288,13 @@ struct ImePanel {
     const controller = this.controller();
     if (controller !== null) {
       controller.selectCandidate(index);
+    }
+  }
+
+  private choosePhraseCandidate(item: PhraseItemView): void {
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.commitPhraseItem(item.id);
     }
   }
 
@@ -3151,7 +3185,7 @@ struct ImePanel {
   SoftKeyboard() {
     Stack({ alignContent: Alignment.TopStart }) {
       Column() {
-        if (this.candidatesExpanded && this.snapshot.candidates.length > 0) {
+        if (this.candidatesExpanded && this.hasCandidateContent()) {
           this.ExpandedCandidatePanel()
         } else if (this.phraseEditorField.length > 0) {
           if (this.phraseEditorField === 'text' &&
@@ -3183,7 +3217,7 @@ struct ImePanel {
               this.CandidateBar()
             } else if (this.symbolMode && this.symbolRecommendationsVisible) {
               this.SymbolRecommendationBar()
-            } else if (this.snapshot.raw.length > 0 || this.snapshot.candidates.length > 0 ||
+            } else if (this.snapshot.raw.length > 0 || this.hasCandidateContent() ||
               this.hasClipboardCandidate()) {
               this.CandidateBar()
             } else {
@@ -4542,6 +4576,41 @@ struct ImePanel {
   }
 
   @Builder
+  PhraseCandidateItemRow(item: PhraseItemView, onTap: () => void) {
+    Row({ space: 8 }) {
+      Text('常用语')
+        .fontSize('10vp')
+        .lineHeight(14)
+        .fontColor($r('app.color.brand_primary'))
+        .width(36)
+        .textAlign(TextAlign.Center)
+      Text(item.text)
+        .fontSize('16vp')
+        .lineHeight(22)
+        .fontColor($r('app.color.text_primary'))
+        .maxLines(3)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      if (item.code.length > 0) {
+        Text(item.code)
+          .fontSize('12vp')
+          .lineHeight(18)
+          .fontColor($r('app.color.text_secondary'))
+          .maxLines(1)
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 34 })
+    .padding({ left: 16, right: 16, top: 3, bottom: 3 })
+    .backgroundColor($r('app.color.brand_soft'))
+    .borderRadius(8)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+    .accessibilityText(item.code.length > 0
+      ? `常用语 ${item.text} ${item.code}` : `常用语 ${item.text}`)
+    .onClick(onTap)
+  }
+
+  @Builder
   CandidateStrip(floating: boolean) {
     Column() {
       if (this.snapshot.raw.length > 0) {
@@ -4558,9 +4627,35 @@ struct ImePanel {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
-      if (this.snapshot.candidates.length > 0) {
+      if (this.hasCandidateContent()) {
         Scroll(this.candidateScroller) {
           Row({ space: 8 }) {
+            ForEach(this.phraseCandidates, (item: PhraseItemView, index: number) => {
+              Row({ space: 4 }) {
+                Text('常用语')
+                  .fontSize('10vp')
+                  .lineHeight(14)
+                  .fontColor($r('app.color.brand_primary'))
+                Text(item.text)
+                  .fontSize('16vp')
+                  .lineHeight(22)
+                  .fontColor($r('app.color.text_primary'))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .constraintSize({ maxWidth: 150 })
+              }
+              .height(CANDIDATE_ITEM_HEIGHT)
+              .padding({ left: 8, right: 8 })
+              .backgroundColor($r('app.color.brand_soft'))
+              .borderRadius(8)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+              .accessibilityText(`常用语 ${item.text}`)
+              .onClick(() => {
+                if (!this.candidatePageGestureHandled) {
+                  this.choosePhraseCandidate(item);
+                }
+              })
+            }, (item: PhraseItemView, index: number) => `phrase-${item.id}-${item.text}-${item.code}-${index}`)
             ForEach(this.snapshot.candidates, (item: CandidateView, index: number) => {
               Row({ space: 4 }) {
                 Text(`${index + 1}`)
@@ -4785,7 +4880,7 @@ struct ImePanel {
   VoiceStatusBar(floating: boolean = false) {
     if (this.voiceState === 'idle') {
       if (floating) {
-        if (this.floatingCandidatesExpanded && this.snapshot.candidates.length > 0) {
+        if (this.floatingCandidatesExpanded && this.hasCandidateContent()) {
           this.FloatingExpandedCandidatePanel()
         } else {
           this.FloatingCandidateBar()
@@ -4862,7 +4957,7 @@ struct ImePanel {
       .width('100%')
       .height('100%')
       .padding({ left: 8, right: this.hasClipboardCandidate() ? 8 : TOOLBAR_RIGHT_FADE_START })
-      if (this.snapshot.candidates.length > 0) {
+      if (this.hasCandidateContent()) {
         this.KeyboardEdgeFade(false, this.candidateCompositionHeight(),
           KEYBOARD_BAR_HEIGHT - this.candidateCompositionHeight(), true)
         this.KeyboardBarArrow(KEYBOARD_BAR_HEIGHT, this.candidateCompositionHeight(), 0, '展开候选面板', () => {
@@ -4896,6 +4991,12 @@ struct ImePanel {
 
       Scroll(this.expandedCandidateScroller) {
         Column({ space: 3 }) {
+          ForEach(this.phraseCandidates, (item: PhraseItemView, index: number) => {
+            this.PhraseCandidateItemRow(item, () => {
+              this.candidatesExpanded = false;
+              this.choosePhraseCandidate(item);
+            })
+          }, (item: PhraseItemView, index: number) => `phrase-${item.id}-${item.text}-${item.code}-${index}`)
           ForEach(this.snapshot.candidates, (item: CandidateView, index: number) => {
             CandidateItemRow({
               index: index,
@@ -5792,7 +5893,7 @@ struct ImePanel {
       .height('100%')
       .padding({ left: 8 })
 
-      if (this.snapshot.candidates.length > 0) {
+      if (this.hasCandidateContent()) {
         Row() {
           KeyboardIcon({
             icon: $r('app.media.ic_chevron_right_line'),
@@ -5859,6 +5960,12 @@ struct ImePanel {
 
       Scroll(this.expandedCandidateScroller) {
         Column({ space: 3 }) {
+          ForEach(this.phraseCandidates, (item: PhraseItemView, index: number) => {
+            this.PhraseCandidateItemRow(item, () => {
+              this.setFloatingCandidatesExpanded(false);
+              this.choosePhraseCandidate(item);
+            })
+          }, (item: PhraseItemView, index: number) => `phrase-${item.id}-${item.text}-${item.code}-${index}`)
           ForEach(this.snapshot.candidates, (item: CandidateView, index: number) => {
             CandidateItemRow({
               index: index,
@@ -5947,7 +6054,7 @@ struct ImePanel {
     Column() {
       if (this.voiceState !== 'idle') {
         this.VoiceStatusBar(true)
-      } else if (this.floatingCandidatesExpanded && this.snapshot.candidates.length > 0) {
+      } else if (this.floatingCandidatesExpanded && this.hasCandidateContent()) {
         this.FloatingExpandedCandidatePanel()
       } else {
         this.FloatingCandidateBar()
