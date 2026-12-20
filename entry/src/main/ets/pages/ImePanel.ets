@@ -30,8 +30,9 @@ import {
   PHRASE_LIMIT,
   SnapshotView,
   StatusView,
-  STORAGE_CLIPBOARD_AVAILABLE,
   STORAGE_CLIPBOARD_ITEMS,
+  STORAGE_CLIPBOARD_PERMISSION_GRANTED,
+  STORAGE_CLIPBOARD_PERMISSION_REQUESTING,
   STORAGE_ENTER_ACTION_LABEL,
   STORAGE_FLOATING_CANDIDATES_EXPANDED,
   STORAGE_FLOATING_TOOL_REQUEST,
@@ -1040,7 +1041,8 @@ struct ImePanel {
   @StorageLink(STORAGE_KEYBOARD_INSETS) keyboardInsets: KeyboardPanelInsets = EMPTY_KEYBOARD_INSETS;
   @StorageLink(STORAGE_CLIPBOARD_ITEMS) clipboardItems: ClipboardItemView[] = [];
   @StorageLink(STORAGE_PHRASE_ITEMS) phraseItems: PhraseItemView[] = [];
-  @StorageLink(STORAGE_CLIPBOARD_AVAILABLE) clipboardAvailable: boolean = true;
+  @StorageLink(STORAGE_CLIPBOARD_PERMISSION_GRANTED) clipboardPermissionGranted: boolean = false;
+  @StorageLink(STORAGE_CLIPBOARD_PERMISSION_REQUESTING) clipboardPermissionRequesting: boolean = false;
   @StorageLink(STORAGE_INPUT_SESSION) @Watch('onInputSessionChanged') inputSession: number = 0;
   @StorageLink(STORAGE_VOICE_TEXT) voiceText: string = '';
   @StorageLink(STORAGE_VOICE_STATE) @Watch('onVoiceStateChanged') voiceState: string = 'idle';
@@ -2203,7 +2205,7 @@ struct ImePanel {
     this.panelNotice = '';
     const controller = this.controller();
     controller?.reloadClipboardData();
-    controller?.refreshClipboard();
+    controller?.prepareClipboardPanel();
   }
 
   private closeClipboardPanel(): void {
@@ -2234,15 +2236,6 @@ struct ImePanel {
     if (tab === 0) {
       this.controller()?.refreshClipboard();
     }
-  }
-
-  private handleClipboardPasteClick(result: PasteButtonOnClickResult): void {
-    if (result !== PasteButtonOnClickResult.SUCCESS) {
-      this.showPanelNotice('未获得剪贴板读取授权');
-      return;
-    }
-    this.controller()?.refreshClipboard();
-    this.showPanelNotice('已读取当前剪贴板');
   }
 
   private openPhraseEditor(id: string): void {
@@ -3551,26 +3544,8 @@ struct ImePanel {
           .layoutWeight(1)
           .textAlign(TextAlign.Center)
       }
-      Row() {
-        if (this.clipboardTab === 0 && !this.clipboardAvailable && this.panelNotice.length === 0) {
-          PasteButton({
-            icon: PasteIconStyle.LINES,
-            text: PasteDescription.PASTE,
-            buttonType: ButtonType.Capsule
-          })
-            .iconSize(16)
-            .fontSize(12)
-            .fontColor($r('app.color.text_secondary'))
-            .backgroundColor($r('app.color.keyboard_function'))
-            .height(26)
-            .padding({ left: 8, right: 8 })
-            .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
-              this.handleClipboardPasteClick(result);
-            })
-        }
-      }
-      .width(78)
-      .justifyContent(FlexAlign.End)
+      Blank()
+        .width(78)
     }
     .width('100%')
     .height(CLIPBOARD_PANEL_COUNT_HEIGHT)
@@ -3592,6 +3567,52 @@ struct ImePanel {
         .fontColor($r('app.color.text_tertiary'))
         .textAlign(TextAlign.Center)
         .maxLines(2)
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: 24, right: 24, bottom: 12 })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  ClipboardPermissionState() {
+    Column({ space: 8 }) {
+      KeyboardIcon({ icon: $r('app.media.ic_clipboard_line'), tint: $r('app.color.text_tertiary'), iconSize: 30 })
+      Text('未获得剪贴板权限')
+        .fontSize(15)
+        .lineHeight(22)
+        .fontColor($r('app.color.text_secondary'))
+      Text('用于自动记录复制的文字，并提供快捷粘贴')
+        .fontSize(12)
+        .lineHeight(18)
+        .fontColor($r('app.color.text_tertiary'))
+        .textAlign(TextAlign.Center)
+        .maxLines(2)
+      Row() {
+        Text(this.clipboardPermissionRequesting ? '正在请求授权' : '去开启')
+          .fontSize(13)
+          .lineHeight(20)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.clipboardPermissionRequesting
+            ? $r('app.color.text_secondary') : $r('app.color.text_inverse'))
+      }
+      .height(34)
+      .padding({ left: 20, right: 20 })
+      .margin({ top: 4 })
+      .borderRadius(17)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .enabled(!this.clipboardPermissionRequesting)
+      .backgroundColor(this.clipboardPermissionRequesting
+        ? $r('app.color.keyboard_function') : $r('app.color.brand_primary'))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+      .accessibilityText('去开启剪贴板读取权限')
+      .onClick(() => {
+        if (!this.clipboardPermissionRequesting) {
+          this.controller()?.requestClipboardPermissionAgain();
+        }
+      })
     }
     .width('100%')
     .layoutWeight(1)
@@ -4101,7 +4122,9 @@ struct ImePanel {
         this.ClipboardPanelHeader()
         this.ClipboardPanelCountRow()
         if (this.clipboardTab === 0) {
-          if (this.clipboardItems.length === 0) {
+          if (!this.clipboardPermissionGranted) {
+            this.ClipboardPermissionState()
+          } else if (this.clipboardItems.length === 0) {
             this.ClipboardEmptyState($r('app.media.ic_clipboard_line'), '暂无剪贴板内容',
               '复制文字后会自动记录，最多保存 100 条')
           } else {

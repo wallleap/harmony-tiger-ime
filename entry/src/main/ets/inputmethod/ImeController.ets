@@ -59,6 +59,8 @@ import {
   StatusView,
   STORAGE_CLIPBOARD_AVAILABLE,
   STORAGE_CLIPBOARD_ITEMS,
+  STORAGE_CLIPBOARD_PERMISSION_GRANTED,
+  STORAGE_CLIPBOARD_PERMISSION_REQUESTING,
   STORAGE_CONTROLLER,
   STORAGE_CURSOR,
   STORAGE_ENTER_ACTION_LABEL,
@@ -89,6 +91,7 @@ import {
   STORAGE_VOICE_LEVEL,
   VOICE_STATE_PERMISSION_DENIED
 } from './ImeTypes';
+import { hasClipboardPermission } from './ClipboardPermission';
 import { ClipboardStore } from './ClipboardStore';
 import { ModelManager } from './ModelManager';
 import { findScheme, ImeScheme, normalizeSchemeId, schemeName } from './SchemeCatalog';
@@ -288,6 +291,10 @@ export class ImeController {
   private clipboardBoard: pasteboard.SystemPasteboard | null = null;
   private clipboardListening: boolean = false;
   private clipboardAvailable: boolean = true;
+  private clipboardPermissionGranted: boolean = false;
+  private clipboardPermissionRequesting: boolean = false;
+  private clipboardPermissionTimer: number = -1;
+  private clipboardPermissionDeadline: number = 0;
   private entrySequence: number = 0;
   private localTarget: LocalTextTarget | null = null;
   private localLiteralMode: boolean = false;
@@ -318,6 +325,8 @@ export class ImeController {
     inputClient: inputMethodEngine.InputClient
   ): void => {
     this.cancelVoice();
+    this.cancelClipboardPermissionWait();
+    this.refreshClipboardPermissionState();
     hilog.info(DOMAIN, TAG, 'inputStart');
     this.focusReconcileSequence++;
     this.keyboardController = keyboardController;
@@ -374,6 +383,7 @@ export class ImeController {
 
   private finishInputSession(): void {
     this.cancelVoice();
+    this.cancelClipboardPermissionWait();
     this.focusReconcileSequence++;
     this.localTarget = null;
     this.localLiteralMode = false;
@@ -560,6 +570,9 @@ export class ImeController {
     this.hasPhysicalKeyboard = false;
     this.panelView = 'keyboard';
     this.panelReturnView = '';
+    this.clipboardPermissionGranted = hasClipboardPermission();
+    this.clipboardPermissionRequesting = false;
+    this.clipboardPermissionTimer = -1;
     AppStorage.setOrCreate(STORAGE_READY, false);
     AppStorage.setOrCreate(STORAGE_INIT_ERROR, '');
     AppStorage.setOrCreate(STORAGE_SNAPSHOT, EMPTY_SNAPSHOT);
@@ -571,6 +584,8 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_TEMPORARY_SOFT_KEYBOARD, false);
     AppStorage.setOrCreate(STORAGE_FLOATING_CANDIDATES_EXPANDED, false);
     AppStorage.setOrCreate(STORAGE_FLOATING_TOOL_REQUEST, EMPTY_FLOATING_TOOL_REQUEST);
+    AppStorage.setOrCreate(STORAGE_CLIPBOARD_PERMISSION_GRANTED, this.clipboardPermissionGranted);
+    AppStorage.setOrCreate(STORAGE_CLIPBOARD_PERMISSION_REQUESTING, false);
     AppStorage.setOrCreate(STORAGE_PANEL_VIEW, this.panelView);
     AppStorage.setOrCreate(STORAGE_SCHEME_NAME, schemeName(this.settings.schemeId));
     AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, EMPTY_KEYBOARD_INSETS);
@@ -614,6 +629,7 @@ export class ImeController {
 
   onDestroy(): void {
     this.cancelVoice();
+    this.cancelClipboardPermissionWait();
     this.destroyed = true;
     this.savedVoiceKey = '';
     this.pastedVoiceKey = '';
@@ -1424,8 +1440,37 @@ export class ImeController {
   }
 
   refreshClipboard(): boolean {
+    if (!this.refreshClipboardPermissionState()) {
+      this.setClipboardAvailable(false);
+      return false;
+    }
     this.syncSystemClipboard();
     return this.clipboardAvailable;
+  }
+
+  prepareClipboardPanel(): boolean {
+    if (this.refreshClipboardPermissionState()) {
+      this.cancelClipboardPermissionWait();
+      this.syncSystemClipboard();
+      return true;
+    }
+    this.setClipboardAvailable(false);
+    this.launchClipboardPermissionRequest();
+    return false;
+  }
+
+  requestClipboardPermissionAgain(): void {
+    if (this.destroyed) {
+      return;
+    }
+    if (this.refreshClipboardPermissionState()) {
+      this.syncSystemClipboard();
+      return;
+    }
+    if (this.clipboardPermissionRequesting) {
+      return;
+    }
+    this.launchClipboardPermissionRequest();
   }
 
   reloadClipboardData(): void {
@@ -1590,6 +1635,10 @@ export class ImeController {
     if (this.destroyed || !this.voiceKeyClipboardReady) {
       return;
     }
+    if (!this.refreshClipboardPermissionState()) {
+      this.setClipboardAvailable(false);
+      return;
+    }
     try {
       const board = pasteboard.getSystemPasteboard();
       const data = board.getDataSync();
@@ -1611,6 +1660,80 @@ export class ImeController {
     }
     this.clipboardAvailable = value;
     AppStorage.setOrCreate(STORAGE_CLIPBOARD_AVAILABLE, value);
+  }
+
+  private refreshClipboardPermissionState(): boolean {
+    const granted = hasClipboardPermission();
+    this.setClipboardPermissionGranted(granted);
+    return granted;
+  }
+
+  private setClipboardPermissionGranted(value: boolean): void {
+    if (this.clipboardPermissionGranted === value) {
+      return;
+    }
+    this.clipboardPermissionGranted = value;
+    AppStorage.setOrCreate(STORAGE_CLIPBOARD_PERMISSION_GRANTED, value);
+  }
+
+  private setClipboardPermissionRequesting(value: boolean): void {
+    if (this.clipboardPermissionRequesting === value) {
+      return;
+    }
+    this.clipboardPermissionRequesting = value;
+    AppStorage.setOrCreate(STORAGE_CLIPBOARD_PERMISSION_REQUESTING, value);
+  }
+
+  private cancelClipboardPermissionWait(): void {
+    if (this.clipboardPermissionTimer >= 0) {
+      clearTimeout(this.clipboardPermissionTimer);
+      this.clipboardPermissionTimer = -1;
+    }
+    this.setClipboardPermissionRequesting(false);
+  }
+
+  private completeClipboardPermissionIfGranted(): boolean {
+    if (!this.clipboardPermissionRequesting || !hasClipboardPermission()) {
+      return false;
+    }
+    this.cancelClipboardPermissionWait();
+    this.setClipboardPermissionGranted(true);
+    this.syncSystemClipboard();
+    return true;
+  }
+
+  private launchClipboardPermissionRequest(): void {
+    if (this.destroyed || this.clipboardPermissionTimer >= 0) {
+      return;
+    }
+    this.clipboardPermissionDeadline = Date.now() + 30000;
+    this.setClipboardPermissionRequesting(true);
+    const poll = (): void => {
+      try {
+        if (this.completeClipboardPermissionIfGranted()) {
+          return;
+        }
+      } catch (_error) {
+        // Keep polling while the permission dialog is active.
+      }
+      if (Date.now() >= this.clipboardPermissionDeadline || this.destroyed) {
+        this.cancelClipboardPermissionWait();
+        return;
+      }
+      this.clipboardPermissionTimer = setTimeout(poll, 500);
+    };
+    this.clipboardPermissionTimer = setTimeout(poll, 500);
+    const want: Want = {
+      bundleName: bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).name,
+      abilityName: 'EntryAbility',
+      parameters: { clipboardPermissionRequest: true }
+    };
+    this.context.startAbility(want).catch((error: Error) => {
+      this.cancelClipboardPermissionWait();
+      hilog.warn(DOMAIN, TAG, 'launch clipboard permission request failed: %{public}s',
+        errorText(error));
+    });
   }
 
   private recordClipboardText(text: string): void {

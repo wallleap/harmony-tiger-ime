@@ -1,14 +1,18 @@
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { checkImeSetup } from '../inputmethod/ImeSetup';
+import { requestClipboardPermissionWithGuide } from '../inputmethod/ClipboardPermission';
 import { requestMicrophonePermissionWithGuide } from '../inputmethod/VoicePermission';
 
 export default class EntryAbility extends UIAbility {
   private voicePermissionRequestPending: boolean = false;
   private voicePermissionRequesting: boolean = false;
+  private clipboardPermissionRequestPending: boolean = false;
+  private clipboardPermissionRequesting: boolean = false;
 
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     this.voicePermissionRequestPending = want.parameters?.voiceMicrophoneRequest === true;
+    this.clipboardPermissionRequestPending = want.parameters?.clipboardPermissionRequest === true;
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
@@ -20,6 +24,10 @@ export default class EntryAbility extends UIAbility {
     if (want.parameters?.voiceMicrophoneRequest === true) {
       this.voicePermissionRequestPending = false;
       this.requestVoiceMicrophonePermission();
+    }
+    if (want.parameters?.clipboardPermissionRequest === true) {
+      this.clipboardPermissionRequestPending = false;
+      this.requestClipboardPermission();
     }
   }
 
@@ -37,6 +45,20 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  private async requestClipboardPermission(): Promise<void> {
+    if (this.clipboardPermissionRequesting) {
+      return;
+    }
+    this.clipboardPermissionRequesting = true;
+    try {
+      await requestClipboardPermissionWithGuide(this.context);
+    } catch (_error) {
+      // The keyboard checks the resulting permission and reports a failure if it remains denied.
+    } finally {
+      this.clipboardPermissionRequesting = false;
+    }
+  }
+
   private async loadEntryPage(windowStage: window.WindowStage): Promise<void> {
     let page = 'pages/Onboarding';
     try {
@@ -51,6 +73,10 @@ export default class EntryAbility extends UIAbility {
     if (this.voicePermissionRequestPending) {
       this.voicePermissionRequestPending = false;
       this.requestVoiceMicrophonePermission();
+    }
+    if (this.clipboardPermissionRequestPending) {
+      this.clipboardPermissionRequestPending = false;
+      this.requestClipboardPermission();
     }
   }
 

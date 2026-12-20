@@ -1,13 +1,15 @@
-import { abilityAccessCtrl, bundleManager, common, Permissions } from '@kit.AbilityKit';
+import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
+import {
+  hasClipboardPermission,
+  requestClipboardPermissionWithGuide
+} from '../inputmethod/ClipboardPermission';
 import { redirectToOnboardingIfNeeded } from '../inputmethod/ImeSetup';
 import { schemeName } from '../inputmethod/SchemeCatalog';
 import { SettingsStore } from '../inputmethod/SettingsStore';
 import { DEFAULT_SCHEME_NAME } from '../inputmethod/ImeTypes';
 import { VoiceSettingsStore } from '../inputmethod/VoiceSettingsStore';
 import { requestMicrophonePermissionWithGuide } from '../inputmethod/VoicePermission';
-
-const READ_PASTEBOARD_PERMISSION: Permissions = 'ohos.permission.READ_PASTEBOARD';
 const HEADER_EXPANDED_HEIGHT: number = 152;
 const HEADER_COLLAPSED_HEIGHT: number = 56;
 const HEADER_COLLAPSE_DISTANCE: number = HEADER_EXPANDED_HEIGHT - HEADER_COLLAPSED_HEIGHT;
@@ -139,7 +141,6 @@ struct Settings {
   private leavingForOnboarding: boolean = false;
   private requestingPasteboard: boolean = false;
   private requestingMicrophone: boolean = false;
-  private pasteboardDeniedOnce: boolean = false;
 
   private uiContext(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -188,16 +189,8 @@ struct Settings {
   }
 
   private refreshPasteboardPermission(): void {
-    try {
-      const info = bundleManager.getBundleInfoForSelfSync(
-        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
-      const status = abilityAccessCtrl.createAtManager().checkAccessTokenSync(
-        info.appInfo.accessTokenId, READ_PASTEBOARD_PERMISSION);
-      this.pasteboardGranted = status === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
-      this.pasteboardChecked = true;
-    } catch (_error) {
-      this.pasteboardChecked = false;
-    }
+    this.pasteboardGranted = hasClipboardPermission();
+    this.pasteboardChecked = true;
   }
 
   private pasteboardSubtitle(): string {
@@ -316,20 +309,19 @@ struct Settings {
     }
     this.requestingPasteboard = true;
     try {
-      const atManager = abilityAccessCtrl.createAtManager();
-      if (this.pasteboardDeniedOnce) {
-        const statuses = await atManager.requestPermissionOnSetting(this.uiContext(), [READ_PASTEBOARD_PERMISSION]);
-        this.pasteboardGranted = statuses.length > 0 && statuses[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+      const result = await requestClipboardPermissionWithGuide(this.uiContext());
+      this.refreshPasteboardPermission();
+      if (result.granted) {
+        this.showToast('已允许读取剪贴板');
+      } else if (result.failed) {
+        this.showToast('无法打开剪贴板授权引导，请在系统设置中开启');
+      } else if (result.settingsGuideUsed) {
+        this.showToast('未授予剪贴板权限，请按系统引导或到系统设置中开启');
+      } else if (!result.dialogShown) {
+        this.showToast('当前无法弹出剪贴板授权，请到系统设置中开启');
       } else {
-        const result = await atManager.requestPermissionsFromUser(this.uiContext(), [READ_PASTEBOARD_PERMISSION]);
-        this.pasteboardGranted = result.authResults.length > 0 &&
-          result.authResults[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
-        if (!this.pasteboardGranted) {
-          this.pasteboardDeniedOnce = true;
-        }
+        this.showToast('尚未允许，可再次点击开启');
       }
-      this.pasteboardChecked = true;
-      this.showToast(this.pasteboardGranted ? '已允许读取剪贴板' : '未授予剪贴板读取权限');
     } catch (_error) {
       this.showToast('无法申请剪贴板权限，请在系统设置中开启');
     } finally {
