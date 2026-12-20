@@ -1897,7 +1897,7 @@ struct ImePanel {
       return;
     }
     this.emojiCategoryIndex = index;
-    const slotWidth = this.toolbarSlotWidth();
+    const slotWidth = this.emojiCategorySlotWidth();
     const visibleWidth = slotWidth * TOOLBAR_VISIBLE_SHORTCUTS;
     const offset = this.emojiCategoryScroller.currentOffset().xOffset;
     const slotStart = index * slotWidth;
@@ -3241,10 +3241,20 @@ struct ImePanel {
     return Math.max(1, (width - 2 * EMOJI_PANEL_PADDING) / columns);
   }
 
+  private emojiCategorySlotWidth(): number {
+    const width = Number(this.keyboardArea?.width ?? 336);
+    return Math.max(1, (width - TOOLBAR_EDGE_WIDTH) / TOOLBAR_VISIBLE_SHORTCUTS);
+  }
+
   @Builder
   EmojiPanel() {
     Column() {
-      Row() {
+      Row({ space: 8 }) {
+        this.ClipboardCircleButton($r('app.media.ic_chevron_left_line'), $r('app.color.text_secondary'), 20,
+          '返回', () => {
+            triggerKeyHaptic();
+            this.emojiPanelVisible = false;
+          })
         Text(this.expressionCategoryLabel(this.emojiCategoryIndex))
           .layoutWeight(1)
           .fontSize('15vp')
@@ -3400,7 +3410,7 @@ struct ImePanel {
               .backgroundColor(this.emojiCategoryIndex === index
                 ? $r('app.color.keyboard_function') : Color.Transparent)
             }
-            .width(this.toolbarSlotWidth())
+            .width(this.emojiCategorySlotWidth())
             .height(KEYBOARD_BAR_HEIGHT)
             .padding({ left: 2, right: 2 })
             .accessibilityText(this.expressionCategoryLabel(index))
@@ -3409,9 +3419,9 @@ struct ImePanel {
             .onClick(() => this.selectExpressionCategory(index))
           }, (category: EmojiCategory) => category.label)
         }
-        .width(2 * TOOLBAR_EDGE_WIDTH + this.expressionCategories().length * this.toolbarSlotWidth())
+        .width(TOOLBAR_EDGE_WIDTH + this.expressionCategories().length * this.emojiCategorySlotWidth())
         .height(KEYBOARD_BAR_HEIGHT)
-        .padding({ left: TOOLBAR_EDGE_WIDTH, right: TOOLBAR_EDGE_WIDTH })
+        .padding({ right: TOOLBAR_EDGE_WIDTH })
       }
       .width('100%')
       .height(KEYBOARD_BAR_HEIGHT)
@@ -3419,21 +3429,7 @@ struct ImePanel {
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.None)
 
-      this.KeyboardEdgeFade(true, 0, KEYBOARD_BAR_HEIGHT, false)
       this.KeyboardEdgeFade(false, 0, KEYBOARD_BAR_HEIGHT, false)
-
-      Row() {
-        this.ClipboardCircleButton($r('app.media.ic_chevron_left_line'), $r('app.color.text_secondary'), 20,
-          '返回', () => {
-            triggerKeyHaptic();
-            this.emojiPanelVisible = false;
-          })
-      }
-      .width(TOOLBAR_EDGE_WIDTH)
-      .height(KEYBOARD_BAR_HEIGHT)
-      .justifyContent(FlexAlign.Center)
-      .position({ left: 0, top: 0 })
-      .zIndex(2)
 
       Row() {
         KeyboardIcon({
