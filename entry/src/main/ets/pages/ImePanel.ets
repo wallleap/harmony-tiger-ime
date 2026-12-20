@@ -1027,7 +1027,7 @@ struct ImePanel {
   @StorageLink('imeSettings') settings: ImeSettings = cloneSettings(DEFAULT_SETTINGS);
   @StorageLink('imeModel') model: ModelView = DEFAULT_MODEL_VIEW;
   @StorageLink('imeStatus') status: StatusView = DEFAULT_STATUS_VIEW;
-  @StorageLink('imeReady') ready: boolean = false;
+  @StorageLink('imeReady') @Watch('onReadyChanged') ready: boolean = false;
   @StorageLink('imeInitError') initError: string = '';
   @StorageLink('imeSecurityFull') securityFull: boolean = false;
   @StorageLink('imePanelView') @Watch('onPanelViewChanged') panelView: string = 'keyboard';
@@ -1039,9 +1039,10 @@ struct ImePanel {
   @StorageLink('imePrivateInput') privateInput: boolean = false;
   @StorageLink(STORAGE_ENTER_ACTION_LABEL) enterActionLabel: string = '';
   @StorageLink(STORAGE_KEYBOARD_INSETS) keyboardInsets: KeyboardPanelInsets = EMPTY_KEYBOARD_INSETS;
-  @StorageLink(STORAGE_CLIPBOARD_ITEMS) clipboardItems: ClipboardItemView[] = [];
+  @StorageLink(STORAGE_CLIPBOARD_ITEMS) @Watch('onClipboardItemsChanged') clipboardItems: ClipboardItemView[] = [];
   @StorageLink(STORAGE_PHRASE_ITEMS) phraseItems: PhraseItemView[] = [];
-  @StorageLink(STORAGE_CLIPBOARD_PERMISSION_GRANTED) clipboardPermissionGranted: boolean = false;
+  @StorageLink(STORAGE_CLIPBOARD_PERMISSION_GRANTED) @Watch('onClipboardPermissionChanged')
+    clipboardPermissionGranted: boolean = false;
   @StorageLink(STORAGE_CLIPBOARD_PERMISSION_REQUESTING) clipboardPermissionRequesting: boolean = false;
   @StorageLink(STORAGE_INPUT_SESSION) @Watch('onInputSessionChanged') inputSession: number = 0;
   @StorageLink(STORAGE_VOICE_TEXT) voiceText: string = '';
@@ -1072,6 +1073,8 @@ struct ImePanel {
   @State recentKaomoji: string[] = [];
   @State clipboardTab: number = 0;
   @State clipboardMenuVisible: boolean = false;
+  @State clipboardCandidateId: string = '';
+  @State confirmClearClipboard: boolean = false;
   @State phraseManageVisible: boolean = false;
   @State phraseEditorVisible: boolean = false;
   @State phraseEditorId: string = '';
@@ -1129,6 +1132,7 @@ struct ImePanel {
 
   aboutToAppear(): void {
     this.previousPanelView = this.panelView;
+    this.presentClipboardCandidateIfNeeded();
     const listener = this.getUIContext().getMediaQuery().matchMediaSync('(dark-mode: true)');
     this.darkSkin = listener.matches;
     this.controller()?.updateKeyboardColorMode(this.darkSkin);
@@ -1166,6 +1170,11 @@ struct ImePanel {
   }
 
   onVoiceStateChanged(): void {
+    if (this.voiceState !== 'idle') {
+      this.clearActiveClipboardCandidate();
+    } else {
+      this.presentClipboardCandidateIfNeeded();
+    }
     if (this.voiceState === 'recording') {
       this.startVoiceWaveTimer();
     } else {
@@ -1581,11 +1590,13 @@ struct ImePanel {
     this.voiceHotwordsEditing = false;
     this.voiceHotwordsDraft = '';
     this.voiceHotwordsMessage = '';
+    this.clearActiveClipboardCandidate();
     this.setFloatingCandidatesExpanded(false);
     this.emojiPanelVisible = false;
     if (this.phraseEditorVisible || this.phraseEditorField.length > 0) {
       this.resetPhraseEditor();
     }
+    this.presentClipboardCandidateIfNeeded();
   }
 
   onPanelViewChanged(): void {
@@ -1594,6 +1605,32 @@ struct ImePanel {
     this.previousPanelView = this.panelView;
     if (returningToSettings && this.settingsScrollOffset > 0) {
       this.settingsScrollRestoreOffset = this.settingsScrollOffset;
+    }
+    if (!this.isManagementView()) {
+      this.presentClipboardCandidateIfNeeded();
+    }
+  }
+
+  onReadyChanged(): void {
+    if (this.ready) {
+      this.presentClipboardCandidateIfNeeded();
+    }
+  }
+
+  onClipboardItemsChanged(): void {
+    const item = this.latestClipboardItem();
+    if (this.clipboardCandidateId.length > 0 &&
+      (item === null || item.id !== this.clipboardCandidateId)) {
+      this.clipboardCandidateId = '';
+    }
+    this.presentClipboardCandidateIfNeeded();
+  }
+
+  onClipboardPermissionChanged(): void {
+    if (!this.clipboardPermissionGranted) {
+      this.clearActiveClipboardCandidate();
+    } else {
+      this.presentClipboardCandidateIfNeeded();
     }
   }
 
@@ -1617,8 +1654,14 @@ struct ImePanel {
   }
 
   onCandidateSnapshotChanged(): void {
+    if (this.snapshot.raw.length > 0 || this.snapshot.candidates.length > 0) {
+      this.clearActiveClipboardCandidate();
+    }
     if (this.snapshot.candidates.length === 0) {
       this.setFloatingCandidatesExpanded(false);
+    }
+    if (this.snapshot.raw.length === 0 && this.snapshot.candidates.length === 0) {
+      this.presentClipboardCandidateIfNeeded();
     }
   }
 
@@ -1726,6 +1769,7 @@ struct ImePanel {
   }
 
   private openEmojiPanel(): void {
+    this.clearActiveClipboardCandidate();
     const context = this.getUIContext().getHostContext();
     if (this.emojiPreferences === undefined && context !== undefined) {
       try {
@@ -1874,6 +1918,7 @@ struct ImePanel {
   }
 
   private enterSymbolKeyboard(): void {
+    this.clearActiveClipboardCandidate();
     this.symbolPanelMode = false;
     this.symbolPanelReturnNumber = false;
     this.symbolMode = true;
@@ -1887,6 +1932,7 @@ struct ImePanel {
     this.symbolMode = false;
     this.numberMode = false;
     this.symbolRecommendationsVisible = false;
+    this.presentClipboardCandidateIfNeeded();
   }
 
   private enterNumberKeyboard(): void {
@@ -1898,6 +1944,7 @@ struct ImePanel {
   }
 
   private enterSymbolPanel(): void {
+    this.clearActiveClipboardCandidate();
     setTimeout(() => {
       this.symbolPanelReturnNumber = this.numberMode;
       this.symbolPanelMode = true;
@@ -1923,6 +1970,7 @@ struct ImePanel {
       this.symbolRecommendationsVisible = true;
     }
     this.symbolPanelReturnNumber = false;
+    this.presentClipboardCandidateIfNeeded();
   }
 
   private insertPanelSymbol(symbol: string): void {
@@ -2187,6 +2235,7 @@ struct ImePanel {
   }
 
   private openPanel(view: string): void {
+    this.clearActiveClipboardCandidate();
     const controller = this.controller();
     if (controller !== null) {
       controller.setPanelView(view);
@@ -2194,10 +2243,12 @@ struct ImePanel {
   }
 
   private openClipboardPanel(): void {
+    this.clearActiveClipboardCandidate();
     this.controller()?.setLocalTextTarget(null);
     this.clipboardPanelVisible = true;
     this.clipboardTab = 0;
     this.clipboardMenuVisible = false;
+    this.confirmClearClipboard = false;
     this.phraseManageVisible = false;
     this.phraseEditorVisible = false;
     this.phraseEditorField = '';
@@ -2212,10 +2263,12 @@ struct ImePanel {
     this.controller()?.setLocalTextTarget(null);
     this.clipboardPanelVisible = false;
     this.clipboardMenuVisible = false;
+    this.confirmClearClipboard = false;
     this.phraseManageVisible = false;
     this.phraseEditorVisible = false;
     this.phraseEditorField = '';
     this.phraseEditorError = '';
+    this.presentClipboardCandidateIfNeeded();
   }
 
   private showPanelNotice(text: string): void {
@@ -2232,6 +2285,7 @@ struct ImePanel {
   private selectClipboardTab(tab: number): void {
     this.clipboardTab = tab;
     this.clipboardMenuVisible = false;
+    this.confirmClearClipboard = false;
     this.phraseManageVisible = false;
     if (tab === 0) {
       this.controller()?.refreshClipboard();
@@ -2239,6 +2293,8 @@ struct ImePanel {
   }
 
   private openPhraseEditor(id: string): void {
+    this.clearActiveClipboardCandidate();
+    this.confirmClearClipboard = false;
     let text = '';
     let code = '';
     if (id.length > 0) {
@@ -2398,9 +2454,81 @@ struct ImePanel {
 
   private commitClipboardItem(item: ClipboardItemView): void {
     const controller = this.controller();
-    if (controller !== null && controller.commitClipboardItem(item.id)) {
-      this.closeClipboardPanel();
+    if (controller !== null) {
+      controller.markClipboardCandidateShown(item.id);
+      if (controller.commitClipboardItem(item.id)) {
+        this.closeClipboardPanel();
+      }
     }
+  }
+
+  private latestClipboardItem(): ClipboardItemView | null {
+    return this.clipboardItems.length > 0 ? this.clipboardItems[0] : null;
+  }
+
+  private canPresentClipboardCandidate(): boolean {
+    const controller = this.controller();
+    if (controller === null || !controller.isInputActive()) {
+      return false;
+    }
+    if (!this.ready || !this.settings.clipboardCandidateDisplay || !this.clipboardPermissionGranted ||
+      this.privateInput || this.snapshot.raw.length > 0 || this.snapshot.candidates.length > 0 ||
+      this.clipboardPanelVisible || this.clipboardMenuVisible || this.phraseManageVisible ||
+      this.phraseEditorVisible || this.phraseEditorField.length > 0 || this.emojiPanelVisible ||
+      this.symbolPanelMode || (this.symbolMode && this.symbolRecommendationsVisible) ||
+      this.voiceState !== 'idle' || this.voiceKeyEditing || this.voiceKeyGuideVisible ||
+      this.voiceHotwordsEditing || this.isManagementView() || this.isCandidateWindowActive()) {
+      return false;
+    }
+    return true;
+  }
+
+  private presentClipboardCandidateIfNeeded(): void {
+    if (this.clipboardCandidateId.length > 0 || !this.canPresentClipboardCandidate()) {
+      return;
+    }
+    const item = this.latestClipboardItem();
+    if (item === null || item.text.trim().length === 0) {
+      return;
+    }
+    const controller = this.controller();
+    if (controller === null || controller.isClipboardCandidateShown(item.id)) {
+      return;
+    }
+    controller.markClipboardCandidateShown(item.id);
+    this.clipboardCandidateId = item.id;
+  }
+
+  private clearActiveClipboardCandidate(): void {
+    if (this.clipboardCandidateId.length > 0) {
+      this.clipboardCandidateId = '';
+    }
+  }
+
+  private hasClipboardCandidate(): boolean {
+    if (this.clipboardCandidateId.length === 0 || !this.canPresentClipboardCandidate()) {
+      return false;
+    }
+    const item = this.latestClipboardItem();
+    return item !== null && item.text.trim().length > 0 && item.id === this.clipboardCandidateId;
+  }
+
+  private clipboardCandidateText(): string {
+    const item = this.latestClipboardItem();
+    return item === null ? '' : item.text;
+  }
+
+  private dismissClipboardCandidate(): void {
+    this.clearActiveClipboardCandidate();
+  }
+
+  private commitClipboardCandidate(): void {
+    const item = this.latestClipboardItem();
+    if (item === null) {
+      return;
+    }
+    this.clearActiveClipboardCandidate();
+    this.controller()?.commitClipboardItem(item.id);
   }
 
   private commitPhraseItem(item: PhraseItemView): void {
@@ -2437,6 +2565,8 @@ struct ImePanel {
 
   private clearClipboardItems(): void {
     const controller = this.controller();
+    this.clearActiveClipboardCandidate();
+    this.confirmClearClipboard = false;
     this.clipboardMenuVisible = false;
     if (controller !== null) {
       controller.clearClipboard();
@@ -2476,6 +2606,9 @@ struct ImePanel {
   }
 
   private updateBoolean(name: string, value: boolean): void {
+    if (name === 'clipboardCandidateDisplay' && !value) {
+      this.clearActiveClipboardCandidate();
+    }
     const controller = this.controller();
     if (controller !== null) {
       controller.setSettingBoolean(name, value);
@@ -2483,6 +2616,7 @@ struct ImePanel {
   }
 
   private beginVoiceKeyEntry(): void {
+    this.clearActiveClipboardCandidate();
     this.voiceKeyEditing = true;
     this.voiceKeySaving = false;
     this.voiceKeyDraft = '';
@@ -2560,6 +2694,7 @@ struct ImePanel {
   }
 
   private beginVoiceHotwordsEntry(): void {
+    this.clearActiveClipboardCandidate();
     this.voiceHotwordsEditing = true;
     this.voiceHotwordsSaving = false;
     this.voiceHotwordsDraft = this.voiceHotwords.join('，');
@@ -2989,7 +3124,8 @@ struct ImePanel {
               this.CandidateBar()
             } else if (this.symbolMode && this.symbolRecommendationsVisible) {
               this.SymbolRecommendationBar()
-            } else if (this.snapshot.raw.length > 0 || this.snapshot.candidates.length > 0) {
+            } else if (this.snapshot.raw.length > 0 || this.snapshot.candidates.length > 0 ||
+              this.hasClipboardCandidate()) {
               this.CandidateBar()
             } else {
               this.KeyboardToolbar()
@@ -3458,8 +3594,8 @@ struct ImePanel {
               this.phraseManageVisible = false;
             })
         } else {
-          this.ClipboardCircleButton($r('app.media.ic_chevron_up_line'), $r('app.color.text_secondary'), 20,
-            '收起面板', () => {
+          this.ClipboardCircleButton($r('app.media.ic_chevron_left_line'), $r('app.color.text_secondary'), 20,
+            '返回', () => {
               this.closeClipboardPanel();
             })
         }
@@ -3497,6 +3633,7 @@ struct ImePanel {
         } else if (this.clipboardTab === 0) {
           this.ClipboardCircleButton($r('app.media.ic_settings_line'), $r('app.color.text_secondary'), 20,
             '剪贴板设置', () => {
+              this.confirmClearClipboard = false;
               this.clipboardMenuVisible = true;
             })
         } else {
@@ -3885,53 +4022,134 @@ struct ImePanel {
   ClipboardSettingsOverlay() {
     Column() {
       Column({ space: 12 }) {
-        Text('剪贴板设置')
-          .fontSize(16)
-          .lineHeight(22)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.text_primary'))
-        Text('清空后将删除全部剪贴板历史记录')
-          .fontSize(12)
-          .lineHeight(18)
-          .fontColor($r('app.color.text_secondary'))
-          .textAlign(TextAlign.Center)
-        Row({ space: 12 }) {
+        if (this.confirmClearClipboard) {
+          Text('清空剪贴板？')
+            .fontSize(16)
+            .lineHeight(22)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_primary'))
+          Text('清空后将删除全部剪贴板历史记录，且无法恢复')
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor($r('app.color.text_secondary'))
+            .textAlign(TextAlign.Center)
+          Row({ space: 12 }) {
+            Row() {
+              Text('取消')
+                .fontSize(14)
+                .lineHeight(20)
+                .fontColor($r('app.color.text_primary'))
+            }
+            .layoutWeight(1)
+            .height(38)
+            .justifyContent(FlexAlign.Center)
+            .borderRadius(19)
+            .backgroundColor($r('app.color.bg_surface_nested'))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+            .accessibilityText('取消清空剪贴板')
+            .onClick(() => {
+              this.confirmClearClipboard = false;
+            })
+            Row() {
+              Text('确认清空')
+                .fontSize(14)
+                .lineHeight(20)
+                .fontColor($r('app.color.text_danger'))
+            }
+            .layoutWeight(1)
+            .height(38)
+            .justifyContent(FlexAlign.Center)
+            .borderRadius(19)
+            .backgroundColor($r('app.color.danger_soft'))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+            .accessibilityText('确认清空剪贴板')
+            .onClick(() => {
+              this.clearClipboardItems();
+            })
+          }
+          .width('100%')
+        } else {
           Row() {
-            Text('取消')
-              .fontSize(14)
-              .lineHeight(20)
+            Text('剪贴板设置')
+              .fontSize(16)
+              .lineHeight(22)
+              .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.text_primary'))
+            Blank()
+            Row() {
+              Text('完成')
+                .fontSize(13)
+                .lineHeight(20)
+                .fontColor($r('app.color.brand_primary'))
+            }
+            .height(32)
+            .padding({ left: 12, right: 12 })
+            .borderRadius(16)
+            .backgroundColor($r('app.color.keyboard_function'))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .accessibilityText('完成剪贴板设置')
+            .onClick(() => {
+              this.clipboardMenuVisible = false;
+            })
           }
-          .layoutWeight(1)
-          .height(38)
-          .justifyContent(FlexAlign.Center)
-          .borderRadius(19)
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Column() {
+            SettingSwitchRow({
+              title: '识别到复制内容在候选栏显示',
+              subtitle: '复制文字后，在候选栏显示快捷粘贴项',
+              isOn: this.settings.clipboardCandidateDisplay,
+              onToggle: (value: boolean) => {
+                this.updateBoolean('clipboardCandidateDisplay', value);
+              }
+            })
+            Divider()
+              .color($r('app.color.divider'))
+              .strokeWidth(1)
+              .margin({ left: 16, right: 16 })
+            Row({ space: 12 }) {
+              Column({ space: 4 }) {
+                Text('清空剪贴板')
+                  .fontSize(16)
+                  .lineHeight(24)
+                  .fontColor($r('app.color.text_primary'))
+                Text('删除全部剪贴板历史记录')
+                  .fontSize(12)
+                  .lineHeight(18)
+                  .fontColor($r('app.color.text_secondary'))
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Row() {
+                Text('清空')
+                  .fontSize(13)
+                  .lineHeight(20)
+                  .fontColor($r('app.color.text_danger'))
+              }
+              .height(32)
+              .padding({ left: 14, right: 14 })
+              .borderRadius(16)
+              .backgroundColor($r('app.color.danger_soft'))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+              .accessibilityText('清空剪贴板')
+              .onClick(() => {
+                this.confirmClearClipboard = true;
+              })
+            }
+            .width('100%')
+            .constraintSize({ minHeight: 56 })
+            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+            .alignItems(VerticalAlign.Center)
+          }
+          .width('100%')
           .backgroundColor($r('app.color.bg_surface_nested'))
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-          .accessibilityText('取消')
-          .onClick(() => {
-            this.clipboardMenuVisible = false;
-          })
-          Row() {
-            Text('清空记录')
-              .fontSize(14)
-              .lineHeight(20)
-              .fontColor($r('app.color.text_danger'))
-          }
-          .layoutWeight(1)
-          .height(38)
-          .justifyContent(FlexAlign.Center)
-          .borderRadius(19)
-          .backgroundColor($r('app.color.danger_soft'))
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-          .accessibilityText('清空剪贴板记录')
-          .onClick(() => {
-            this.clearClipboardItems();
-          })
+          .borderRadius(12)
+          .clip(true)
         }
-        .width('100%')
       }
-      .width(260)
+      .width(300)
       .padding(16)
       .backgroundColor($r('app.color.bg_surface_elevated'))
       .borderRadius(16)
@@ -4221,6 +4439,62 @@ struct ImePanel {
   }
 
   @Builder
+  ClipboardCandidateRow() {
+    Row() {
+      Row({ space: 6 }) {
+        KeyboardIcon({
+          icon: $r('app.media.ic_clipboard_line'),
+          tint: $r('app.color.brand_primary'),
+          iconSize: 18
+        })
+        Text('剪贴板')
+          .fontSize('10vp')
+          .lineHeight(14)
+          .fontColor($r('app.color.text_secondary'))
+        Text(this.clipboardCandidateText())
+          .fontSize('16vp')
+          .lineHeight(22)
+          .fontColor($r('app.color.text_primary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        Text('粘贴')
+          .fontSize('12vp')
+          .lineHeight(18)
+          .fontColor($r('app.color.brand_primary'))
+      }
+      .layoutWeight(1)
+      .height('100%')
+      .padding({ left: 8, right: 4 })
+      .alignItems(VerticalAlign.Center)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+      .accessibilityText('粘贴剪贴板内容')
+      .onClick(() => {
+        this.commitClipboardCandidate();
+      })
+
+      Row() {
+        KeyboardIcon({
+          icon: $r('app.media.ic_close_circle_line'),
+          tint: $r('app.color.text_secondary'),
+          iconSize: 18
+        })
+      }
+      .width(32)
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+      .accessibilityText('关闭剪贴板候选')
+      .onClick(() => {
+        this.dismissClipboardCandidate();
+      })
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
   CandidateStrip(floating: boolean) {
     Column() {
       if (this.snapshot.raw.length > 0) {
@@ -4298,6 +4572,8 @@ struct ImePanel {
         .onTouch((event: TouchEvent) => {
           this.handleCandidateTouch(event);
         })
+      } else if (this.hasClipboardCandidate()) {
+        this.ClipboardCandidateRow()
       } else {
         Row() {
           if (this.privateInput) {
@@ -4538,7 +4814,7 @@ struct ImePanel {
       }
       .width('100%')
       .height('100%')
-      .padding({ left: 8, right: TOOLBAR_RIGHT_FADE_START })
+      .padding({ left: 8, right: this.hasClipboardCandidate() ? 8 : TOOLBAR_RIGHT_FADE_START })
       if (this.snapshot.candidates.length > 0) {
         this.KeyboardEdgeFade(false, this.candidateCompositionHeight(),
           KEYBOARD_BAR_HEIGHT - this.candidateCompositionHeight(), true)

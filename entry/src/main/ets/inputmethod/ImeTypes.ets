@@ -87,6 +87,7 @@ export interface ImeSettings {
   mixedInput: boolean;
   autoCommit: boolean;
   selfLearning: boolean;
+  clipboardCandidateDisplay: boolean;
 }
 
 export interface ModelView {
@@ -153,7 +154,8 @@ export const DEFAULT_SETTINGS: ImeSettings = {
   clearOnNoCode: true,
   mixedInput: false,
   autoCommit: true,
-  selfLearning: true
+  selfLearning: true,
+  clipboardCandidateDisplay: true
 };
 
 export const DEFAULT_MODEL_VIEW: ModelView = {
@@ -222,7 +224,8 @@ export function cloneSettings(source: ImeSettings): ImeSettings {
     clearOnNoCode: source.clearOnNoCode,
     mixedInput: source.mixedInput,
     autoCommit: source.autoCommit,
-    selfLearning: source.selfLearning
+    selfLearning: source.selfLearning,
+    clipboardCandidateDisplay: source.clipboardCandidateDisplay
   };
 }
 
@@ -248,6 +251,7 @@ export function normalizeSettings(input: ImeSettings): ImeSettings {
     clearOnNoCode: input.clearOnNoCode === true,
     mixedInput: input.mixedInput === true,
     autoCommit: input.autoCommit === true,
-    selfLearning: input.selfLearning === true
+    selfLearning: input.selfLearning === true,
+    clipboardCandidateDisplay: input.clipboardCandidateDisplay !== false
   };
 }

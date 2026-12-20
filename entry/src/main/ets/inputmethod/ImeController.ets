@@ -295,6 +295,7 @@ export class ImeController {
   private clipboardPermissionRequesting: boolean = false;
   private clipboardPermissionTimer: number = -1;
   private clipboardPermissionDeadline: number = 0;
+  private clipboardCandidateShownIds: Set<string> = new Set<string>();
   private entrySequence: number = 0;
   private localTarget: LocalTextTarget | null = null;
   private localLiteralMode: boolean = false;
@@ -694,6 +695,10 @@ export class ImeController {
 
   getSettings(): ImeSettings {
     return this.settings;
+  }
+
+  isInputActive(): boolean {
+    return !this.destroyed && this.keyboardController !== null && this.inputClient !== null;
   }
 
   setLocalTextTarget(target: LocalTextTarget | null, literalMode: boolean = false): void {
@@ -1333,6 +1338,8 @@ export class ImeController {
       next.autoCommit = value;
     } else if (name === 'selfLearning') {
       next.selfLearning = value;
+    } else if (name === 'clipboardCandidateDisplay') {
+      next.clipboardCandidateDisplay = value;
     } else {
       return;
     }
@@ -1486,6 +1493,16 @@ export class ImeController {
     return true;
   }
 
+  isClipboardCandidateShown(id: string): boolean {
+    return this.clipboardCandidateShownIds.has(id);
+  }
+
+  markClipboardCandidateShown(id: string): void {
+    if (id.length > 0) {
+      this.clipboardCandidateShownIds.add(id);
+    }
+  }
+
   commitPhraseItem(id: string): boolean {
     const item = this.findPhraseItem(id);
     if (item === null) {
@@ -1505,6 +1522,7 @@ export class ImeController {
   }
 
   clearClipboard(): void {
+    this.clipboardCandidateShownIds.clear();
     if (this.clipboardItems.length === 0) {
       return;
     }
