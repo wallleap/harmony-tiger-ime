@@ -1,6 +1,6 @@
 {
   "app": {
-    "bundleName": "cn.oicode.tiger_code",
+    "bundleName": "cn.oicode.tiger_ime",
     "vendor": "tiger-ime",
     "versionCode": 1000000,
     "versionName": "1.0.0",

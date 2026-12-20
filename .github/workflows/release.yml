@@ -64,7 +64,7 @@ jobs:
           range=HEAD
           if [[ -n $baseline ]]; then range="$baseline..HEAD"; fi
           {
-            printf '## 虎码输入法 %s\n\n' "$VERSION_TAG"
+            printf '## 寅虎输入法 %s\n\n' "$VERSION_TAG"
             printf '包内版本 `%s`（%s）\n\n' "$VERSION_APP_NAME" "$VERSION_CODE"
             printf '### 改动日志\n\n范围 `%s` → `%s`\n\n' "${baseline:-初始提交}" "$VERSION_TAG"
             changes=$(git log --no-merges --format='- %s (`%h`)' "$range")
@@ -180,4 +180,4 @@ jobs:
           flags=(--latest=false)
           if [[ $RELEASE_STAGE == beta ]]; then flags+=(--prerelease); fi
           gh release create "$RELEASE_TAG" "release/$name.zip" "release/$name.sha256" \
-            --verify-tag --title "虎码输入法 $RELEASE_TAG" --notes-file release-notes.md "${flags[@]}"
+            --verify-tag --title "寅虎输入法 $RELEASE_TAG" --notes-file release-notes.md "${flags[@]}"

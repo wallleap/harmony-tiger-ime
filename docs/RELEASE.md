@@ -41,11 +41,11 @@ GitHub Release。手动运行不会创建或推送 tag，正式发版仍以 tag 
 | --- | --- |
 | `RELEASE_P12_B64` | 发布私钥容器 `.p12` 的 Base64 |
 | `RELEASE_CER_B64` | 与私钥匹配的发布证书链 `.cer` 的 Base64 |
-| `RELEASE_P7B_B64` | 绑定虎码包名和该证书的发布 Profile `.p7b` 的 Base64 |
+| `RELEASE_P7B_B64` | 绑定 `cn.oicode.tiger_ime` 和该证书的发布 Profile `.p7b` 的 Base64 |
 | `SIGN_STORE_PASSWORD` | `.p12` 的存储密码 |
 | `SIGN_KEY_PASSWORD` | 私钥密码 |
 | `SIGN_KEY_ALIAS` | 私钥别名 |
-| `AGC_APP_ID` | AGC 的虎码应用 ID |
+| `AGC_APP_ID` | AGC 中包名为 `cn.oicode.tiger_ime` 的应用 ID |
 | `AGC_CLIENT_ID` | AGC Connect API 客户端 ID |
 | `AGC_CLIENT_SECRET` | AGC Connect API 客户端密钥 |
 

@@ -799,7 +799,7 @@ struct Settings {
           .backgroundColor($r('app.color.brand_primary'))
           .clip(true)
 
-          Text('虎码输入法')
+          Text('寅虎输入法')
             .fontSize(this.titleSize())
             .lineHeight(this.titleSize() * 1.5)
             .fontWeight(this.collapseProgress > 0.55 ? FontWeight.Medium : FontWeight.Bold)

@@ -335,10 +335,10 @@ struct Onboarding {
     try {
       const opened = await this.openSystemInputMethodSettings();
       if (!opened) {
-        this.showNotice(`系统未打开输入法设置，请前往“${this.inputMethodSettingPath()}”中启用并选择“虎码输入法”。`, true);
+        this.showNotice(`系统未打开输入法设置，请前往“${this.inputMethodSettingPath()}”中启用并选择“寅虎输入法”。`, true);
       }
     } catch (_error) {
-      this.showNotice(`无法自动打开输入法设置，请前往“${this.inputMethodSettingPath()}”中启用并选择“虎码输入法”。`, true);
+      this.showNotice(`无法自动打开输入法设置，请前往“${this.inputMethodSettingPath()}”中启用并选择“寅虎输入法”。`, true);
     } finally {
       this.opening = false;
     }
@@ -501,7 +501,7 @@ struct Onboarding {
             .hitTestBehavior(HitTestMode.None)
             Row({ space: 8 }) {
               this.DemoRadioEmpty()
-              Text('虎码输入法')
+              Text('寅虎输入法')
                 .fontSize(14)
                 .lineHeight(21)
                 .fontWeight(FontWeight.Medium)
@@ -550,10 +550,10 @@ struct Onboarding {
   InputMethodDetailDemo() {
     Stack({ alignContent: Alignment.TopStart }) {
       Column({ space: 8 }) {
-        this.DemoHeader('虎码输入法')
+        this.DemoHeader('寅虎输入法')
         Column() {
           Row() {
-            Text('启用虎码输入法')
+            Text('启用寅虎输入法')
               .fontSize(14)
               .lineHeight(21)
               .fontWeight(FontWeight.Medium)
@@ -682,7 +682,7 @@ struct Onboarding {
                 .backgroundColor($r('app.color.bg_control_pressed'))
                 .opacity(this.demoPhase === 5 ? 0 : 1)
                 .animation({ duration: 240, curve: Curve.EaseInOut })
-              Text('虎码输入法')
+              Text('寅虎输入法')
                 .fontSize(12)
                 .lineHeight(18)
                 .fontColor($r('app.color.brand_primary'))
@@ -731,7 +731,7 @@ struct Onboarding {
             .margin({ left: 16, right: 16 })
 
           Row() {
-            Text('虎码输入法')
+            Text('寅虎输入法')
               .fontSize(14)
               .lineHeight(21)
               .fontWeight(FontWeight.Medium)
@@ -893,7 +893,7 @@ struct Onboarding {
         Column({ space: this.guideSectionGap() }) {
           Stack({ alignContent: Alignment.Center }) {
             if (this.imeEnabled) {
-              Text('虎码输入法已启用\n点击下方按钮选择虎码输入法')
+              Text('寅虎输入法已启用\n点击下方按钮选择寅虎输入法')
                 .fontSize(16)
                 .lineHeight(24)
                 .fontColor($r('app.color.text_primary'))
@@ -901,8 +901,8 @@ struct Onboarding {
                 .width('100%')
             } else {
               Text(this.isPcDevice()
-                ? '点击下方按钮，\n在「键盘 > 输入法」中找到虎码输入法启用'
-                : '点击下方按钮，\n在「输入法」中找到虎码输入法启用')
+                ? '点击下方按钮，\n在「键盘 > 输入法」中找到寅虎输入法启用'
+                : '点击下方按钮，\n在「输入法」中找到寅虎输入法启用')
                 .fontSize(16)
                 .lineHeight(24)
                 .fontColor($r('app.color.text_primary'))
@@ -911,7 +911,7 @@ struct Onboarding {
                 .opacity(this.demoPhase < 2 ? 1 : 0)
                 .translate({ y: this.demoPhase < 2 ? 0 : -6 })
                 .animation({ duration: 380, curve: Curve.EaseInOut })
-              Text('打开「启用虎码输入法」开关')
+              Text('打开「启用寅虎输入法」开关')
                 .fontSize(16)
                 .lineHeight(24)
                 .fontColor($r('app.color.text_primary'))
@@ -990,7 +990,7 @@ struct Onboarding {
               .colorFilter(this.secondaryIconFilter)
               .margin({ right: 8 })
           }
-          Text(this.imeEnabled ? '已启用虎码输入法' : (this.opening ? '正在打开设置…' : '第一步  启用虎码输入法'))
+          Text(this.imeEnabled ? '已启用寅虎输入法' : (this.opening ? '正在打开设置…' : '第一步  启用寅虎输入法'))
             .fontSize(16)
             .lineHeight(24)
             .fontWeight(FontWeight.Medium)
@@ -1016,7 +1016,7 @@ struct Onboarding {
         })
         .enabled(!this.imeEnabled && !this.opening)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-        .accessibilityText(this.imeEnabled ? '虎码输入法已启用' : '第一步 启用虎码输入法')
+        .accessibilityText(this.imeEnabled ? '寅虎输入法已启用' : '第一步 启用寅虎输入法')
         .onClick(() => {
           if (!this.imeEnabled && !this.opening) {
             this.openInputMethodSettingsSheet();
@@ -1024,7 +1024,7 @@ struct Onboarding {
         })
 
         Row() {
-          Text('第二步  选择虎码输入法')
+          Text('第二步  选择寅虎输入法')
             .fontSize(16)
             .lineHeight(24)
             .fontWeight(FontWeight.Medium)
@@ -1048,7 +1048,7 @@ struct Onboarding {
         })
         .enabled(this.imeEnabled)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-        .accessibilityText('第二步 选择虎码输入法')
+        .accessibilityText('第二步 选择寅虎输入法')
         .onClick(() => {
           if (this.imeEnabled) {
             this.chooseInputMethod();

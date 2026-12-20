@@ -6041,7 +6041,7 @@ struct ImePanel {
         }
         .width('100%')
 
-        Text('虎码输入法 1.0.0 · GPL-3.0-only · 核心引擎 tigirl')
+        Text('寅虎输入法 1.0.0 · GPL-3.0-only · 核心引擎 tigirl')
           .fontSize(12)
           .lineHeight(18)
           .fontColor($r('app.color.text_secondary'))

@@ -2,7 +2,7 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "虎码输入法鸿蒙版"
+      "value": "寅虎输入法（HarmonyOS）"
     },
     {
       "name": "EntryAbility_desc",
@@ -10,11 +10,11 @@
     },
     {
       "name": "EntryAbility_label",
-      "value": "虎码输入法"
+      "value": "寅虎输入法"
     },
     {
       "name": "InputMethodService_label",
-      "value": "虎码输入法"
+      "value": "寅虎输入法"
     },
     {
       "name": "InputMethodService_desc",
