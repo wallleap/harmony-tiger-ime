@@ -209,8 +209,7 @@ const SETTINGS_ENTRIES: SettingsEntry[] = [
   { id: 'settingsVoice', label: '语音输入', icon: $r('app.media.ic_voice_line') },
   { id: 'settingsSentence', label: '整句输入', icon: $r('app.media.ic_sentence_line') },
   { id: 'model', label: '模型管理', icon: $r('app.media.ic_model_line') },
-  { id: 'learning', label: '学习管理', icon: $r('app.media.ic_learning_line') },
-  { id: 'mainApp', label: '更多设置', icon: $r('app.media.ic_settings_line') }
+  { id: 'learning', label: '学习管理', icon: $r('app.media.ic_learning_line') }
 ];
 
 interface CandidateSwipeStart {
@@ -2327,10 +2326,6 @@ struct ImePanel {
   }
 
   private openSettingsEntry(id: string): void {
-    if (id === 'mainApp') {
-      this.controller()?.openMainApp();
-      return;
-    }
     this.openPanel(id);
   }
 
@@ -6073,11 +6068,13 @@ struct ImePanel {
           '返回', () => {
             this.goBack();
           })
-        Text(this.pageTitle())
-          .fontSize(20)
-          .lineHeight(30)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.text_primary'))
+        if (this.panelView !== 'settings') {
+          Text(this.pageTitle())
+            .fontSize(20)
+            .lineHeight(30)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_primary'))
+        }
         Blank()
         if (!this.securityFull) {
           Text('基础模式')
@@ -6087,6 +6084,12 @@ struct ImePanel {
             .padding({ left: 8, right: 8, top: 4, bottom: 4 })
             .backgroundColor($r('app.color.bg_surface_nested'))
             .borderRadius(8)
+        }
+        if (this.panelView === 'settings') {
+          this.ClipboardCircleButton($r('app.media.ic_settings_line'), $r('app.color.text_secondary'), 20,
+            '打开应用主页面', () => {
+              this.controller()?.openMainApp();
+            })
         }
       }
       .width('100%')
@@ -6155,6 +6158,11 @@ struct ImePanel {
               ForEach(row, (entry: SettingsEntry) => {
                 this.SettingsEntryTile(entry)
               }, (entry: SettingsEntry) => entry.id)
+              if (row.length < SETTINGS_GRID_COLUMNS) {
+                Row()
+                  .layoutWeight(1)
+                  .height(SETTINGS_ENTRY_HEIGHT)
+              }
             }
             .width('100%')
           }, (row: SettingsEntry[]) => row.map((entry: SettingsEntry) => entry.id).join('|'))
