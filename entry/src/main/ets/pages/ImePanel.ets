@@ -2995,10 +2995,10 @@ struct ImePanel {
   VoiceKeyGuideView() {
     Column() {
       Row({ space: 12 }) {
-        Text('‹ 返回')
-          .fontSize(16)
-          .fontColor($r('app.color.brand_primary'))
-          .onClick(() => this.goBack())
+        this.ClipboardCircleButton($r('app.media.ic_chevron_left_line'), $r('app.color.text_secondary'), 20,
+          '返回', () => {
+            this.goBack();
+          })
         Text('获取语音 API Key')
           .fontSize(18)
           .fontWeight(FontWeight.Medium)
@@ -3006,7 +3006,8 @@ struct ImePanel {
       }
       .height(KEYBOARD_BAR_HEIGHT)
       .width('100%')
-      .padding({ left: 16, right: 16 })
+      .padding({ left: 12, right: 12 })
+      .alignItems(VerticalAlign.Center)
 
       Scroll() {
         Column({ space: 12 }) {
@@ -3364,25 +3365,17 @@ struct ImePanel {
       this.KeyboardEdgeFade(false, 0, KEYBOARD_BAR_HEIGHT, false)
 
       Row() {
-        Text('返回')
-          .height(EMOJI_CATEGORY_HEIGHT)
-          .width(TOOLBAR_EDGE_WIDTH - 8)
-          .textAlign(TextAlign.Center)
-          .fontSize('15vp')
-          .fontColor($r('app.color.text_primary'))
-          .backgroundColor($r('app.color.keyboard_function'))
-          .borderRadius(KEY_RADIUS)
+        this.ClipboardCircleButton($r('app.media.ic_chevron_left_line'), $r('app.color.text_secondary'), 20,
+          '返回', () => {
+            triggerKeyHaptic();
+            this.emojiPanelVisible = false;
+          })
       }
       .width(TOOLBAR_EDGE_WIDTH)
       .height(KEYBOARD_BAR_HEIGHT)
       .justifyContent(FlexAlign.Center)
       .position({ left: 0, top: 0 })
       .zIndex(2)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-      .onClick(() => {
-        triggerKeyHaptic();
-        this.emojiPanelVisible = false;
-      })
 
       Row() {
         KeyboardIcon({
@@ -5915,16 +5908,8 @@ struct ImePanel {
   ManagementView() {
     Column() {
       Row({ space: 8 }) {
-        Text('‹')
-          .fontSize(24)
-          .lineHeight(36)
-          .fontColor($r('app.color.text_primary'))
-          .width(48)
-          .height(48)
-          .textAlign(TextAlign.Center)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-          .accessibilityText('返回')
-          .onClick(() => {
+        this.ClipboardCircleButton($r('app.media.ic_chevron_left_line'), $r('app.color.text_secondary'), 20,
+          '返回', () => {
             this.goBack();
           })
         Text(this.pageTitle())
@@ -5945,7 +5930,7 @@ struct ImePanel {
       }
       .width('100%')
       .height(56)
-      .padding({ left: 4, right: 16 })
+      .padding({ left: 12, right: 16 })
       .alignItems(VerticalAlign.Center)
 
       if (this.panelView === 'model') {
