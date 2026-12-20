@@ -1,0 +1,44 @@
+name: Build Check
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests:
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake -S host-tests -B host-tests/build
+      - run: cmake --build host-tests/build --parallel
+      - run: ctest --test-dir host-tests/build --output-on-failure
+
+  hap:
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-24.04
+    container: ${{ vars.CI_IMAGE || 'ghcr.io/wallleap/harmonyos-ci:latest' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [debug, release]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build unsigned HAP
+        env:
+          BUILD_MODE: ${{ matrix.mode }}
+          OHPM_REGISTRY: ${{ vars.OHPM_REGISTRY }}
+        run: |
+          CLT=/opt/harmonyos-tools/command-line-tools
+          export DEVECO_SDK_HOME="$CLT/sdk"
+          export PATH="$CLT/bin:$CLT/tool/node/bin:$PATH"
+          bash bin/ci-build "$BUILD_MODE"

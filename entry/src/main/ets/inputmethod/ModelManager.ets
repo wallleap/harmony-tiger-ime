@@ -1,0 +1,768 @@
+import { fileIo as fs, hash } from '@kit.CoreFileKit';
+import { http } from '@kit.NetworkKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import * as tigerNative from 'libtiger_ime.so';
+import {
+  MODEL_DOWNLOAD_MIRRORS,
+  MODEL_DOWNLOAD_URL,
+  MODEL_FILE_NAME,
+  MODEL_MAGIC,
+  MODEL_SHA256,
+  MODEL_SIZE_BYTES
+} from './ModelConfig';
+import { DEFAULT_MODEL_VIEW, ModelView } from './ImeTypes';
+
+const DOMAIN: number = 0x0001;
+const TAG: string = 'TigerModel';
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setTimeout(() => {
+      resolve();
+    }, milliseconds);
+  });
+}
+
+function errorText(error: Error): string {
+  if (error.message && error.message.length > 0) {
+    return error.message;
+  }
+  return JSON.stringify(error);
+}
+
+interface DownloadAttempt {
+  complete: boolean;
+  cancelled: boolean;
+  retryable: boolean;
+  error: string;
+}
+
+export class ModelManager {
+  private readonly modelsDirectory: string;
+  private readonly modelPath: string;
+  private readonly partPath: string;
+  private readonly markerPath: string;
+  private readonly backupPath: string;
+  private readonly onUpdate: (view: ModelView) => void;
+  private engineHandle: number = 0;
+  private fullAccess: boolean = false;
+  private state: string = 'absent';
+  private message: string = '';
+  private downloaded: number = 0;
+  private modelLoaded: boolean = false;
+  private modelBytes: number = 0;
+  private readyInstalled: boolean = false;
+  private request: http.HttpRequest | null = null;
+  private generation: number = 0;
+  private busy: boolean = false;
+
+  constructor(filesDirectory: string, onUpdate: (view: ModelView) => void) {
+    this.modelsDirectory = `${filesDirectory}/models`;
+    this.modelPath = `${this.modelsDirectory}/${MODEL_FILE_NAME}`;
+    this.partPath = `${this.modelPath}.part`;
+    this.markerPath = `${this.modelPath}.sha256`;
+    this.backupPath = `${this.modelPath}.old`;
+    this.onUpdate = onUpdate;
+    this.publish();
+  }
+
+  setEngineHandle(handle: number): void {
+    this.engineHandle = handle;
+    this.refreshNativeStatus();
+    this.publish();
+  }
+
+  setFullAccess(fullAccess: boolean): void {
+    if (this.fullAccess === fullAccess) {
+      return;
+    }
+    this.fullAccess = fullAccess;
+    if (!fullAccess && this.state === 'downloading') {
+      this.pause();
+      return;
+    }
+    this.publish();
+  }
+
+  getModelPath(): string {
+    return this.modelPath;
+  }
+
+  hasInstalledModel(): boolean {
+    return fs.accessSync(this.modelPath);
+  }
+
+  async initialize(): Promise<void> {
+    const job = ++this.generation;
+    if (!fs.accessSync(this.modelPath)) {
+      const partSize = fs.accessSync(this.partPath) ? this.fileSize(this.partPath) : 0;
+      if (partSize === MODEL_SIZE_BYTES) {
+        this.state = 'verifying';
+        this.message = '正在校验下载的模型…';
+        this.downloaded = MODEL_SIZE_BYTES;
+        this.publish();
+        await this.verifyPartAndInstall(job);
+        return;
+      } else if (partSize > 0 && partSize < MODEL_SIZE_BYTES) {
+        this.state = 'paused';
+        this.message = '下载未完成，可继续下载';
+        this.downloaded = partSize;
+      } else {
+        if (partSize > MODEL_SIZE_BYTES) {
+          this.unlinkIfExists(this.partPath);
+        }
+        this.state = 'absent';
+        this.message = '';
+        this.downloaded = 0;
+      }
+      this.readyInstalled = false;
+      this.modelLoaded = false;
+      this.modelBytes = 0;
+      this.publish();
+      return;
+    }
+    const size = this.fileSize(this.modelPath);
+    if (size !== MODEL_SIZE_BYTES) {
+      this.state = 'corrupt';
+      this.message = `模型大小不匹配（${size} 字节）`;
+      this.downloaded = size;
+      this.readyInstalled = false;
+      this.publish();
+      return;
+    }
+    if (this.markerMatches()) {
+      const loadError = this.loadIntoEngine(this.modelPath);
+      if (job !== this.generation) {
+        return;
+      }
+      if (loadError.length === 0) {
+        this.state = 'ready';
+        this.message = '';
+        this.downloaded = MODEL_SIZE_BYTES;
+        this.readyInstalled = true;
+        this.publish();
+        return;
+      }
+      this.state = 'corrupt';
+      this.message = loadError;
+      this.readyInstalled = false;
+      this.publish();
+      return;
+    }
+    await this.verifyInstalled(job);
+  }
+
+  async download(): Promise<void> {
+    if (!this.fullAccess) {
+      this.message = '基础模式下不能下载模型，请在系统输入法设置中切换为完整体验模式';
+      this.publish();
+      return;
+    }
+    if (this.busy || this.state === 'downloading' || this.state === 'verifying') {
+      return;
+    }
+    if (this.readyInstalled && fs.accessSync(this.modelPath) &&
+      this.fileSize(this.modelPath) === MODEL_SIZE_BYTES) {
+      this.state = 'ready';
+      this.message = '';
+      this.publish();
+      return;
+    }
+    this.ensureModelsDirectory();
+    const job = ++this.generation;
+    this.busy = true;
+    this.state = 'downloading';
+    this.message = '正在下载整句模型…';
+
+    let startOffset = fs.accessSync(this.partPath) ? this.fileSize(this.partPath) : 0;
+    if (startOffset > MODEL_SIZE_BYTES) {
+      this.unlinkIfExists(this.partPath);
+      startOffset = 0;
+    }
+    this.downloaded = startOffset;
+    this.publish();
+
+    if (startOffset === MODEL_SIZE_BYTES) {
+      this.busy = false;
+      await this.verifyPartAndInstall(job);
+      return;
+    }
+
+    const sources = this.downloadSources();
+    let lastError = '';
+    try {
+      for (let sourceIndex = 0; sourceIndex < sources.length; sourceIndex++) {
+        if (job !== this.generation) {
+          return;
+        }
+        this.message = sourceIndex === 0
+          ? '正在下载整句模型…'
+          : `正在尝试备用下载源（${sourceIndex + 1}/${sources.length}）…`;
+        this.publish();
+        const attempt = await this.attemptDownload(sources[sourceIndex], job, this.downloaded);
+        if (job !== this.generation || attempt.cancelled) {
+          return;
+        }
+        if (attempt.complete) {
+          lastError = '';
+          break;
+        }
+        lastError = attempt.error;
+        if (!attempt.retryable) {
+          break;
+        }
+      }
+      if (job !== this.generation) {
+        return;
+      }
+      if (this.downloaded !== MODEL_SIZE_BYTES) {
+        this.busy = false;
+        this.state = this.downloaded > 0 ? 'paused' : 'absent';
+        this.message = lastError.length > 0
+          ? `下载失败：${lastError}`
+          : '下载中断，可点击继续下载';
+        this.publish();
+        return;
+      }
+      this.busy = false;
+      await this.verifyPartAndInstall(job);
+    } catch (error) {
+      if (job !== this.generation) {
+        return;
+      }
+      this.busy = false;
+      this.message = `下载失败：${errorText(error as Error)}`;
+      if (this.readyInstalled && fs.accessSync(this.modelPath)) {
+        this.state = 'ready';
+      } else if (this.downloaded > 0 && fs.accessSync(this.partPath)) {
+        this.state = 'paused';
+      } else if (fs.accessSync(this.modelPath)) {
+        this.state = 'corrupt';
+      } else {
+        this.state = 'absent';
+      }
+      this.publish();
+    }
+  }
+
+  private async attemptDownload(url: string, job: number, startOffset: number): Promise<DownloadAttempt> {
+    const resumeRequested = startOffset > 0;
+    let rangeHonored = !resumeRequested;
+    let restarted = false;
+    let ended = false;
+    let overrun = false;
+    let streamError = '';
+    let doneResolve: (() => void) | null = null;
+    const endSignal = new Promise<void>((resolve) => {
+      doneResolve = resolve;
+    });
+    let fd = -1;
+    const request = http.createHttp();
+    this.request = request;
+    let lastReport = 0;
+
+    const closePart = (): void => {
+      if (fd >= 0) {
+        try {
+          fs.fsyncSync(fd);
+        } catch (error) {
+          hilog.warn(DOMAIN, TAG, 'fsync failed: %{public}s', errorText(error as Error));
+        }
+        try {
+          fs.closeSync(fd);
+        } catch (error) {
+          hilog.warn(DOMAIN, TAG, 'close part failed: %{public}s', errorText(error as Error));
+        }
+        fd = -1;
+      }
+    };
+
+    request.on('headersReceive', (headers: Object) => {
+      if (job !== this.generation) {
+        return;
+      }
+      const contentRange = this.headerValue(headers, 'content-range');
+      if (resumeRequested && contentRange.length > 0) {
+        const prefix = `bytes ${startOffset}-`;
+        rangeHonored = contentRange.trim().toLowerCase().startsWith(prefix);
+      }
+    });
+
+    request.on('dataReceive', (chunk: ArrayBuffer) => {
+      if (job !== this.generation || fd < 0 || chunk.byteLength === 0) {
+        return;
+      }
+      try {
+        if (resumeRequested && !rangeHonored && !restarted) {
+          closePart();
+          const restartedFile = fs.openSync(
+            this.partPath,
+            fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | fs.OpenMode.TRUNC
+          );
+          fd = restartedFile.fd;
+          this.downloaded = 0;
+          restarted = true;
+        }
+        if (this.downloaded + chunk.byteLength > MODEL_SIZE_BYTES) {
+          overrun = true;
+          request.destroy();
+          return;
+        }
+        let offset = 0;
+        while (offset < chunk.byteLength) {
+          const written = fs.writeSync(fd, chunk.slice(offset));
+          if (written <= 0) {
+            throw new Error('写入模型文件失败');
+          }
+          offset += written;
+          this.downloaded += written;
+        }
+        const now = Date.now();
+        if (now - lastReport >= 200 || this.downloaded === MODEL_SIZE_BYTES) {
+          lastReport = now;
+          this.state = 'downloading';
+          this.publish();
+        }
+      } catch (error) {
+        streamError = errorText(error as Error);
+        hilog.error(DOMAIN, TAG, 'stream write failed: %{public}s', streamError);
+        request.destroy();
+      }
+    });
+
+    request.on('dataEnd', () => {
+      ended = true;
+      if (doneResolve !== null) {
+        doneResolve();
+        doneResolve = null;
+      }
+    });
+
+    try {
+      const file = fs.openSync(
+        this.partPath,
+        fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE |
+          (resumeRequested ? fs.OpenMode.APPEND : fs.OpenMode.TRUNC)
+      );
+      fd = file.fd;
+      const headers: Record<string, string> = {
+        'Accept-Encoding': 'identity'
+      };
+      if (resumeRequested) {
+        headers['Range'] = `bytes=${startOffset}-`;
+      }
+      const options: http.HttpRequestOptions = {
+        method: http.RequestMethod.GET,
+        header: headers,
+        connectTimeout: 30000,
+        readTimeout: 120000,
+        usingCache: false
+      };
+      const status = await request.requestInStream(url, options);
+      if ((status === 200 || status === 206) && !ended) {
+        await Promise.race<void>([endSignal, delay(1500)]);
+      }
+      if (job !== this.generation) {
+        return { complete: false, cancelled: true, retryable: false, error: '' };
+      }
+      if (overrun) {
+        return {
+          complete: false,
+          cancelled: false,
+          retryable: true,
+          error: '服务器返回的数据超过模型声明大小'
+        };
+      }
+      if (streamError.length > 0) {
+        return { complete: false, cancelled: false, retryable: false, error: streamError };
+      }
+      if (status !== 200 && status !== 206) {
+        if (status === 416 && this.downloaded === MODEL_SIZE_BYTES) {
+          return { complete: true, cancelled: false, retryable: false, error: '' };
+        }
+        return {
+          complete: false,
+          cancelled: false,
+          retryable: true,
+          error: `HTTP ${status}`
+        };
+      }
+      if (this.downloaded === MODEL_SIZE_BYTES) {
+        return { complete: true, cancelled: false, retryable: false, error: '' };
+      }
+      return {
+        complete: false,
+        cancelled: false,
+        retryable: true,
+        error: this.downloaded > startOffset
+          ? `下载中断（${this.downloaded} / ${MODEL_SIZE_BYTES} 字节）`
+          : '下载源未返回完整数据'
+      };
+    } catch (error) {
+      if (job !== this.generation) {
+        return { complete: false, cancelled: true, retryable: false, error: '' };
+      }
+      if (overrun) {
+        return {
+          complete: false,
+          cancelled: false,
+          retryable: true,
+          error: '服务器返回的数据超过模型声明大小'
+        };
+      }
+      if (streamError.length > 0) {
+        return { complete: false, cancelled: false, retryable: false, error: streamError };
+      }
+      return { complete: false, cancelled: false, retryable: true, error: errorText(error as Error) };
+    } finally {
+      closePart();
+      try {
+        request.off('headersReceive');
+        request.off('dataReceive');
+        request.off('dataEnd');
+        request.destroy();
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'request cleanup failed: %{public}s', errorText(error as Error));
+      }
+      if (this.request === request) {
+        this.request = null;
+      }
+    }
+  }
+
+  private downloadSources(): string[] {
+    const sources: string[] = [];
+    for (let index = 0; index < MODEL_DOWNLOAD_MIRRORS.length; index++) {
+      sources.push(MODEL_DOWNLOAD_MIRRORS[index]);
+    }
+    sources.push(MODEL_DOWNLOAD_URL);
+    return sources;
+  }
+
+  pause(): void {
+    if (this.state !== 'downloading') {
+      return;
+    }
+    ++this.generation;
+    this.busy = false;
+    if (this.request !== null) {
+      try {
+        this.request.destroy();
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'pause request failed: %{public}s', errorText(error as Error));
+      }
+      this.request = null;
+    }
+    this.state = this.downloaded > 0 ? 'paused' : 'absent';
+    this.message = '已暂停下载';
+    this.publish();
+  }
+
+  async verify(): Promise<void> {
+    if (this.state === 'downloading' || this.busy) {
+      return;
+    }
+    const job = ++this.generation;
+    if (!fs.accessSync(this.modelPath)) {
+      this.state = 'absent';
+      this.message = '';
+      this.downloaded = 0;
+      this.publish();
+      return;
+    }
+    this.busy = true;
+    await this.verifyInstalled(job);
+  }
+
+  remove(): void {
+    ++this.generation;
+    this.busy = false;
+    if (this.request !== null) {
+      try {
+        this.request.destroy();
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'remove request failed: %{public}s', errorText(error as Error));
+      }
+      this.request = null;
+    }
+    if (this.engineHandle > 0) {
+      try {
+        tigerNative.unloadModel(this.engineHandle);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'unload model failed: %{public}s', errorText(error as Error));
+      }
+    }
+    this.unlinkIfExists(this.modelPath);
+    this.unlinkIfExists(this.partPath);
+    this.unlinkIfExists(this.markerPath);
+    this.unlinkIfExists(this.backupPath);
+    this.modelLoaded = false;
+    this.modelBytes = 0;
+    this.downloaded = 0;
+    this.readyInstalled = false;
+    this.state = 'absent';
+    this.message = '模型已卸载';
+    this.publish();
+  }
+
+  private async verifyInstalled(job: number): Promise<void> {
+    this.state = 'verifying';
+    this.message = '正在校验模型…';
+    this.publish();
+    try {
+      const size = this.fileSize(this.modelPath);
+      if (size !== MODEL_SIZE_BYTES) {
+        throw new Error(`模型大小不匹配（${size} 字节）`);
+      }
+      if (!this.hasValidMagic(this.modelPath)) {
+        throw new Error('模型文件头不是 TCSKNM03');
+      }
+      const digest = await hash.hash(this.modelPath, 'sha256');
+      if (job !== this.generation) {
+        return;
+      }
+      if (digest.toLowerCase() !== MODEL_SHA256.toLowerCase()) {
+        throw new Error('模型 SHA-256 校验失败');
+      }
+      this.writeMarker();
+      const loadError = this.loadIntoEngine(this.modelPath);
+      if (job !== this.generation) {
+        return;
+      }
+      if (loadError.length > 0) {
+        throw new Error(loadError);
+      }
+      this.state = 'ready';
+      this.message = '';
+      this.downloaded = MODEL_SIZE_BYTES;
+      this.readyInstalled = true;
+    } catch (error) {
+      if (job !== this.generation) {
+        return;
+      }
+      this.state = 'corrupt';
+      this.message = errorText(error as Error);
+      this.downloaded = fs.accessSync(this.modelPath) ? this.fileSize(this.modelPath) : 0;
+      this.readyInstalled = false;
+    } finally {
+      if (job === this.generation) {
+        this.busy = false;
+        this.publish();
+      }
+    }
+  }
+
+  private async verifyPartAndInstall(job: number): Promise<void> {
+    this.state = 'verifying';
+    this.message = '正在校验下载的模型…';
+    this.progressToFull();
+    this.publish();
+    try {
+      const size = this.fileSize(this.partPath);
+      if (size !== MODEL_SIZE_BYTES) {
+        throw new Error(`下载文件大小不匹配（${size} 字节）`);
+      }
+      if (!this.hasValidMagic(this.partPath)) {
+        throw new Error('下载文件头不是 TCSKNM03');
+      }
+      const digest = await hash.hash(this.partPath, 'sha256');
+      if (job !== this.generation) {
+        return;
+      }
+      if (digest.toLowerCase() !== MODEL_SHA256.toLowerCase()) {
+        throw new Error('下载文件 SHA-256 校验失败');
+      }
+      if (this.engineHandle <= 0) {
+        throw new Error('输入法引擎尚未就绪');
+      }
+      const partLoadError = this.loadIntoEngine(this.partPath);
+      if (job !== this.generation) {
+        return;
+      }
+      if (partLoadError.length > 0) {
+        throw new Error(partLoadError);
+      }
+
+      const hadInstalled = fs.accessSync(this.modelPath);
+      if (hadInstalled) {
+        this.unlinkIfExists(this.backupPath);
+        fs.renameSync(this.modelPath, this.backupPath);
+      }
+      try {
+        fs.renameSync(this.partPath, this.modelPath);
+        const finalLoadError = this.loadIntoEngine(this.modelPath);
+        if (finalLoadError.length > 0) {
+          throw new Error(finalLoadError);
+        }
+      } catch (error) {
+        this.unlinkIfExists(this.modelPath);
+        if (hadInstalled && fs.accessSync(this.backupPath)) {
+          fs.renameSync(this.backupPath, this.modelPath);
+          this.loadIntoEngine(this.modelPath);
+        }
+        throw error instanceof Error ? error : new Error(String(error));
+      }
+      this.unlinkIfExists(this.backupPath);
+      this.writeMarker();
+      this.state = 'ready';
+      this.message = '';
+      this.downloaded = MODEL_SIZE_BYTES;
+      this.readyInstalled = true;
+    } catch (error) {
+      if (job !== this.generation) {
+        return;
+      }
+      this.unlinkIfExists(this.partPath);
+      this.downloaded = 0;
+      this.message = errorText(error as Error);
+      if (this.readyInstalled && fs.accessSync(this.modelPath)) {
+        this.state = 'ready';
+      } else {
+        this.state = 'corrupt';
+      }
+    } finally {
+      if (job === this.generation) {
+        this.busy = false;
+        this.publish();
+      }
+    }
+  }
+
+  private loadIntoEngine(path: string): string {
+    if (this.engineHandle <= 0) {
+      return '输入法引擎尚未就绪';
+    }
+    const result = tigerNative.loadModel(this.engineHandle, path);
+    if (result.ok) {
+      this.refreshNativeStatus();
+      return '';
+    }
+    return result.error.length > 0 ? result.error : '模型加载失败';
+  }
+
+  private refreshNativeStatus(): void {
+    if (this.engineHandle <= 0) {
+      this.modelLoaded = false;
+      this.modelBytes = 0;
+      return;
+    }
+    try {
+      const status = tigerNative.getStatus(this.engineHandle);
+      this.modelLoaded = status.modelLoaded;
+      this.modelBytes = status.modelBytes;
+    } catch (error) {
+      this.modelLoaded = false;
+      this.modelBytes = 0;
+    }
+  }
+
+  private publish(): void {
+    const progress = MODEL_SIZE_BYTES > 0
+      ? Math.max(0, Math.min(100, Math.round((this.downloaded / MODEL_SIZE_BYTES) * 100)))
+      : 0;
+    const view: ModelView = {
+      state: this.state,
+      message: this.message,
+      downloaded: this.downloaded,
+      total: MODEL_SIZE_BYTES,
+      progress: progress,
+      modelLoaded: this.modelLoaded,
+      modelBytes: this.modelBytes,
+      canDownload: this.fullAccess
+    };
+    this.onUpdate(view);
+  }
+
+  private progressToFull(): void {
+    this.downloaded = MODEL_SIZE_BYTES;
+  }
+
+  private ensureModelsDirectory(): void {
+    if (!fs.accessSync(this.modelsDirectory)) {
+      fs.mkdirSync(this.modelsDirectory, true);
+    }
+  }
+
+  private fileSize(path: string): number {
+    if (!fs.accessSync(path)) {
+      return 0;
+    }
+    return fs.statSync(path).size;
+  }
+
+  private markerMatches(): boolean {
+    if (!fs.accessSync(this.markerPath)) {
+      return false;
+    }
+    try {
+      return fs.readTextSync(this.markerPath).trim().toLowerCase() === MODEL_SHA256.toLowerCase();
+    } catch (error) {
+      return false;
+    }
+  }
+
+  private writeMarker(): void {
+    const file = fs.openSync(
+      this.markerPath,
+      fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY
+    );
+    try {
+      fs.writeSync(file.fd, MODEL_SHA256);
+      fs.fsyncSync(file.fd);
+    } finally {
+      fs.closeSync(file);
+    }
+  }
+
+  private hasValidMagic(path: string): boolean {
+    const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
+    try {
+      const buffer = new ArrayBuffer(MODEL_MAGIC.length);
+      const count = fs.readSync(file.fd, buffer);
+      if (count !== MODEL_MAGIC.length) {
+        return false;
+      }
+      const bytes = new Uint8Array(buffer);
+      for (let index = 0; index < MODEL_MAGIC.length; index++) {
+        if (bytes[index] !== MODEL_MAGIC.charCodeAt(index)) {
+          return false;
+        }
+      }
+      return true;
+    } finally {
+      fs.closeSync(file);
+    }
+  }
+
+  private headerValue(raw: Object, name: string): string {
+    try {
+      const record = raw as Record<string, Object>;
+      const keys = Object.keys(record);
+      const wanted = name.toLowerCase();
+      for (let index = 0; index < keys.length; index++) {
+        const key = keys[index];
+        if (key.toLowerCase() !== wanted) {
+          continue;
+        }
+        const value = record[key];
+        if (typeof value === 'string') {
+          return value as string;
+        }
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'header parse failed: %{public}s', errorText(error as Error));
+    }
+    return '';
+  }
+
+  private unlinkIfExists(path: string): void {
+    if (!fs.accessSync(path)) {
+      return;
+    }
+    try {
+      fs.unlinkSync(path);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'unlink failed: %{public}s', errorText(error as Error));
+    }
+  }
+}

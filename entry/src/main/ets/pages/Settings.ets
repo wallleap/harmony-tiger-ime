@@ -1,0 +1,565 @@
+import { abilityAccessCtrl, bundleManager, common, Permissions } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
+import { redirectToOnboardingIfNeeded } from '../inputmethod/ImeSetup';
+
+const READ_PASTEBOARD_PERMISSION: Permissions = 'ohos.permission.READ_PASTEBOARD';
+const HEADER_EXPANDED_HEIGHT: number = 152;
+const HEADER_COLLAPSED_HEIGHT: number = 56;
+const HEADER_COLLAPSE_DISTANCE: number = HEADER_EXPANDED_HEIGHT - HEADER_COLLAPSED_HEIGHT;
+const HEADER_FADE_EXTRA: number = 32;
+const HEADER_FADE_RAMP: number = 12;
+const EXPANDED_ICON_SIZE: number = 72;
+const HEADER_VISUAL_BOTTOM_INSET: number = (HEADER_EXPANDED_HEIGHT - EXPANDED_ICON_SIZE) / 2;
+const LIST_TOP_PADDING: number = 4;
+const COLLAPSED_ICON_SIZE: number = 28;
+const EXPANDED_ICON_RADIUS: number = 20;
+const COLLAPSED_ICON_RADIUS: number = 8;
+const EXPANDED_GAP: number = 16;
+const COLLAPSED_GAP: number = 8;
+const EXPANDED_TITLE_SIZE: number = 30;
+const COLLAPSED_TITLE_SIZE: number = 20;
+const PROJECT_URL: string = 'https://github.com/wallleap/harmony-tiger-ime';
+const ISSUES_URL: string = 'https://github.com/wallleap/harmony-tiger-ime/issues';
+
+interface InfoRouteParams {
+  type: string;
+}
+
+@Component
+struct SettingsLinkRow {
+  @Prop title: string = '';
+  @Prop subtitle: string = '';
+  @Prop padTop: number = 12;
+  @Prop padBottom: number = 12;
+  @State pressed: boolean = false;
+  onTap: () => void = () => {};
+
+  build() {
+    Row({ space: 16 }) {
+      Column({ space: 4 }) {
+        Text(this.title)
+          .fontSize(16)
+          .lineHeight(24)
+          .fontColor($r('app.color.text_primary'))
+        if (this.subtitle.length > 0) {
+          Text(this.subtitle)
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor($r('app.color.text_secondary'))
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(24)
+        .fontColor([$r('app.color.text_tertiary')])
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 56 })
+    .padding({ left: 16, right: 16, top: this.padTop, bottom: this.padBottom })
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor(this.pressed ? $r('app.color.bg_pressed') : $r('app.color.bg_surface'))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+    .accessibilityText(this.title)
+    .onTouch((event: TouchEvent) => {
+      if (event.type === TouchType.Down) {
+        this.pressed = true;
+      } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+        this.pressed = false;
+      }
+    })
+    .onClick(() => {
+      this.onTap();
+    })
+  }
+}
+
+@Component
+struct SettingsStaticRow {
+  @Prop title: string = '';
+  @Prop subtitle: string = '';
+  @Prop padTop: number = 12;
+  @Prop padBottom: number = 12;
+
+  build() {
+    Row() {
+      Column({ space: 4 }) {
+        Text(this.title)
+          .fontSize(16)
+          .lineHeight(24)
+          .fontColor($r('app.color.text_primary'))
+        if (this.subtitle.length > 0) {
+          Text(this.subtitle)
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor($r('app.color.text_secondary'))
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 56 })
+    .padding({ left: 16, right: 16, top: this.padTop, bottom: this.padBottom })
+    .alignItems(VerticalAlign.Center)
+  }
+}
+
+@Entry
+@Component
+struct Settings {
+  @State statusBarHeight: number = 0;
+  @State systemBottomHeight: number = 0;
+  @State navigationIndicatorHeight: number = 0;
+  @State collapseProgress: number = 0;
+  @State pasteboardGranted: boolean = false;
+  @State pasteboardChecked: boolean = false;
+
+  private mainWindow: window.Window | undefined = undefined;
+  private scroller: Scroller = new Scroller();
+  private checkingSetup: boolean = false;
+  private leavingForOnboarding: boolean = false;
+  private requestingPasteboard: boolean = false;
+  private pasteboardDeniedOnce: boolean = false;
+
+  private uiContext(): common.UIAbilityContext {
+    return this.getUIContext().getHostContext() as common.UIAbilityContext;
+  }
+
+  aboutToAppear(): void {
+    this.initImmersiveInsets();
+  }
+
+  onPageShow(): void {
+    this.ensureImeSetup();
+    this.refreshPasteboardPermission();
+  }
+
+  aboutToDisappear(): void {
+    if (this.mainWindow !== undefined) {
+      try {
+        this.mainWindow.off('avoidAreaChange');
+      } catch (_error) {
+        // Ignore listener cleanup failures during page teardown.
+      }
+    }
+  }
+
+  private async ensureImeSetup(): Promise<void> {
+    if (this.checkingSetup || this.leavingForOnboarding) {
+      return;
+    }
+    this.checkingSetup = true;
+    try {
+      this.leavingForOnboarding = await redirectToOnboardingIfNeeded(
+        this.getUIContext(), this.uiContext().abilityInfo.bundleName);
+    } catch (_error) {
+      this.leavingForOnboarding = false;
+    } finally {
+      this.checkingSetup = false;
+    }
+  }
+
+  private refreshPasteboardPermission(): void {
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
+      const status = abilityAccessCtrl.createAtManager().checkAccessTokenSync(
+        info.appInfo.accessTokenId, READ_PASTEBOARD_PERMISSION);
+      this.pasteboardGranted = status === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+      this.pasteboardChecked = true;
+    } catch (_error) {
+      this.pasteboardChecked = false;
+    }
+  }
+
+  private pasteboardSubtitle(): string {
+    if (!this.pasteboardChecked) {
+      return '用于记录剪贴板历史并提供快捷粘贴';
+    }
+    return this.pasteboardGranted ? '已授权，可自动记录复制的文字' : '未授权，点击开启剪贴板读取权限';
+  }
+
+  private async onPasteboardPermissionTap(): Promise<void> {
+    if (this.requestingPasteboard) {
+      return;
+    }
+    this.refreshPasteboardPermission();
+    if (this.pasteboardGranted) {
+      this.showToast('已获得剪贴板读取权限');
+      return;
+    }
+    this.requestingPasteboard = true;
+    try {
+      const atManager = abilityAccessCtrl.createAtManager();
+      if (this.pasteboardDeniedOnce) {
+        const statuses = await atManager.requestPermissionOnSetting(this.uiContext(), [READ_PASTEBOARD_PERMISSION]);
+        this.pasteboardGranted = statuses.length > 0 && statuses[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+      } else {
+        const result = await atManager.requestPermissionsFromUser(this.uiContext(), [READ_PASTEBOARD_PERMISSION]);
+        this.pasteboardGranted = result.authResults.length > 0 &&
+          result.authResults[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+        if (!this.pasteboardGranted) {
+          this.pasteboardDeniedOnce = true;
+        }
+      }
+      this.pasteboardChecked = true;
+      this.showToast(this.pasteboardGranted ? '已允许读取剪贴板' : '未授予剪贴板读取权限');
+    } catch (_error) {
+      this.showToast('无法申请剪贴板权限，请在系统设置中开启');
+    } finally {
+      this.requestingPasteboard = false;
+    }
+  }
+
+  private applyAvoidArea(type: window.AvoidAreaType, area: window.AvoidArea): void {
+    const uiContext = this.getUIContext();
+    if (type === window.AvoidAreaType.TYPE_SYSTEM) {
+      this.statusBarHeight = uiContext.px2vp(area.topRect.height);
+      this.systemBottomHeight = uiContext.px2vp(area.bottomRect.height);
+    } else if (type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
+      this.navigationIndicatorHeight = uiContext.px2vp(area.bottomRect.height);
+    }
+  }
+
+  private navigationInset(): number {
+    return Math.max(this.systemBottomHeight, this.navigationIndicatorHeight);
+  }
+
+  private async initImmersiveInsets(): Promise<void> {
+    try {
+      const mainWindow = await window.getLastWindow(this.uiContext());
+      this.mainWindow = mainWindow;
+      this.applyAvoidArea(window.AvoidAreaType.TYPE_SYSTEM,
+        mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM));
+      this.applyAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR,
+        mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR));
+      mainWindow.on('avoidAreaChange', (data: window.AvoidAreaOptions) => {
+        this.applyAvoidArea(data.type, data.area);
+      });
+    } catch (_error) {
+      // Fall back to the system safe area if avoid-area querying is unavailable.
+    }
+  }
+
+  private lerp(from: number, to: number, progress: number): number {
+    return from + (to - from) * progress;
+  }
+
+  private updateCollapse(): void {
+    const offset = this.scroller.currentOffset().yOffset;
+    const next = Math.min(1, Math.max(0, offset / HEADER_COLLAPSE_DISTANCE));
+    if (Math.abs(next - this.collapseProgress) >= 0.002) {
+      this.collapseProgress = next;
+    }
+  }
+
+  private headerContentHeight(): number {
+    return this.lerp(HEADER_EXPANDED_HEIGHT, HEADER_COLLAPSED_HEIGHT, this.collapseProgress);
+  }
+
+  private headerHeight(): number {
+    return this.statusBarHeight + this.headerContentHeight();
+  }
+
+  private headerBodyHeight(): number {
+    const verticalMargin = (this.headerContentHeight() - this.iconSize()) / 2;
+    return this.headerHeight() - verticalMargin;
+  }
+
+  private headerShellHeight(): number {
+    return this.headerBodyHeight() + HEADER_FADE_EXTRA;
+  }
+
+  private headerFadeFullStop(): number {
+    const fullHeight = this.headerBodyHeight();
+    return Math.max(0, fullHeight - HEADER_FADE_RAMP) / (fullHeight + HEADER_FADE_EXTRA);
+  }
+
+  private headerBlurEdgeStop(): number {
+    const fullHeight = this.headerBodyHeight();
+    return fullHeight / (fullHeight + HEADER_FADE_EXTRA);
+  }
+
+  private iconSize(): number {
+    return this.lerp(EXPANDED_ICON_SIZE, COLLAPSED_ICON_SIZE, this.collapseProgress);
+  }
+
+  private iconRadius(): number {
+    return this.lerp(EXPANDED_ICON_RADIUS, COLLAPSED_ICON_RADIUS, this.collapseProgress);
+  }
+
+  private headerGap(): number {
+    return this.lerp(EXPANDED_GAP, COLLAPSED_GAP, this.collapseProgress);
+  }
+
+  private titleSize(): number {
+    return this.lerp(EXPANDED_TITLE_SIZE, COLLAPSED_TITLE_SIZE, this.collapseProgress);
+  }
+
+  private openInfo(type: string): void {
+    const params: InfoRouteParams = { type: type };
+    this.getUIContext().getRouter()
+      .pushUrl({ url: 'pages/InfoPage', params: params })
+      .catch(() => {
+        this.showToast('无法打开说明页');
+      });
+  }
+
+  private openExternal(url: string): void {
+    try {
+      this.uiContext().openLink(url, { appLinkingOnly: false }).catch(() => {
+        this.showToast('无法打开浏览器');
+      });
+    } catch (_error) {
+      this.showToast('无法打开浏览器');
+    }
+  }
+
+  private showToast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message });
+    } catch (_error) {
+      // Ignore toast failures when the UI context is unavailable.
+    }
+  }
+
+  @Builder
+  GroupTitle(title: string) {
+    Text(title)
+      .fontSize(14)
+      .lineHeight(21)
+      .fontWeight(FontWeight.Medium)
+      .fontColor($r('app.color.text_secondary'))
+      .width('100%')
+      .padding({ left: 16, right: 16 })
+  }
+
+  @Builder
+  RowDivider() {
+    Divider()
+      .strokeWidth(1)
+      .color($r('app.color.divider'))
+      .margin({ left: 16, right: 16 })
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Scroll(this.scroller) {
+        Column() {
+          Column({ space: 24 }) {
+            Column({ space: 16 }) {
+              Column() {
+                SettingsLinkRow({
+                  title: '输入方案',
+                  subtitle: '虎码',
+                  onTap: () => {
+                    this.openInfo('scheme');
+                  }
+                })
+              }
+              .width('100%')
+              .backgroundColor($r('app.color.bg_surface'))
+              .borderRadius(16)
+              .clip(true)
+
+              Column() {
+                SettingsLinkRow({
+                  title: '模型管理',
+                  subtitle: '整句模型下载与管理',
+                  onTap: () => {
+                    this.openInfo('modelManage');
+                  }
+                })
+              }
+              .width('100%')
+              .backgroundColor($r('app.color.bg_surface'))
+              .borderRadius(16)
+              .clip(true)
+            }
+            .width('100%')
+
+            Column({ space: 8 }) {
+              this.GroupTitle('使用与帮助')
+              Column() {
+                SettingsLinkRow({
+                  title: '使用说明',
+                  subtitle: '启用、切换输入法、在应用内打字的基本步骤',
+                  padBottom: 8,
+                  onTap: () => {
+                    this.openInfo('usage');
+                  }
+                })
+                this.RowDivider()
+                SettingsLinkRow({
+                  title: '模型下载说明',
+                  subtitle: '在输入法面板「设置 > 模型管理」中下载，需开启完全访问',
+                  padTop: 8,
+                  padBottom: 8,
+                  onTap: () => {
+                    this.openInfo('model');
+                  }
+                })
+                this.RowDivider()
+                SettingsLinkRow({
+                  title: '问题反馈',
+                  subtitle: 'GitHub Issues',
+                  padTop: 8,
+                  onTap: () => {
+                    this.openExternal(ISSUES_URL);
+                  }
+                })
+              }
+              .width('100%')
+              .backgroundColor($r('app.color.bg_surface'))
+              .borderRadius(16)
+              .clip(true)
+            }
+            .width('100%')
+
+            Column({ space: 8 }) {
+              this.GroupTitle('隐私与数据')
+              Column() {
+                SettingsLinkRow({
+                  title: '隐私说明',
+                  subtitle: '输入与学习记录仅保存在本机，不会上传',
+                  padBottom: 8,
+                  onTap: () => {
+                    this.openInfo('privacy');
+                  }
+                })
+                this.RowDivider()
+                SettingsLinkRow({
+                  title: '剪贴板读取权限',
+                  subtitle: this.pasteboardSubtitle(),
+                  padTop: 8,
+                  onTap: () => {
+                    this.onPasteboardPermissionTap();
+                  }
+                })
+              }
+              .width('100%')
+              .backgroundColor($r('app.color.bg_surface'))
+              .borderRadius(16)
+              .clip(true)
+            }
+            .width('100%')
+
+            Column({ space: 8 }) {
+              this.GroupTitle('关于')
+              Column() {
+                SettingsStaticRow({
+                  title: '版本信息',
+                  subtitle: '1.0.0 · 核心引擎 tigirl',
+                  padBottom: 8
+                })
+                this.RowDivider()
+                SettingsLinkRow({
+                  title: '开源许可',
+                  subtitle: 'GPL-3.0-only · 第三方说明',
+                  padTop: 8,
+                  padBottom: 8,
+                  onTap: () => {
+                    this.openInfo('license');
+                  }
+                })
+                this.RowDivider()
+                SettingsLinkRow({
+                  title: '项目主页',
+                  subtitle: 'github.com/wallleap/harmony-tiger-ime',
+                  padTop: 8,
+                  onTap: () => {
+                    this.openExternal(PROJECT_URL);
+                  }
+                })
+              }
+              .width('100%')
+              .backgroundColor($r('app.color.bg_surface'))
+              .borderRadius(16)
+              .clip(true)
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .constraintSize({ maxWidth: 720 })
+          .padding({
+            left: 16,
+            right: 16,
+            top: this.statusBarHeight + HEADER_EXPANDED_HEIGHT - HEADER_VISUAL_BOTTOM_INSET +
+              HEADER_FADE_EXTRA + LIST_TOP_PADDING,
+            bottom: 32 + this.navigationInset()
+          })
+          .alignItems(HorizontalAlign.Center)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Center)
+      }
+      .width('100%')
+      .height('100%')
+      .scrollable(ScrollDirection.Vertical)
+      .scrollBar(BarState.Off)
+      .align(Alignment.Top)
+      .edgeEffect(EdgeEffect.Spring)
+      .onDidScroll(() => {
+        this.updateCollapse();
+      })
+
+      Stack({ alignContent: Alignment.TopStart }) {
+        Row()
+          .width('100%')
+          .height(this.headerBodyHeight())
+          .backdropBlur(24)
+          .hitTestBehavior(HitTestMode.None)
+
+        Row()
+          .width('100%')
+          .height(this.headerShellHeight())
+          .linearGradient({
+            angle: 180,
+            colors: [
+              [$r('app.color.bg_header_blur'), 0],
+              [$r('app.color.bg_header_blur'), this.headerFadeFullStop()],
+              [$r('app.color.bg_header_blur_strong'), this.headerBlurEdgeStop()],
+              [$r('app.color.bg_header_blur_transparent'), 1]
+            ]
+          })
+          .hitTestBehavior(HitTestMode.None)
+
+        Row({ space: this.headerGap() }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Image($r('app.media.foreground'))
+              .width('100%')
+              .height('100%')
+              .objectFit(ImageFit.Contain)
+          }
+          .width(this.iconSize())
+          .height(this.iconSize())
+          .borderRadius(this.iconRadius())
+          .backgroundColor($r('app.color.brand_primary'))
+          .clip(true)
+
+          Text('虎码输入法')
+            .fontSize(this.titleSize())
+            .lineHeight(this.titleSize() * 1.5)
+            .fontWeight(this.collapseProgress > 0.55 ? FontWeight.Medium : FontWeight.Bold)
+            .fontColor($r('app.color.text_primary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .width('100%')
+        .height(this.headerHeight())
+        .padding({ left: 16, right: 16, top: this.statusBarHeight })
+        .alignItems(VerticalAlign.Center)
+      }
+      .width('100%')
+      .height(this.headerShellHeight())
+      .hitTestBehavior(HitTestMode.None)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.bg_canvas'))
+  }
+}

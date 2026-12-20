@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+app=${1:?需要签名 APP}
+stage=${2:?需要 beta 或 stable}
+case $stage in
+  beta) release_type=6 ;;
+  stable) release_type=1 ;;
+  *) echo "未知发布阶段：$stage" >&2; exit 1 ;;
+esac
+: "${AGC_CLIENT_ID:?缺少 GitHub Secret AGC_CLIENT_ID}"
+: "${AGC_CLIENT_SECRET:?缺少 GitHub Secret AGC_CLIENT_SECRET}"
+: "${AGC_APP_ID:?缺少 GitHub Secret AGC_APP_ID}"
+[[ $AGC_APP_ID =~ ^[0-9]+$ && -s $app ]]
+
+api=https://connect-api.cloud.huawei.com
+token=$(jq -nc '{grant_type:"client_credentials",client_id:env.AGC_CLIENT_ID,client_secret:env.AGC_CLIENT_SECRET}' |
+  curl --fail --silent --show-error --max-time 60 "$api/api/oauth2/v1/token" \
+    -H 'Content-Type: application/json' --data-binary @- |
+  jq -er '.access_token | select(type == "string" and length > 0)')
+printf '::add-mask::%s\n' "$token"
+auth=(-H "Authorization: Bearer $token" -H "client_id: $AGC_CLIENT_ID")
+file=$(basename "$app")
+size=$(wc -c < "$app" | tr -d '[:space:]')
+checksum=$(sha256sum "$app" | cut -d ' ' -f 1)
+upload=$(curl --fail --silent --show-error --max-time 60 --get \
+  "$api/api/publish/v2/upload-url/for-obs" "${auth[@]}" \
+  --data-urlencode "appId=$AGC_APP_ID" --data-urlencode "fileName=$file" \
+  --data-urlencode "contentLength=$size" --data-urlencode "sha256=$checksum" \
+  --data-urlencode "releaseType=$release_type")
+jq -e '(.ret.code | tostring) == "0" and .urlInfo.method == "PUT"' >/dev/null <<< "$upload"
+url=$(jq -er '.urlInfo.url | select(startswith("https://"))' <<< "$upload")
+object=$(jq -er '.urlInfo.objectId | select(length > 0)' <<< "$upload")
+headers=$(jq -r '.urlInfo.headers // {} | to_entries[] | "\(.key): \(.value)"' <<< "$upload")
+upload_headers=()
+while IFS= read -r header; do
+  if [[ -n $header ]]; then upload_headers+=(-H "$header"); fi
+done <<< "$headers"
+curl --fail --silent --show-error --max-time 600 --request PUT \
+  ${upload_headers[@]+"${upload_headers[@]}"} --data-binary "@$app" --output /dev/null "$url"
+
+if [[ $stage == beta ]]; then
+  endpoint="$api/api/publish/v2/test/version/pkg?appId=$AGC_APP_ID"
+  method=POST
+  body=$(jq -nc --arg file "$file" --arg object "$object" \
+    '{distributeMode:1,file:{fileName:$file,objectId:$object}}')
+else
+  endpoint="$api/api/publish/v3/app-package-info?appId=$AGC_APP_ID&releaseType=$release_type"
+  method=PUT
+  body=$(jq -nc --arg file "$file" --arg object "$object" '{fileName:$file,objectId:$object}')
+fi
+registered=$(printf '%s' "$body" | curl --fail --silent --show-error --max-time 60 \
+  --request "$method" "$endpoint" "${auth[@]}" -H 'Content-Type: application/json' --data-binary @-)
+code=$(jq -r '.ret.code // "unknown"' <<< "$registered")
+[[ $code == 0 ]] || { printf 'AGC 软件包登记失败，返回码 %s\n' "$code" >&2; exit 1; }
+echo 'AGC 已登记软件包，等待平台解析。'

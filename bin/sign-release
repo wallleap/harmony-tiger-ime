@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+input=${1:?需要未签名 APP}
+output=${2:?需要签名 APP 输出路径}
+: "${SIGN_STORE_PASSWORD:?缺少 GitHub Secret SIGN_STORE_PASSWORD}"
+: "${SIGN_KEY_PASSWORD:?缺少 GitHub Secret SIGN_KEY_PASSWORD}"
+: "${SIGN_KEY_ALIAS:?缺少 GitHub Secret SIGN_KEY_ALIAS}"
+: "${RELEASE_P12_B64:?缺少 GitHub Secret RELEASE_P12_B64}"
+: "${RELEASE_CER_B64:?缺少 GitHub Secret RELEASE_CER_B64}"
+: "${RELEASE_P7B_B64:?缺少 GitHub Secret RELEASE_P7B_B64}"
+
+umask 077
+materials=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/tiger-sign.XXXXXX")
+trap 'rm -rf -- "$materials"' EXIT
+printf '%s' "$RELEASE_P12_B64" | base64 -d > "$materials/release.p12"
+printf '%s' "$RELEASE_CER_B64" | base64 -d > "$materials/release.cer"
+printf '%s' "$RELEASE_P7B_B64" | base64 -d > "$materials/release.p7b"
+tool=$(find "${DEVECO_SDK_HOME:?需要设置 DEVECO_SDK_HOME}" -type f -name hap-sign-tool.jar -print -quit)
+[[ -n $tool ]] || { echo 'SDK 中找不到 hap-sign-tool.jar' >&2; exit 1; }
+
+java -jar "$tool" sign-app -mode localSign -signAlg SHA256withECDSA \
+  -inFile "$input" -outFile "$output" \
+  -keyAlias "$SIGN_KEY_ALIAS" -keystorePwd "$SIGN_STORE_PASSWORD" -keyPwd "$SIGN_KEY_PASSWORD" \
+  -keystoreFile "$materials/release.p12" -appCertFile "$materials/release.cer" \
+  -profileFile "$materials/release.p7b"
+unzip -tq "$output"
+
+# APP is a container. Verify the signed HAP inside it and confirm its leaf certificate.
+unzip -j "$output" '*.hap' -d "$materials" >/dev/null
+shopt -s nullglob
+haps=("$materials"/*.hap)
+(( ${#haps[@]} == 1 )) || { echo '签名包中应包含一个 entry HAP' >&2; exit 1; }
+java -jar "$tool" verify-app -inFile "${haps[0]}" \
+  -outCertChain "$materials/embedded.cer" -outProfile "$materials/embedded.p7b"
+fingerprints() {
+  LC_ALL=C keytool -J-Duser.language=en -printcert -file "$1" |
+    awk '/SHA256:/ {print $NF}' | sort -u
+}
+fingerprints "$materials/release.cer" > "$materials/expected-fingerprints"
+actual=$(fingerprints "$materials/embedded.cer")
+[[ -n $actual ]] || { echo '无法读取签名包证书指纹' >&2; exit 1; }
+while IFS= read -r value; do
+  grep -Fxq "$value" "$materials/expected-fingerprints" || { echo '签名包证书校验失败' >&2; exit 1; }
+done <<< "$actual"
+[[ -s $materials/embedded.p7b ]] || { echo '签名包缺少发布 Profile' >&2; exit 1; }

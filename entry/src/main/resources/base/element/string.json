@@ -1,0 +1,33 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "虎码输入法鸿蒙版"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "安装与使用引导"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "虎码输入法"
+    },
+    {
+      "name": "InputMethodService_label",
+      "value": "虎码输入法"
+    },
+    {
+      "name": "InputMethodService_desc",
+      "value": "虎码字词与整句输入"
+    },
+    {
+      "name": "subtype_huma",
+      "value": "虎码"
+    },
+    {
+      "name": "reason_read_pasteboard",
+      "value": "用于读取剪贴板内容，提供剪贴板历史与快捷粘贴"
+    }
+  ]
+}
+

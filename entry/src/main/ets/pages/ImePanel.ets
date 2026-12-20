@@ -1,0 +1,5194 @@
+import { drawing } from '@kit.ArkGraphics2D';
+import { mediaquery } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { vibrator } from '@kit.SensorServiceKit';
+import { preferences } from '@kit.ArkData';
+import {
+  EMPTY_KEYBOARD_INSETS, getImeController, ImeController, KeyboardPanelInsets, LocalTextTarget,
+  STORAGE_INPUT_SESSION, STORAGE_KEYBOARD_INSETS
+} from '../inputmethod/ImeController';
+import { SYMBOL_PANEL_CATEGORIES, SymbolPanelCategory } from '../inputmethod/SymbolPanelData';
+import { EMOJI_CATEGORIES, EMOJI_HISTORY_LIMIT, EmojiCategory, KAOMOJI_CATEGORIES } from '../inputmethod/EmojiPanelData';
+import {
+  CandidateView,
+  ClipboardItemView,
+  CLIPBOARD_HISTORY_LIMIT,
+  cloneSettings,
+  DEFAULT_MODEL_VIEW,
+  DEFAULT_SETTINGS,
+  DEFAULT_STATUS_VIEW,
+  EMPTY_SNAPSHOT,
+  ImeSettings,
+  ModelView,
+  PhraseItemView,
+  PHRASE_LIMIT,
+  SnapshotView,
+  StatusView,
+  STORAGE_CLIPBOARD_AVAILABLE,
+  STORAGE_CLIPBOARD_ITEMS,
+  STORAGE_ENTER_ACTION_LABEL,
+  STORAGE_PHRASE_ITEMS
+} from '../inputmethod/ImeTypes';
+
+const LETTER_TOP: string[] = ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'];
+const LETTER_MIDDLE: string[] = ['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L'];
+const LETTER_BOTTOM: string[] = ['Z', 'X', 'C', 'V', 'B', 'N', 'M'];
+const DIGITS: string[] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
+const SKIN_DIRECTORY = 'keyboard_skin';
+const KEY_COLUMN_GAP = 5;
+const LETTER_ROW_GAP = 9;
+const SYMBOL_ROW_GAP = 9;
+const KEYBOARD_BAR_GRID_GAP = 6;
+const KEYBOARD_GRID_BOTTOM_GAP = 7;
+const SYMBOL_GRID_TOP_GAP = 9;
+const KEYBOARD_BAR_HEIGHT = 51;
+const EMOJI_HEADER_HEIGHT = 44;
+const EMOJI_CATEGORY_HEIGHT = 42;
+const EMOJI_ROWS = 4;
+const EMOJI_VISIBLE_COLUMNS = 9;
+const KAOMOJI_COLUMNS = 3;
+const EMOJI_PANEL_PADDING = 8;
+const SYMBOL_RECOMMENDATION_HEIGHT = 48;
+const SHOW_KEYBOARD_BAR_BOUNDS = false;
+const CLIPBOARD_PANEL_HEADER_HEIGHT = 46;
+const CLIPBOARD_PANEL_COUNT_HEIGHT = 30;
+const CLIPBOARD_ACTION_BUTTON_SIZE = 38;
+const CANDIDATE_ITEM_HEIGHT = 34;
+const CANDIDATE_HIGHLIGHT_HEIGHT = 30;
+const COMPOSITION_ROW_HEIGHT = 16;
+const TOOLBAR_EDGE_WIDTH = 48;
+const TOOLBAR_EDGE_ICON_INSET = TOOLBAR_EDGE_WIDTH / 2;
+const TOOLBAR_APP_ICON_SIZE = 34;
+const TOOLBAR_ICON_SIZE = 24;
+const TOOLBAR_FADE_ICON_GAP = 3;
+const TOOLBAR_LEFT_FADE_START = TOOLBAR_EDGE_ICON_INSET + TOOLBAR_APP_ICON_SIZE / 2 + TOOLBAR_FADE_ICON_GAP;
+const TOOLBAR_RIGHT_FADE_START = TOOLBAR_EDGE_ICON_INSET + TOOLBAR_ICON_SIZE / 2 + TOOLBAR_FADE_ICON_GAP;
+const TOOLBAR_VISIBLE_SHORTCUTS = 5;
+const CANDIDATE_PAGE_SWIPE_DISTANCE = 32;
+const KEY_RADIUS = 7;
+const KEY_SWIPE_THRESHOLD = 10;
+const KEY_FAST_SWIPE_SPEED = 300;
+const KEY_SWIPE_SPEED_SAMPLE_MS = 80;
+const KEY_LONG_PRESS_PREVIEW_MS = 350;
+const CHARACTER_PREVIEW_HEIGHT = 44;
+const ACTION_PREVIEW_HEIGHT = 44;
+const FUNCTION_KEY_FONT_SIZE = 16;
+const SYMBOL_KEY_FONT_SIZE = 18;
+const BOTTOM_EDGE_KEY_WIDTH = 52.89;
+const CHINESE_COMMA_LABEL_OFFSET = 5.2;
+const CHINESE_PERIOD_LABEL_OFFSET = 4.8;
+const SYMBOL_CHINESE_COMMA_LABEL_OFFSET = 5.2;
+const SYMBOL_CHINESE_PERIOD_LABEL_OFFSET = 4.8;
+const SYMBOL_RECOMMENDATIONS: string[] = ['、', ',', '...', '~', '.', '《', '。'];
+const SYMBOL_ROW_ONE: string[] = ['-', '/', ':', ';', '(', ')', '—', '“', '”'];
+const SYMBOL_ROW_TWO: string[] = ['@', '...', '~', '、', '?', '!', '.'];
+const NUMBER_SIDE_SYMBOLS: string[] = [
+  '+', '-', '=', '/', '*', '÷', '×', '≤', '≥', '≠', '＜', '＞', '±', '≈', '%', '#', '_', ':'
+];
+const NUMBER_SIDE_KEY_HEIGHT = 38;
+const SYMBOL_PANEL_CATEGORY_WIDTH = 52.89;
+const SYMBOL_PANEL_CATEGORY_HEIGHT = 38;
+const SYMBOL_PANEL_ITEM_HEIGHT = 44;
+const SYMBOL_PANEL_ITEM_SLOTS = 4;
+const SYMBOL_PANEL_SCROLL_TOLERANCE = 0.5;
+
+interface KeyTouchSample {
+  y: number;
+  time: number;
+}
+
+class PhraseTextTarget implements LocalTextTarget {
+  private readonly onInsert: (text: string) => void;
+  private readonly onDeleteBackward: (count: number) => void;
+  private readonly onSubmit: () => void;
+
+  constructor(
+    onInsert: (text: string) => void,
+    onDeleteBackward: (count: number) => void,
+    onSubmit: () => void
+  ) {
+    this.onInsert = onInsert;
+    this.onDeleteBackward = onDeleteBackward;
+    this.onSubmit = onSubmit;
+  }
+
+  insert(text: string): void {
+    this.onInsert(text);
+  }
+
+  deleteBackward(count: number): void {
+    this.onDeleteBackward(count);
+  }
+
+  submit(): void {
+    this.onSubmit();
+  }
+}
+
+interface KeyboardShortcut {
+  id: string;
+  label: string;
+  icon: Resource;
+  enabled?: boolean;
+}
+
+const KEYBOARD_SHORTCUTS: KeyboardShortcut[] = [
+  { id: 'clipboard', label: '剪贴板', icon: $r('app.media.ic_clipboard_line') },
+  { id: 'emoji', label: '表情', icon: $r('app.media.ic_emoji_line') },
+  { id: 'annotation', label: '候选注释', icon: $r('app.media.ic_annotation_line') },
+  { id: 'model', label: '模型管理', icon: $r('app.media.ic_model_line') },
+  { id: 'learning', label: '学习管理', icon: $r('app.media.ic_learning_line') }
+];
+
+interface CandidateSwipeStart {
+  x: number;
+  y: number;
+  atStart: boolean;
+  atEnd: boolean;
+  raw: string;
+  page: number;
+  selectedCandidate: number;
+}
+
+interface KeyGestureBubble {
+  keyId: number;
+  text: string;
+  icon?: Resource;
+  background: Resource;
+  tint: Resource;
+  centerX: number;
+  keyTop: number;
+  keyWidth: number;
+  keyHeight: number;
+  character: boolean;
+  width: number;
+}
+
+let nextKeyId = 0;
+let keyHapticFailureLogged = false;
+
+async function triggerKeyHaptic(): Promise<void> {
+  const attributes: vibrator.VibrateAttribute = { usage: 'touch' };
+  try {
+    const effectId = vibrator.HapticFeedback.EFFECT_HARD;
+    if (vibrator.isSupportEffectSync(effectId)) {
+      await vibrator.startVibration({
+        type: 'preset',
+        effectId: effectId,
+        count: 1,
+        intensity: 100
+      }, attributes);
+      return;
+    }
+  } catch (_error) {
+    // Try a timed pulse when the preset cannot be queried or played.
+  }
+  try {
+    await vibrator.startVibration({ type: 'time', duration: 24 }, attributes);
+  } catch (error) {
+    if (!keyHapticFailureLogged) {
+      keyHapticFailureLogged = true;
+      hilog.warn(0x0001, 'TigerKeyHaptic', 'Keyboard vibration unavailable: %{public}s', (error as Error).message);
+    }
+  }
+}
+
+@Component
+struct KeyboardIcon {
+  @Prop icon: Resource = $r('app.media.ic_keyboard_line');
+  @Prop tint: Resource = $r('app.color.text_primary');
+  @Prop iconSize: number = 24;
+  @Consume('keyboardDarkMode') darkMode: boolean;
+
+  private colorFilter(darkMode: boolean): drawing.ColorFilter {
+    let value = darkMode ? 0xFFF5F7FA : 0xFF1F2329;
+    try {
+      const manager = this.getUIContext().getHostContext()?.resourceManager;
+      if (manager !== undefined) {
+        value = manager.getColorSync(this.tint.id);
+      }
+    } catch (_error) {
+      // Use a readable icon color if resource lookup is unavailable.
+    }
+    return drawing.ColorFilter.createBlendModeColorFilter({
+      alpha: (value >>> 24) & 0xFF,
+      red: (value >>> 16) & 0xFF,
+      green: (value >>> 8) & 0xFF,
+      blue: value & 0xFF
+    }, drawing.BlendMode.SRC_IN);
+  }
+
+  build() {
+    Image(this.icon)
+      .width(this.iconSize)
+      .height(this.iconSize)
+      .objectFit(ImageFit.Contain)
+      .colorFilter(this.colorFilter(this.darkMode))
+      .accessibilityLevel('no')
+  }
+}
+
+@Component
+struct LanguageSwitchIcon {
+  @Prop chinese: boolean = true;
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      KeyboardIcon({
+        icon: $r('app.media.ic_language_switch_line'),
+        tint: $r('app.color.text_tertiary'),
+        iconSize: 24
+      }).opacity(0.62)
+      KeyboardIcon({
+        icon: $r('app.media.ic_language_zh_line'),
+        tint: this.chinese ? $r('app.color.text_primary') : $r('app.color.text_tertiary'),
+        iconSize: 24
+      }).opacity(this.chinese ? 1 : 0.76)
+      KeyboardIcon({
+        icon: $r('app.media.ic_language_en_line'),
+        tint: this.chinese ? $r('app.color.text_tertiary') : $r('app.color.brand_primary'),
+        iconSize: 24
+      }).opacity(this.chinese ? 0.76 : 1)
+    }
+    .hitTestBehavior(HitTestMode.None)
+  }
+}
+
+@Component
+struct KeyCap {
+  @Prop label: string = '';
+  @Prop secondaryLabel: string = '';
+  @Prop labelOffsetX: number = 0;
+  @Prop swipeUpEnabled: boolean = false;
+  @Prop swipeDownEnabled: boolean = false;
+  @Prop swipeUpPreview: string = '';
+  @Prop swipeDownPreview: string = '';
+  @Prop swipeUpPreviewDanger: boolean = false;
+  @Prop swipeDownPreviewDanger: boolean = false;
+  @Prop swipeUpPreviewIcon: Resource | undefined = undefined;
+  @Prop swipeDownPreviewIcon: Resource | undefined = undefined;
+  @Prop repeatEnabled: boolean = false;
+  @Prop longPressPreviewEnabled: boolean = false;
+  @Prop longPressPreview: string = '';
+  @Prop icon: Resource | undefined = undefined;
+  @Prop active: boolean = false;
+  @Prop accent: boolean = false;
+  @Prop muted: boolean = false;
+  @Prop isEnabled: boolean = true;
+  @Prop languageToggle: boolean = false;
+  @Prop fontSize: number = 18;
+  @Prop normalSkin: string = '';
+  @Prop pressedSkin: string = '';
+  @Prop sharedSurface: boolean = false;
+  @Prop iconRotation: number = 0;
+  @State pressed: boolean = false;
+  @Consume('keyboardGestureBubble') gestureBubble: KeyGestureBubble | null;
+  private readonly keyId: number = nextKeyId++;
+  private touchStartX: number = 0;
+  private touchStartY: number = 0;
+  private touchArea?: Area;
+  private gestureHandled: boolean = false;
+  private repeatTriggered: boolean = false;
+  private activeSwipeDirection: string = '';
+  private previewMode: string = '';
+  private touchSamples: KeyTouchSample[] = [];
+  private longPressTimer: number = -1;
+  private repeatTimer: number = -1;
+  onTap: () => void = () => {};
+  onSwipeUp: () => void = () => {};
+  onSwipeDown: () => void = () => {};
+  onRepeatStart: () => void = () => {};
+  onRepeat: () => void = () => {};
+  onRepeatEnd: () => void = () => {};
+
+  private capTextColor(): Resource {
+    if (!this.isEnabled) {
+      return $r('app.color.text_disabled');
+    }
+    if (this.accent) {
+      return $r('app.color.keyboard_action_label');
+    }
+    if (this.active && !this.pressed) {
+      return $r('app.color.brand_primary');
+    }
+    return $r('app.color.text_primary');
+  }
+
+  private capBackgroundColor(): ResourceColor {
+    if (!this.isEnabled) {
+      return $r('app.color.bg_disabled');
+    }
+    if (this.sharedSurface) {
+      if (this.pressed) {
+        return $r('app.color.bg_control_pressed');
+      }
+      return this.active ? $r('app.color.brand_soft') : Color.Transparent;
+    }
+    if (this.accent) {
+      return this.pressed ? $r('app.color.brand_pressed') : $r('app.color.brand_primary');
+    }
+    if (this.muted) {
+      return this.pressed ? $r('app.color.keyboard_function_pressed') : $r('app.color.keyboard_function');
+    }
+    if (this.active) {
+      return this.pressed ? $r('app.color.keyboard_function_pressed') : $r('app.color.brand_soft');
+    }
+    return this.pressed ? $r('app.color.bg_control_pressed') : $r('app.color.bg_control');
+  }
+
+  private capSkin(): Resource | undefined {
+    const path = this.pressed && this.pressedSkin.length > 0 ? this.pressedSkin : this.normalSkin;
+    return path.length > 0 ? $rawfile(path) : undefined;
+  }
+
+  private cancelRepeatTimers(): void {
+    if (this.longPressTimer >= 0) {
+      clearTimeout(this.longPressTimer);
+      this.longPressTimer = -1;
+    }
+    if (this.repeatTimer >= 0) {
+      clearInterval(this.repeatTimer);
+      this.repeatTimer = -1;
+    }
+  }
+
+  private startLongPressAction(): void {
+    this.cancelRepeatTimers();
+    if (this.repeatEnabled) {
+      this.longPressTimer = setTimeout(() => {
+        this.longPressTimer = -1;
+        if (!this.pressed) {
+          return;
+        }
+        this.repeatTriggered = true;
+        triggerKeyHaptic();
+        this.onRepeatStart();
+        this.onRepeat();
+        this.repeatTimer = setInterval(() => {
+          if (this.pressed) {
+            this.onRepeat();
+          }
+        }, 80);
+      }, 450);
+      return;
+    }
+    const preview = this.gestureBubbleText('longPress');
+    if (!this.longPressPreviewEnabled || preview.length === 0) {
+      return;
+    }
+    this.longPressTimer = setTimeout(() => {
+      this.longPressTimer = -1;
+      if (this.pressed) {
+        this.showGestureBubble('longPress');
+      }
+    }, KEY_LONG_PRESS_PREVIEW_MS);
+  }
+
+  private gestureBubbleText(mode: string): string {
+    if (mode === 'up') {
+      return this.swipeUpPreview.length > 0 ? this.swipeUpPreview : this.label;
+    }
+    if (mode === 'down') {
+      return this.swipeDownPreview.length > 0 ? this.swipeDownPreview : this.label;
+    }
+    if (mode === 'longPress') {
+      return this.longPressPreview.length > 0 ? this.longPressPreview : this.label;
+    }
+    return '';
+  }
+
+  private showGestureBubble(mode: string): void {
+    const area = this.touchArea;
+    const text = this.gestureBubbleText(mode);
+    if (this.previewMode === mode || area === undefined || text.length === 0) {
+      return;
+    }
+    this.previewMode = mode;
+    triggerKeyHaptic();
+    const character = mode === 'longPress' || text.length === 1;
+    const danger = (mode === 'up' && this.swipeUpPreviewDanger) || (mode === 'down' && this.swipeDownPreviewDanger);
+    const icon = mode === 'up' ? this.swipeUpPreviewIcon : this.swipeDownPreviewIcon;
+    const keyWidth = Number(area.width);
+    this.gestureBubble = {
+      keyId: this.keyId,
+      text: text,
+      icon: character ? undefined : icon,
+      background: character ? $r('app.color.bg_surface_elevated') :
+        (danger ? $r('app.color.keyboard_gesture_danger') : $r('app.color.brand_primary')),
+      tint: character ? $r('app.color.text_primary') :
+        (danger ? $r('app.color.keyboard_gesture_label') : $r('app.color.keyboard_action_label')),
+      centerX: Number(area.globalPosition.x) + keyWidth / 2,
+      keyTop: Number(area.globalPosition.y),
+      keyWidth: keyWidth,
+      keyHeight: Number(area.height),
+      character: character,
+      width: character ? Math.max(52, keyWidth + 12) : (icon === undefined ? Math.max(54, keyWidth) : 110)
+    };
+  }
+
+  private hideGestureBubble(): void {
+    this.previewMode = '';
+    if (this.gestureBubble?.keyId === this.keyId) {
+      this.gestureBubble = null;
+    }
+  }
+
+  private runSwipe(direction: string): void {
+    if (direction === 'up') {
+      this.onSwipeUp();
+    } else if (direction === 'down') {
+      this.onSwipeDown();
+    }
+  }
+
+  private recordTouchSample(y: number, time: number): void {
+    this.touchSamples.push({ y: y, time: time });
+    while (this.touchSamples.length > 8) {
+      this.touchSamples.shift();
+    }
+  }
+
+  private recentVerticalSwipeSpeed(time: number): number {
+    if (this.touchSamples.length < 2) {
+      return 0;
+    }
+    const earliest = time - KEY_SWIPE_SPEED_SAMPLE_MS;
+    const last = this.touchSamples[this.touchSamples.length - 1];
+    let first = last;
+    for (let index = this.touchSamples.length - 1; index >= 0; index--) {
+      const sample = this.touchSamples[index];
+      if (sample.time < earliest) {
+        break;
+      }
+      first = sample;
+    }
+    const elapsed = last.time - first.time;
+    if (elapsed < 8) {
+      return 0;
+    }
+    return (last.y - first.y) * 1000 / elapsed;
+  }
+
+  aboutToDisappear(): void {
+    if (this.repeatTriggered) {
+      this.onRepeatEnd();
+    }
+    this.cancelRepeatTimers();
+    this.hideGestureBubble();
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.languageToggle) {
+        LanguageSwitchIcon({ chinese: this.active })
+      } else if (this.icon !== undefined) {
+        KeyboardIcon({ icon: this.icon, tint: this.capTextColor() })
+          .rotate({ angle: this.iconRotation })
+      } else if (this.secondaryLabel.length > 0) {
+        Column() {
+          Text(this.secondaryLabel)
+            .width('100%')
+            .fontSize(10)
+            .lineHeight(12)
+            .height(12)
+            .fontColor($r('app.color.text_tertiary'))
+            .textAlign(TextAlign.Center)
+            .maxLines(1)
+          Text(this.label)
+            .width('100%')
+            .fontSize(this.fontSize)
+            .lineHeight(20)
+            .height(20)
+            .fontWeight(FontWeight.Regular)
+            .fontColor(this.capTextColor())
+            .textAlign(TextAlign.Center)
+            .translate({ x: this.labelOffsetX })
+            .maxLines(1)
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+      } else {
+        Text(this.label)
+          .fontSize(this.fontSize)
+          .fontWeight(FontWeight.Regular)
+          .fontColor(this.capTextColor())
+          .textAlign(TextAlign.Center)
+          .translate({ x: this.labelOffsetX })
+          .maxLines(1)
+      }
+    }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.capBackgroundColor())
+      .backgroundImage(this.capSkin())
+      .backgroundImageSize({ width: '100%', height: '100%' })
+      .borderRadius(this.sharedSurface ? 0 : KEY_RADIUS)
+      .clip(true)
+      .enabled(this.isEnabled)
+      .accessibilityText(this.secondaryLabel.length > 0 ? `${this.secondaryLabel} ${this.label}` : this.label)
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down && event.touches.length > 0) {
+          this.pressed = true;
+          this.touchStartX = event.touches[0].x;
+          this.touchStartY = event.touches[0].y;
+          this.touchArea = event.target.area;
+          this.touchSamples = [];
+          this.recordTouchSample(this.touchStartY, Date.now());
+          this.gestureHandled = false;
+          this.repeatTriggered = false;
+          this.activeSwipeDirection = '';
+          this.hideGestureBubble();
+          triggerKeyHaptic();
+          this.startLongPressAction();
+        } else if (event.type === TouchType.Move && event.touches.length > 0) {
+          if (!this.pressed || this.gestureHandled || this.repeatTriggered) {
+            return;
+          }
+          const moveTime = Date.now();
+          this.recordTouchSample(event.touches[0].y, moveTime);
+          const deltaX = event.touches[0].x - this.touchStartX;
+          const deltaY = event.touches[0].y - this.touchStartY;
+          const verticalDistance = Math.abs(deltaY);
+          if (verticalDistance >= KEY_SWIPE_THRESHOLD &&
+            verticalDistance > Math.abs(deltaX)) {
+            this.cancelRepeatTimers();
+            let direction = '';
+            if (deltaY < 0 && this.swipeUpEnabled) {
+              direction = 'up';
+            } else if (deltaY > 0 && this.swipeDownEnabled) {
+              direction = 'down';
+            }
+            if (direction.length === 0) {
+              this.activeSwipeDirection = '';
+              this.hideGestureBubble();
+              return;
+            }
+            const speed = this.recentVerticalSwipeSpeed(moveTime);
+            if (this.activeSwipeDirection.length === 0 && Math.sign(deltaY) * speed >= KEY_FAST_SWIPE_SPEED) {
+              this.hideGestureBubble();
+              this.gestureHandled = true;
+              triggerKeyHaptic();
+              this.runSwipe(direction);
+            } else {
+              this.activeSwipeDirection = direction;
+              this.showGestureBubble(direction);
+            }
+          } else if (Math.abs(deltaX) >= KEY_SWIPE_THRESHOLD ||
+            verticalDistance >= KEY_SWIPE_THRESHOLD || this.activeSwipeDirection.length > 0) {
+            this.cancelRepeatTimers();
+            this.activeSwipeDirection = '';
+            this.hideGestureBubble();
+          }
+        } else if (event.type === TouchType.Up) {
+          this.pressed = false;
+          this.cancelRepeatTimers();
+          const swipeDirection = this.activeSwipeDirection;
+          const longPress = this.previewMode === 'longPress';
+          this.activeSwipeDirection = '';
+          this.hideGestureBubble();
+          if (this.repeatTriggered) {
+            this.onRepeatEnd();
+          } else if (swipeDirection.length > 0) {
+            this.gestureHandled = true;
+            this.runSwipe(swipeDirection);
+          } else if (longPress) {
+            this.gestureHandled = true;
+            this.onTap();
+          }
+        } else if (event.type === TouchType.Cancel) {
+          this.pressed = false;
+          this.gestureHandled = true;
+          this.activeSwipeDirection = '';
+          this.touchSamples = [];
+          this.cancelRepeatTimers();
+          this.hideGestureBubble();
+          if (this.repeatTriggered) {
+            this.onRepeatEnd();
+          }
+        }
+      })
+      .onClick(() => {
+        if (this.gestureHandled || this.repeatTriggered) {
+          this.gestureHandled = false;
+          this.repeatTriggered = false;
+          return;
+        }
+        this.onTap();
+      })
+  }
+}
+
+@Component
+struct KeyboardGestureBubble {
+  @Prop bubble: KeyGestureBubble;
+  @Prop keyboardArea: Area;
+
+  private anchorX(): number {
+    return this.bubble.centerX - Number(this.keyboardArea.globalPosition.x);
+  }
+
+  private left(): number {
+    const maxLeft = Math.max(4, Number(this.keyboardArea.width) - this.bubble.width - 4);
+    return Math.max(4, Math.min(this.anchorX() - this.bubble.width / 2, maxLeft));
+  }
+
+  private top(): number {
+    const keyTop = this.bubble.keyTop - Number(this.keyboardArea.globalPosition.y);
+    return Math.max(0, keyTop - (this.bubble.character ? CHARACTER_PREVIEW_HEIGHT : ACTION_PREVIEW_HEIGHT + 5));
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      if (this.bubble.character) {
+        Column()
+          .width(this.bubble.keyWidth)
+          .height(this.bubble.keyHeight + 8)
+          .backgroundColor(this.bubble.background)
+          .borderRadius(KEY_RADIUS)
+          .position({
+            x: this.anchorX() - this.left() - this.bubble.keyWidth / 2,
+            y: CHARACTER_PREVIEW_HEIGHT - 8
+          })
+        Text(this.bubble.text)
+          .width(this.bubble.width)
+          .height(CHARACTER_PREVIEW_HEIGHT)
+          .fontSize(24)
+          .textAlign(TextAlign.Center)
+          .fontColor(this.bubble.tint)
+          .maxLines(1)
+          .backgroundColor(this.bubble.background)
+          .borderRadius(12)
+      } else {
+        Row({ space: 6 }) {
+          if (this.bubble.icon !== undefined) {
+            KeyboardIcon({ icon: this.bubble.icon, tint: this.bubble.tint, iconSize: 16 })
+          }
+          Text(this.bubble.text)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.bubble.tint)
+            .maxLines(1)
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .backgroundColor(this.bubble.background)
+        .borderRadius(7)
+      }
+    }
+    .width(this.bubble.width)
+    .height(this.bubble.character ? CHARACTER_PREVIEW_HEIGHT + this.bubble.keyHeight : ACTION_PREVIEW_HEIGHT)
+    .padding(this.bubble.character ? 0 : 5)
+    .backgroundColor(this.bubble.character ? Color.Transparent : $r('app.color.bg_surface_elevated'))
+    .borderRadius(11)
+    .position({ x: this.left(), y: this.top() })
+    .zIndex(1)
+    .hitTestBehavior(HitTestMode.None)
+    .accessibilityLevel('no-hide-descendants')
+  }
+}
+
+@Component
+struct SettingSwitchRow {
+  @Prop title: string = '';
+  @Prop subtitle: string = '';
+  @Prop isOn: boolean = false;
+  onToggle: (value: boolean) => void = (_value: boolean) => {};
+
+  build() {
+    Row({ space: 16 }) {
+      Column({ space: 4 }) {
+        Text(this.title)
+          .fontSize(16)
+          .lineHeight(24)
+          .fontColor($r('app.color.text_primary'))
+        if (this.subtitle.length > 0) {
+          Text(this.subtitle)
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor($r('app.color.text_secondary'))
+            .maxLines(2)
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      Toggle({ type: ToggleType.Switch, isOn: this.isOn })
+        .selectedColor($r('app.color.brand_primary'))
+        .accessibilityText(this.title)
+        .onChange((value: boolean) => {
+          this.onToggle(value);
+        })
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+    .constraintSize({ minHeight: 48 })
+  }
+}
+
+@Component
+struct CandidateItemRow {
+  @Prop index: number = 0;
+  @Prop display: string = '';
+  @Prop annotation: string = '';
+  @Prop selected: boolean = false;
+  @Prop inKeyboard: boolean = false;
+  onTap: () => void = () => {};
+
+  private textColor(secondary: boolean): Resource {
+    if (this.inKeyboard && this.selected) {
+      return $r('app.color.text_inverse');
+    }
+    return secondary ? $r('app.color.text_secondary') : $r('app.color.text_primary');
+  }
+
+  private maxTextLines(): number {
+    // The expanded keyboard panel scrolls vertically, so its rows can grow with the text.
+    return this.inKeyboard ? 2147483647 : 1;
+  }
+
+  build() {
+    Row({ space: 8 }) {
+      Text(`${this.index + 1}`)
+        .fontSize(this.inKeyboard ? '10vp' : 12)
+        .lineHeight(18)
+        .fontColor(this.textColor(true))
+        .width(24)
+        .textAlign(TextAlign.Center)
+      Text(this.display)
+        .fontSize(this.inKeyboard ? '16vp' : 20)
+        .lineHeight(this.inKeyboard ? 22 : 30)
+        .fontColor(this.textColor(false))
+        .maxLines(this.maxTextLines())
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      if (this.annotation.length > 0) {
+        Text(this.annotation)
+          .fontSize('12vp')
+          .lineHeight(18)
+          .fontColor(this.textColor(true))
+          .maxLines(this.maxTextLines())
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: '48%' })
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: this.inKeyboard ? 34 : 40 })
+    .padding({ left: 16, right: 16, top: this.inKeyboard ? 3 : 4, bottom: this.inKeyboard ? 3 : 4 })
+    .backgroundColor(this.selected
+      ? (this.inKeyboard ? $r('app.color.keyboard_candidate_selected') : $r('app.color.brand_soft'))
+      : Color.Transparent)
+    .borderRadius(8)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+    .accessibilityText(`${this.index + 1} ${this.display}${this.annotation}`)
+    .onClick(() => {
+      this.onTap();
+    })
+  }
+}
+
+@Component
+struct ActionButton {
+  @Prop label: string = '';
+  @Prop isEnabled: boolean = true;
+  @Prop danger: boolean = false;
+  onTap: () => void = () => {};
+
+  private actionLabelColor(): ResourceColor {
+    if (this.danger) {
+      return $r('app.color.text_danger');
+    }
+    if (!this.isEnabled) {
+      return $r('app.color.text_disabled');
+    }
+    return $r('app.color.text_inverse');
+  }
+
+  private actionBackgroundColor(): ResourceColor {
+    if (!this.isEnabled) {
+      return $r('app.color.bg_disabled');
+    }
+    if (this.danger) {
+      return $r('app.color.danger_soft');
+    }
+    return $r('app.color.brand_primary');
+  }
+
+  build() {
+    Button({ type: ButtonType.Normal, stateEffect: true }) {
+      Text(this.label)
+        .fontSize(16)
+        .lineHeight(24)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.actionLabelColor())
+        .textAlign(TextAlign.Center)
+    }
+      .width('100%')
+      .padding({ left: 24, right: 24, top: 12, bottom: 12 })
+      .backgroundColor(this.actionBackgroundColor())
+      .linearGradient({
+        angle: 90,
+        colors: !this.isEnabled
+          ? [[$r('app.color.bg_disabled'), 0], [$r('app.color.bg_disabled'), 1]]
+          : (this.danger
+            ? [[$r('app.color.danger_soft'), 0], [$r('app.color.danger_soft'), 1]]
+            : [[$r('app.color.brand_gradient_start'), 0], [$r('app.color.brand_gradient_end'), 1]])
+      })
+      .borderRadius(24)
+      .enabled(this.isEnabled)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+      .accessibilityText(this.label)
+      .onClick(() => {
+        this.onTap();
+      })
+  }
+}
+
+@Entry
+@Component
+struct ImePanel {
+  @StorageLink('imeSnapshot') @Watch('onCandidateSnapshotChanged') snapshot: SnapshotView = EMPTY_SNAPSHOT;
+  @StorageLink('imeSettings') settings: ImeSettings = cloneSettings(DEFAULT_SETTINGS);
+  @StorageLink('imeModel') model: ModelView = DEFAULT_MODEL_VIEW;
+  @StorageLink('imeStatus') status: StatusView = DEFAULT_STATUS_VIEW;
+  @StorageLink('imeReady') ready: boolean = false;
+  @StorageLink('imeInitError') initError: string = '';
+  @StorageLink('imeSecurityFull') securityFull: boolean = false;
+  @StorageLink('imePanelView') panelView: string = 'keyboard';
+  @StorageLink('imeIs2in1') is2in1: boolean = false;
+  @StorageLink('imeSoftShift') softShift: boolean = false;
+  @StorageLink('imeShiftLocked') shiftLocked: boolean = false;
+  @StorageLink('imePrivateInput') privateInput: boolean = false;
+  @StorageLink(STORAGE_ENTER_ACTION_LABEL) enterActionLabel: string = '';
+  @StorageLink(STORAGE_KEYBOARD_INSETS) keyboardInsets: KeyboardPanelInsets = EMPTY_KEYBOARD_INSETS;
+  @StorageLink(STORAGE_CLIPBOARD_ITEMS) clipboardItems: ClipboardItemView[] = [];
+  @StorageLink(STORAGE_PHRASE_ITEMS) phraseItems: PhraseItemView[] = [];
+  @StorageLink(STORAGE_CLIPBOARD_AVAILABLE) clipboardAvailable: boolean = true;
+  @StorageLink(STORAGE_INPUT_SESSION) @Watch('onInputSessionChanged') inputSession: number = 0;
+
+  @State symbolMode: boolean = false;
+  @State numberMode: boolean = false;
+  @State symbolPanelMode: boolean = false;
+  @State symbolPanelLocked: boolean = false;
+  @State symbolPanelCanPageUp: boolean = false;
+  @State symbolPanelCanPageDown: boolean = false;
+  @State symbolPanelCategoryIndex: number = 0;
+  @State symbolRecommendationsVisible: boolean = false;
+  @State clipboardPanelVisible: boolean = false;
+  @State candidatesExpanded: boolean = false;
+  @State emojiPanelVisible: boolean = false;
+  @State kaomojiMode: boolean = false;
+  @State emojiCategoryIndex: number = 0;
+  @State recentEmoji: string[] = [];
+  @State recentKaomoji: string[] = [];
+  @State clipboardTab: number = 0;
+  @State clipboardMenuVisible: boolean = false;
+  @State phraseManageVisible: boolean = false;
+  @State phraseEditorVisible: boolean = false;
+  @State phraseEditorId: string = '';
+  @State phraseEditorText: string = '';
+  @State phraseEditorCode: string = '';
+  @State phraseEditorField: string = '';
+  @State phraseEditorError: string = '';
+  @State panelNotice: string = '';
+  @State confirmRemove: boolean = false;
+  @State confirmClearLearning: boolean = false;
+  @State learningNotice: string = '';
+  @State keyboardArea: Area | null = null;
+  @Provide('keyboardGestureBubble') gestureBubble: KeyGestureBubble | null = null;
+  @Provide('keyboardDarkMode') darkSkin: boolean = false;
+  private readonly candidateScroller: Scroller = new Scroller();
+  private readonly expandedCandidateScroller: Scroller = new Scroller();
+  private readonly emojiGridScroller: Scroller = new Scroller();
+  private readonly kaomojiGridScroller: Scroller = new Scroller();
+  private readonly emojiCategoryScroller: Scroller = new Scroller();
+  private emojiPreferences?: preferences.Preferences;
+  private readonly symbolPanelGridScroller: Scroller = new Scroller();
+  private symbolPanelGridHeight: number = 0;
+  private symbolPanelContentHeight: number = 0;
+  private readonly symbolPanelCategoryScroller: Scroller = new Scroller();
+  private symbolPanelReturnNumber: boolean = false;
+  private readonly symbolPanelRowsCache: Map<number, string[][]> = new Map<number, string[][]>();
+  private candidateContentWidth: number = 0;
+  private candidateViewportWidth: number = 0;
+  private candidateSwipeStart?: CandidateSwipeStart;
+  private candidatePageGestureHandled: boolean = false;
+  private panelNoticeTimer: number = -1;
+  private skinFiles: Set<string> = new Set<string>();
+  private darkModeListener?: mediaquery.MediaQueryListener;
+  private readonly onDarkModeChanged = (result: mediaquery.MediaQueryResult): void => {
+    this.darkSkin = result.matches;
+    this.controller()?.updateKeyboardColorMode(this.darkSkin);
+  };
+
+  aboutToAppear(): void {
+    const listener = this.getUIContext().getMediaQuery().matchMediaSync('(dark-mode: true)');
+    this.darkSkin = listener.matches;
+    this.controller()?.updateKeyboardColorMode(this.darkSkin);
+    listener.on('change', this.onDarkModeChanged);
+    this.darkModeListener = listener;
+
+    const context = this.getUIContext().getHostContext();
+    if (context === undefined) {
+      return;
+    }
+    try {
+      const files = context.resourceManager.getRawFileListSync(SKIN_DIRECTORY);
+      this.skinFiles = new Set<string>(files.map((name: string) => name.substring(name.lastIndexOf('/') + 1)));
+    } catch (_error) {
+      // The optional ZIP override is absent. Use the built-in theme.
+      this.skinFiles.clear();
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.controller()?.setLocalTextTarget(null);
+    this.darkModeListener?.off('change', this.onDarkModeChanged);
+    this.darkModeListener = undefined;
+    if (this.panelNoticeTimer >= 0) {
+      clearTimeout(this.panelNoticeTimer);
+      this.panelNoticeTimer = -1;
+    }
+  }
+
+  onBackPress(): boolean {
+    if (this.is2in1) {
+      return this.controller()?.backPanelView() ?? false;
+    }
+    if (this.candidatesExpanded) {
+      this.candidatesExpanded = false;
+      return true;
+    }
+    if (!this.isManagementView() && !this.clipboardPanelVisible && !this.emojiPanelVisible &&
+      !this.symbolMode && !this.symbolPanelMode && !this.numberMode) {
+      return false;
+    }
+    this.emojiPanelVisible = false;
+    if (this.clipboardPanelVisible) {
+      this.closeClipboardPanel();
+    }
+    this.leaveSymbolKeyboard();
+    if (this.isManagementView()) {
+      this.controller()?.setPanelView('keyboard');
+    }
+    return true;
+  }
+
+  onInputSessionChanged(): void {
+    this.candidatesExpanded = false;
+    this.emojiPanelVisible = false;
+    if (this.phraseEditorVisible || this.phraseEditorField.length > 0) {
+      this.resetPhraseEditor();
+    }
+  }
+
+  onCandidateSnapshotChanged(): void {
+    if (this.snapshot.candidates.length === 0) {
+      this.candidatesExpanded = false;
+    }
+  }
+
+  private skinPath(asset: string): string {
+    const name = `${this.darkSkin ? 'dark' : 'base'}_${asset}.png`;
+    return this.skinFiles.has(name) ? `${SKIN_DIRECTORY}/${name}` : '';
+  }
+
+  private keyboardBackground(): Resource | undefined {
+    const path = this.skinPath('background');
+    return path.length > 0 ? $rawfile(path) : undefined;
+  }
+
+  private controller(): ImeController | null {
+    return getImeController();
+  }
+
+  private isManagementView(): boolean {
+    return this.panelView === 'settings' || this.panelView === 'model' || this.panelView === 'learning';
+  }
+
+  private composeText(): string {
+    if (this.snapshot.surface.length > 0) {
+      return this.snapshot.surface;
+    }
+    return this.snapshot.raw;
+  }
+
+  private candidateCompositionHeight(): number {
+    return this.snapshot.raw.length > 0 ? COMPOSITION_ROW_HEIGHT : 0;
+  }
+
+  private symbolPanelBottomRowHeight(): number {
+    const height = Number(this.keyboardArea?.height ?? 0);
+    const letterRowsHeight =
+      height - KEYBOARD_BAR_HEIGHT - KEYBOARD_BAR_GRID_GAP - KEYBOARD_GRID_BOTTOM_GAP - 3 * LETTER_ROW_GAP;
+    return Math.max(0, letterRowsHeight / 4);
+  }
+
+  private toolbarSlotWidth(): number {
+    const width = Number(this.keyboardArea?.width ?? 336);
+    const slots = Math.min(TOOLBAR_VISIBLE_SHORTCUTS, KEYBOARD_SHORTCUTS.length);
+    return Math.max(1, (width - 2 * TOOLBAR_EDGE_WIDTH) / slots);
+  }
+
+  private keyboardEdgeFadeWidth(): number {
+    const shortcutEdgeInset = TOOLBAR_EDGE_WIDTH + (this.toolbarSlotWidth() - TOOLBAR_ICON_SIZE) / 2;
+    return Math.max(TOOLBAR_LEFT_FADE_START + 1, shortcutEdgeInset - TOOLBAR_FADE_ICON_GAP);
+  }
+
+  private runKeyboardShortcut(id: string): void {
+    switch (id) {
+      case 'clipboard':
+        this.openClipboardPanel();
+        break;
+      case 'emoji':
+        this.openEmojiPanel();
+        break;
+      case 'annotation':
+        this.updateBoolean('showComment', !this.settings.showComment);
+        break;
+      case 'model':
+      case 'learning':
+        this.openPanel(id);
+        break;
+    }
+  }
+
+  private openEmojiPanel(): void {
+    const context = this.getUIContext().getHostContext();
+    if (this.emojiPreferences === undefined && context !== undefined) {
+      try {
+        this.emojiPreferences = preferences.getPreferencesSync(context, { name: 'emoji_history' });
+        this.recentEmoji = this.loadRecentExpressions('emoji', EMOJI_CATEGORIES);
+        this.recentKaomoji = this.loadRecentExpressions('kaomoji', KAOMOJI_CATEGORIES);
+      } catch (error) {
+        hilog.warn(0x0001, 'TigerEmoji', 'Cannot open expression history: %{public}s', (error as Error).message);
+      }
+    }
+    this.kaomojiMode = false;
+    this.emojiCategoryIndex = 0;
+    this.emojiPanelVisible = true;
+  }
+
+  private loadRecentExpressions(key: string, categories: EmojiCategory[]): string[] {
+    try {
+      const data = this.emojiPreferences?.getSync(key, '');
+      if (typeof data !== 'string' || data.length === 0) {
+        return [];
+      }
+      const parsed = JSON.parse(data) as string[];
+      if (!Array.isArray(parsed)) {
+        return [];
+      }
+      const recent: string[] = [];
+      for (const item of parsed) {
+        if (typeof item === 'string' && !recent.includes(item) &&
+          categories.some((category: EmojiCategory) => category.items.includes(item))) {
+          recent.push(item);
+          if (recent.length === EMOJI_HISTORY_LIMIT) {
+            break;
+          }
+        }
+      }
+      return recent;
+    } catch (error) {
+      hilog.warn(0x0001, 'TigerEmoji', 'Cannot read expression history: %{public}s', (error as Error).message);
+      return [];
+    }
+  }
+
+  private expressionCategories(): EmojiCategory[] {
+    return this.kaomojiMode ? KAOMOJI_CATEGORIES : EMOJI_CATEGORIES;
+  }
+
+  private recentExpressions(): string[] {
+    return this.kaomojiMode ? this.recentKaomoji : this.recentEmoji;
+  }
+
+  private expressionCategoryLabel(index: number): string {
+    return index === 0 && this.recentExpressions().length > 0 ? '最近' : this.expressionCategories()[index].label;
+  }
+
+  private expressionGroups(items: string[], groupSize: number): string[][] {
+    const groups: string[][] = [];
+    for (let start = 0; start < items.length; start += groupSize) {
+      groups.push(items.slice(start, start + groupSize));
+    }
+    return groups;
+  }
+
+  private selectExpressionCategory(index: number): void {
+    this.emojiCategoryIndex = index;
+    if (this.kaomojiMode) {
+      this.kaomojiGridScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    } else {
+      let offset = 0;
+      for (let category = 0; category < index; category++) {
+        offset += this.emojiSectionWidth(this.emojiItems(category));
+      }
+      this.emojiGridScroller.scrollTo({ xOffset: offset, yOffset: 0 });
+    }
+  }
+
+  private emojiItems(index: number): string[] {
+    return index === 0 && this.recentEmoji.length > 0 ? this.recentEmoji : EMOJI_CATEGORIES[index].items;
+  }
+
+  private emojiSectionWidth(items: string[]): number {
+    return Math.max(EMOJI_VISIBLE_COLUMNS, Math.ceil(items.length / EMOJI_ROWS)) * this.expressionCellWidth();
+  }
+
+  private emojiCategoryAtViewportCenter(): number {
+    let center = this.emojiGridScroller.currentOffset().xOffset +
+      EMOJI_VISIBLE_COLUMNS * this.expressionCellWidth() / 2;
+    for (let index = 0; index < EMOJI_CATEGORIES.length - 1; index++) {
+      center -= this.emojiSectionWidth(this.emojiItems(index));
+      if (center < 0) {
+        return index;
+      }
+    }
+    return EMOJI_CATEGORIES.length - 1;
+  }
+
+  private syncEmojiCategory(index: number): void {
+    if (this.kaomojiMode || index < 0 || index >= EMOJI_CATEGORIES.length || this.emojiCategoryIndex === index) {
+      return;
+    }
+    this.emojiCategoryIndex = index;
+    const slotWidth = this.toolbarSlotWidth();
+    const visibleWidth = slotWidth * TOOLBAR_VISIBLE_SHORTCUTS;
+    const offset = this.emojiCategoryScroller.currentOffset().xOffset;
+    const slotStart = index * slotWidth;
+    const closestOffset = Math.max(slotStart + slotWidth - visibleWidth, Math.min(offset, slotStart));
+    if (Math.abs(closestOffset - offset) > 1) {
+      this.emojiCategoryScroller.scrollTo({ xOffset: closestOffset, yOffset: 0 });
+    }
+  }
+
+  private selectExpressionMode(kaomoji: boolean): void {
+    if (this.kaomojiMode === kaomoji) {
+      return;
+    }
+    this.emojiCategoryIndex = kaomoji ? 1 : 0;
+    this.emojiCategoryScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    this.kaomojiMode = kaomoji;
+  }
+
+  private insertExpression(text: string): void {
+    const controller = this.controller();
+    if (controller === null || !this.ready || this.privateInput) {
+      return;
+    }
+    triggerKeyHaptic();
+    controller.insertSymbol(text);
+    const recent = [text, ...this.recentExpressions().filter((item: string) => item !== text)]
+      .slice(0, EMOJI_HISTORY_LIMIT);
+    if (this.kaomojiMode) {
+      this.recentKaomoji = recent;
+    } else {
+      this.recentEmoji = recent;
+    }
+    if (this.emojiCategoryIndex === 0) {
+      const scroller = this.kaomojiMode ? this.kaomojiGridScroller : this.emojiGridScroller;
+      scroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    }
+    try {
+      this.emojiPreferences?.putSync(this.kaomojiMode ? 'kaomoji' : 'emoji', JSON.stringify(recent));
+      this.emojiPreferences?.flush().catch((error: Error) => {
+        hilog.warn(0x0001, 'TigerEmoji', 'Cannot flush expression history: %{public}s', error.message);
+      });
+    } catch (error) {
+      hilog.warn(0x0001, 'TigerEmoji', 'Cannot save expression history: %{public}s', (error as Error).message);
+    }
+  }
+
+  private enterSymbolKeyboard(): void {
+    this.symbolPanelMode = false;
+    this.symbolPanelReturnNumber = false;
+    this.symbolMode = true;
+    this.numberMode = false;
+    this.symbolRecommendationsVisible = true;
+  }
+
+  private leaveSymbolKeyboard(): void {
+    this.symbolPanelMode = false;
+    this.symbolPanelReturnNumber = false;
+    this.symbolMode = false;
+    this.numberMode = false;
+    this.symbolRecommendationsVisible = false;
+  }
+
+  private enterNumberKeyboard(): void {
+    this.symbolPanelMode = false;
+    this.symbolPanelReturnNumber = false;
+    this.symbolMode = false;
+    this.numberMode = true;
+    this.symbolRecommendationsVisible = false;
+  }
+
+  private enterSymbolPanel(): void {
+    setTimeout(() => {
+      this.symbolPanelReturnNumber = this.numberMode;
+      this.symbolPanelMode = true;
+      this.symbolMode = false;
+      this.numberMode = false;
+      this.symbolRecommendationsVisible = false;
+      this.symbolPanelCategoryIndex = 0;
+      this.symbolPanelGridHeight = 0;
+      this.symbolPanelContentHeight = 0;
+      this.resetSymbolPanelScroll();
+      this.symbolPanelCategoryScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    }, 0);
+  }
+
+  private leaveSymbolPanel(): void {
+    this.symbolPanelMode = false;
+    if (this.symbolPanelReturnNumber) {
+      this.symbolMode = false;
+      this.numberMode = true;
+    } else {
+      this.symbolMode = true;
+      this.numberMode = false;
+      this.symbolRecommendationsVisible = true;
+    }
+    this.symbolPanelReturnNumber = false;
+  }
+
+  private insertPanelSymbol(symbol: string): void {
+    const controller = this.controller();
+    if (controller === null) {
+      return;
+    }
+    controller.insertSymbol(symbol);
+    if (!this.symbolPanelLocked) {
+      this.leaveSymbolPanel();
+    }
+  }
+
+  private selectSymbolPanelCategory(index: number): void {
+    this.symbolPanelCategoryIndex = index;
+    this.resetSymbolPanelScroll();
+  }
+
+  private resetSymbolPanelScroll(): void {
+    this.symbolPanelGridScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    this.updateSymbolPanelPaging(0);
+  }
+
+  private updateSymbolPanelPaging(offset: number = this.symbolPanelGridScroller.currentOffset().yOffset): void {
+    const maxOffset = Math.max(0, this.symbolPanelContentHeight - this.symbolPanelGridHeight);
+    this.symbolPanelCanPageUp = offset > SYMBOL_PANEL_SCROLL_TOLERANCE;
+    this.symbolPanelCanPageDown = this.symbolPanelGridHeight > 0 &&
+      maxOffset - offset > SYMBOL_PANEL_SCROLL_TOLERANCE;
+  }
+
+  private pageSymbolPanelGrid(next: boolean): void {
+    if (next ? this.symbolPanelCanPageDown : this.symbolPanelCanPageUp) {
+      this.symbolPanelGridScroller.scrollPage({ next: next });
+    }
+  }
+
+  private symbolPanelItemSlots(symbol: string): number {
+    const length = Array.from(symbol).length;
+    if (length <= 2) {
+      return 1;
+    }
+    if (length <= 5) {
+      return 2;
+    }
+    if (length <= 10) {
+      return 3;
+    }
+    return SYMBOL_PANEL_ITEM_SLOTS;
+  }
+
+  private symbolPanelRows(categoryIndex: number): string[][] {
+    const cached = this.symbolPanelRowsCache.get(categoryIndex);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const category = SYMBOL_PANEL_CATEGORIES[categoryIndex];
+    const rows: string[][] = [];
+    let row: string[] = [];
+    let usedSlots = 0;
+    category.items.forEach((symbol: string) => {
+      const slots = this.symbolPanelItemSlots(symbol);
+      if (row.length > 0 && usedSlots + slots > SYMBOL_PANEL_ITEM_SLOTS) {
+        rows.push(row);
+        row = [];
+        usedSlots = 0;
+      }
+      row.push(symbol);
+      usedSlots += slots;
+    });
+    if (row.length > 0) {
+      rows.push(row);
+    }
+    this.symbolPanelRowsCache.set(categoryIndex, rows);
+    return rows;
+  }
+
+  private symbolPanelItemFontSize(symbol: string): number {
+    const length = Array.from(symbol).length;
+    if (length <= 2) {
+      return 18;
+    }
+    if (length <= 5) {
+      return 15;
+    }
+    if (length <= 10) {
+      return 12;
+    }
+    return 10;
+  }
+
+  private handleCandidateTouch(event: TouchEvent): void {
+    const point = event.changedTouches[0];
+    if (event.type === TouchType.Down && point !== undefined) {
+      this.candidatePageGestureHandled = false;
+      const offset = this.candidateScroller.currentOffset().xOffset;
+      this.candidateSwipeStart = {
+        x: point.windowX,
+        y: point.windowY,
+        atStart: offset <= 1,
+        atEnd: offset + this.candidateViewportWidth >= this.candidateContentWidth - 1,
+        raw: this.snapshot.raw,
+        page: this.snapshot.page,
+        selectedCandidate: this.snapshot.selectedCandidate
+      };
+    } else if (event.type === TouchType.Cancel) {
+      this.candidateSwipeStart = undefined;
+    } else if (event.type === TouchType.Up) {
+      const start = this.candidateSwipeStart;
+      this.candidateSwipeStart = undefined;
+      if (point === undefined || start === undefined || start.raw !== this.snapshot.raw ||
+        start.page !== this.snapshot.page || start.selectedCandidate !== this.snapshot.selectedCandidate) {
+        return;
+      }
+      const deltaX = point.windowX - start.x;
+      if (Math.abs(deltaX) < CANDIDATE_PAGE_SWIPE_DISTANCE || Math.abs(deltaX) <= Math.abs(point.windowY - start.y)) {
+        return;
+      }
+      if ((deltaX < 0 && start.atEnd && this.canGoNext()) ||
+        (deltaX > 0 && start.atStart && this.canGoPrevious())) {
+        this.candidatePageGestureHandled = true;
+        this.page(deltaX < 0 ? 1 : -1);
+        this.candidateScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+      }
+    }
+  }
+
+  private isSentenceMode(): boolean {
+    return this.snapshot.mode === 5;
+  }
+
+  private canGoPrevious(): boolean {
+    if (this.snapshot.raw.length === 0) {
+      return false;
+    }
+    if (this.isSentenceMode()) {
+      return this.snapshot.candidates.length > 0;
+    }
+    return this.snapshot.page > 0;
+  }
+
+  private canGoNext(): boolean {
+    if (this.snapshot.raw.length === 0) {
+      return false;
+    }
+    if (this.isSentenceMode()) {
+      return this.snapshot.candidates.length > 0;
+    }
+    return (this.snapshot.page + 1) * this.settings.pageSize < this.snapshot.total;
+  }
+
+  private pageLabel(): string {
+    if (this.isSentenceMode()) {
+      const count = this.snapshot.candidates.length;
+      if (count === 0) {
+        return '-';
+      }
+      const current = this.snapshot.selectedCandidate >= 0 &&
+        this.snapshot.selectedCandidate < count
+        ? this.snapshot.selectedCandidate + 1
+        : 1;
+      return `${current}/${count}`;
+    }
+    const pages = Math.max(1, Math.ceil(this.snapshot.total / this.settings.pageSize));
+    return `${Math.min(this.snapshot.page + 1, pages)}/${pages}`;
+  }
+
+  private pageTitle(): string {
+    if (this.panelView === 'model') {
+      return '模型管理';
+    }
+    if (this.panelView === 'learning') {
+      return '学习管理';
+    }
+    return '设置';
+  }
+
+  private modelStateLabel(): string {
+    switch (this.model.state) {
+      case 'paused':
+        return '已暂停';
+      case 'downloading':
+        return '下载中';
+      case 'verifying':
+        return '校验中';
+      case 'ready':
+        return '已就绪';
+      case 'corrupt':
+        return '文件异常';
+      default:
+        return '未下载';
+    }
+  }
+
+  private formatMiB(bytes: number): string {
+    if (bytes <= 0) {
+      return '0 MiB';
+    }
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  }
+
+  private pressLetter(letter: string): void {
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.pressLetter(letter, this.softShift);
+    }
+  }
+
+  private pressDigit(digit: string): void {
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.insertSymbol(digit);
+    }
+  }
+
+  private pressSymbol(symbol: string): void {
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.insertSymbol(symbol);
+    }
+  }
+
+  private pressComma(): void {
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.pressPunctuation(this.snapshot.chinese ? '，' : ',');
+    }
+  }
+
+  private pressPeriod(): void {
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.pressPunctuation(this.snapshot.chinese ? '。' : '.');
+    }
+  }
+
+  private chooseCandidate(index: number): void {
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.selectCandidate(index);
+    }
+  }
+
+  private page(delta: number): void {
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.page(delta);
+    }
+  }
+
+  private pageExpandedCandidates(delta: number): void {
+    this.page(delta);
+    this.expandedCandidateScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+  }
+
+  private openPanel(view: string): void {
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.setPanelView(view);
+    }
+  }
+
+  private openClipboardPanel(): void {
+    this.controller()?.setLocalTextTarget(null);
+    this.clipboardPanelVisible = true;
+    this.clipboardTab = 0;
+    this.clipboardMenuVisible = false;
+    this.phraseManageVisible = false;
+    this.phraseEditorVisible = false;
+    this.phraseEditorField = '';
+    this.phraseEditorError = '';
+    this.panelNotice = '';
+    const controller = this.controller();
+    controller?.reloadClipboardData();
+    controller?.refreshClipboard();
+  }
+
+  private closeClipboardPanel(): void {
+    this.controller()?.setLocalTextTarget(null);
+    this.clipboardPanelVisible = false;
+    this.clipboardMenuVisible = false;
+    this.phraseManageVisible = false;
+    this.phraseEditorVisible = false;
+    this.phraseEditorField = '';
+    this.phraseEditorError = '';
+  }
+
+  private showPanelNotice(text: string): void {
+    if (this.panelNoticeTimer >= 0) {
+      clearTimeout(this.panelNoticeTimer);
+    }
+    this.panelNotice = text;
+    this.panelNoticeTimer = setTimeout(() => {
+      this.panelNoticeTimer = -1;
+      this.panelNotice = '';
+    }, 1600);
+  }
+
+  private selectClipboardTab(tab: number): void {
+    this.clipboardTab = tab;
+    this.clipboardMenuVisible = false;
+    this.phraseManageVisible = false;
+    if (tab === 0) {
+      this.controller()?.refreshClipboard();
+    }
+  }
+
+  private handleClipboardPasteClick(result: PasteButtonOnClickResult): void {
+    if (result !== PasteButtonOnClickResult.SUCCESS) {
+      this.showPanelNotice('未获得剪贴板读取授权');
+      return;
+    }
+    this.controller()?.refreshClipboard();
+    this.showPanelNotice('已读取当前剪贴板');
+  }
+
+  private openPhraseEditor(id: string): void {
+    let text = '';
+    let code = '';
+    if (id.length > 0) {
+      let found = false;
+      for (let index = 0; index < this.phraseItems.length; index++) {
+        if (this.phraseItems[index].id === id) {
+          text = this.phraseItems[index].text;
+          code = this.phraseItems[index].code;
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        this.showPanelNotice('未找到要编辑的常用语');
+        return;
+      }
+    }
+    this.controller()?.setLocalTextTarget(null);
+    this.symbolMode = false;
+    this.numberMode = false;
+    this.symbolPanelMode = false;
+    this.clipboardPanelVisible = true;
+    this.clipboardTab = 1;
+    this.clipboardMenuVisible = false;
+    this.phraseManageVisible = false;
+    this.phraseEditorId = id;
+    this.phraseEditorText = text;
+    this.phraseEditorCode = code;
+    this.phraseEditorField = '';
+    this.phraseEditorError = '';
+    this.phraseEditorVisible = true;
+    this.panelNotice = '';
+  }
+
+  private resetPhraseEditor(): void {
+    this.controller()?.setLocalTextTarget(null);
+    this.phraseEditorVisible = false;
+    this.phraseEditorId = '';
+    this.phraseEditorText = '';
+    this.phraseEditorCode = '';
+    this.phraseEditorField = '';
+    this.phraseEditorError = '';
+  }
+
+  private closePhraseEditor(): void {
+    this.controller()?.setLocalTextTarget(null);
+    this.phraseEditorVisible = false;
+    this.phraseEditorField = '';
+    this.phraseEditorError = '';
+  }
+
+  private beginPhraseFieldCapture(field: string): void {
+    const controller = this.controller();
+    if (controller === null) {
+      return;
+    }
+    this.phraseEditorField = field;
+    this.phraseEditorError = '';
+    if (field === 'text') {
+      const target = new PhraseTextTarget(
+        (text: string): void => {
+          this.phraseEditorText += text;
+        },
+        (count: number): void => {
+          this.phraseEditorText = this.dropLastCharacters(this.phraseEditorText, count);
+        },
+        (): void => {
+          this.finishPhraseFieldCapture();
+        }
+      );
+      controller.setLocalTextTarget(target, false);
+    } else {
+      const target = new PhraseTextTarget(
+        (text: string): void => {
+          this.phraseEditorCode = this.sanitizePhraseCode(this.phraseEditorCode + text);
+        },
+        (count: number): void => {
+          this.phraseEditorCode = this.dropLastCharacters(this.phraseEditorCode, count);
+        },
+        (): void => {
+          this.finishPhraseFieldCapture();
+        }
+      );
+      controller.setLocalTextTarget(target, true);
+    }
+  }
+
+  private finishPhraseFieldCapture(): void {
+    this.controller()?.setLocalTextTarget(null);
+    this.phraseEditorField = '';
+  }
+
+  private savePhraseEditor(): void {
+    const content = this.phraseEditorText.trim();
+    if (content.length === 0) {
+      this.phraseEditorError = '请输入常用语内容';
+      return;
+    }
+    const controller = this.controller();
+    if (controller === null) {
+      return;
+    }
+    const isNew = this.phraseEditorId.length === 0;
+    const ok = isNew
+      ? controller.addPhrase(content, this.phraseEditorCode)
+      : controller.updatePhrase(this.phraseEditorId, content, this.phraseEditorCode);
+    if (!ok) {
+      this.phraseEditorError = isNew && this.phraseItems.length >= PHRASE_LIMIT
+        ? `最多保存 ${PHRASE_LIMIT} 条常用语`
+        : '保存失败，请重试';
+      return;
+    }
+    controller.setLocalTextTarget(null);
+    this.phraseEditorVisible = false;
+    this.phraseEditorField = '';
+    this.phraseEditorError = '';
+    this.clipboardPanelVisible = true;
+    this.clipboardTab = 1;
+    this.phraseManageVisible = false;
+    this.showPanelNotice(isNew ? '已添加常用语' : '已更新常用语');
+  }
+
+  private dropLastCharacters(value: string, count: number): string {
+    let end = value.length;
+    for (let removed = 0; removed < count && end > 0; removed++) {
+      end--;
+      if (end > 0) {
+        const unit = value.charCodeAt(end);
+        if (unit >= 0xDC00 && unit <= 0xDFFF) {
+          const previous = value.charCodeAt(end - 1);
+          if (previous >= 0xD800 && previous <= 0xDBFF) {
+            end--;
+          }
+        }
+      }
+    }
+    return value.substring(0, end);
+  }
+
+  private sanitizePhraseCode(value: string): string {
+    let result = '';
+    for (let index = 0; index < value.length; index++) {
+      const character = value.charAt(index);
+      if ((character >= 'a' && character <= 'z') || (character >= '0' && character <= '9')) {
+        result += character;
+      } else if (character >= 'A' && character <= 'Z') {
+        result += character.toLowerCase();
+      }
+    }
+    return result;
+  }
+
+  private hideKeyboard(): void {
+    this.resetPhraseEditor();
+    this.controller()?.hideKeyboard();
+  }
+
+  private commitClipboardItem(item: ClipboardItemView): void {
+    const controller = this.controller();
+    if (controller !== null && controller.commitClipboardItem(item.id)) {
+      this.closeClipboardPanel();
+    }
+  }
+
+  private commitPhraseItem(item: PhraseItemView): void {
+    const controller = this.controller();
+    if (controller !== null && controller.commitPhraseItem(item.id)) {
+      this.closeClipboardPanel();
+    }
+  }
+
+  private addClipboardToPhrases(item: ClipboardItemView): void {
+    const controller = this.controller();
+    if (controller === null) {
+      return;
+    }
+    const ok = controller.addClipboardToPhrases(item.id);
+    this.showPanelNotice(ok ? '已添加到常用语' : `常用语最多保存 ${PHRASE_LIMIT} 条`);
+  }
+
+  private deleteClipboardItem(item: ClipboardItemView): void {
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.deleteClipboardItem(item.id);
+      this.showPanelNotice('已删除剪贴板内容');
+    }
+  }
+
+  private deletePhraseItem(item: PhraseItemView): void {
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.deletePhrase(item.id);
+      this.showPanelNotice('已删除常用语');
+    }
+  }
+
+  private clearClipboardItems(): void {
+    const controller = this.controller();
+    this.clipboardMenuVisible = false;
+    if (controller !== null) {
+      controller.clearClipboard();
+      this.showPanelNotice('剪贴板记录已清空');
+    }
+  }
+
+  private goBack(): void {
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.backPanelView();
+    }
+  }
+
+  private updateBoolean(name: string, value: boolean): void {
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.setSettingBoolean(name, value);
+    }
+  }
+
+  private updateNumber(name: string, current: number, delta: number, minimum: number, maximum: number): void {
+    const controller = this.controller();
+    if (controller === null) {
+      return;
+    }
+    const next = Math.max(minimum, Math.min(maximum, current + delta));
+    controller.setSettingNumber(name, next);
+  }
+
+  private canAdjustNumber(current: number, delta: number, minimum: number, maximum: number): boolean {
+    const next = current + delta;
+    return next >= minimum && next <= maximum;
+  }
+
+  private startDownload(): void {
+    const controller = this.controller();
+    this.confirmRemove = false;
+    if (controller !== null) {
+      controller.downloadModel();
+    }
+  }
+
+  private pauseDownload(): void {
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.pauseModel();
+    }
+  }
+
+  private verifyModel(): void {
+    const controller = this.controller();
+    this.confirmRemove = false;
+    if (controller !== null) {
+      controller.verifyModel();
+    }
+  }
+
+  private removeModel(): void {
+    if (!this.confirmRemove) {
+      this.confirmRemove = true;
+      return;
+    }
+    const controller = this.controller();
+    this.confirmRemove = false;
+    if (controller !== null) {
+      controller.removeModel();
+    }
+  }
+
+  private clearLearning(): void {
+    if (!this.confirmClearLearning) {
+      this.confirmClearLearning = true;
+      return;
+    }
+    const controller = this.controller();
+    this.confirmClearLearning = false;
+    if (controller === null) {
+      return;
+    }
+    const ok = controller.clearLearning();
+    this.learningNotice = ok ? '学习记录已清空' : '清空失败，请稍后重试';
+  }
+
+  build() {
+    Column() {
+      if (!this.ready) {
+        if (this.initError.length > 0) {
+          this.InitializationErrorView()
+        } else {
+          this.LoadingView()
+        }
+      } else if (this.isManagementView()) {
+        this.ManagementView()
+      } else if (this.is2in1) {
+        this.CandidateWindow()
+      } else {
+        this.SoftKeyboard()
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: this.keyboardInsets.left, right: this.keyboardInsets.right, bottom: this.keyboardInsets.bottom })
+    .backgroundColor(this.is2in1 || this.isManagementView()
+      ? $r('app.color.bg_canvas') : $r('app.color.keyboard_deck'))
+  }
+
+  @Builder
+  LoadingView() {
+    Column({ space: 16 }) {
+      Text('正在准备虎码码表…')
+        .fontSize(16)
+        .lineHeight(24)
+        .fontColor($r('app.color.text_secondary'))
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  InitializationErrorView() {
+    Column({ space: 16 }) {
+      Text('输入法初始化失败')
+        .fontSize(20)
+        .lineHeight(30)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_danger'))
+      Text(this.initError)
+        .fontSize(14)
+        .lineHeight(21)
+        .fontColor($r('app.color.text_primary'))
+        .maxLines(5)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text('请重新启用输入法，或重新安装应用后再试。')
+        .fontSize(12)
+        .lineHeight(18)
+        .fontColor($r('app.color.text_secondary'))
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 16, right: 16 })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  SoftKeyboard() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column() {
+        if (this.candidatesExpanded && this.snapshot.candidates.length > 0) {
+          this.ExpandedCandidatePanel()
+        } else if (this.phraseEditorField.length > 0) {
+          if (this.phraseEditorField === 'text' &&
+            (this.snapshot.raw.length > 0 || this.snapshot.candidates.length > 0)) {
+            this.CandidateBar()
+          } else {
+            this.PhraseCaptureBar()
+          }
+          if (this.symbolPanelMode) {
+            this.SymbolPanel()
+          } else if (this.symbolMode) {
+            this.SymbolKeyboard()
+          } else if (this.numberMode) {
+            this.NumberKeyboard()
+          } else {
+            this.LetterKeyboard()
+          }
+        } else if (this.clipboardPanelVisible) {
+          if (this.phraseEditorVisible) {
+            this.PhraseEditorPanel()
+          } else {
+            this.ClipboardPhrasePanel()
+          }
+        } else if (this.emojiPanelVisible && !this.privateInput) {
+          this.EmojiPanel()
+        } else {
+          if (!this.symbolPanelMode) {
+            if (this.privateInput) {
+              this.CandidateBar()
+            } else if (this.symbolMode && this.symbolRecommendationsVisible) {
+              this.SymbolRecommendationBar()
+            } else if (this.snapshot.raw.length > 0 || this.snapshot.candidates.length > 0) {
+              this.CandidateBar()
+            } else {
+              this.KeyboardToolbar()
+            }
+          }
+          if (this.symbolPanelMode) {
+            this.SymbolPanel()
+          } else if (this.symbolMode) {
+            this.SymbolKeyboard()
+          } else if (this.numberMode) {
+            this.NumberKeyboard()
+          } else {
+            this.LetterKeyboard()
+          }
+        }
+      }
+      .width('100%')
+      .height('100%')
+
+      if (this.gestureBubble !== null && this.keyboardArea !== null) {
+        KeyboardGestureBubble({ bubble: this.gestureBubble, keyboardArea: this.keyboardArea })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .onAreaChange((_oldArea: Area, area: Area) => {
+      this.keyboardArea = area;
+    })
+    .linearGradient({
+      direction: GradientDirection.Bottom,
+      colors: [[$r('app.color.keyboard_deck'), 0.82], [
+        this.keyboardInsets.extended ? $r('app.color.keyboard_deck') : $r('app.color.keyboard_bottom_edge'), 1
+      ]]
+    })
+  }
+
+  private expressionRowHeight(): number {
+    const height = Number(this.keyboardArea?.height ?? 268);
+    return Math.max(1, (height - EMOJI_HEADER_HEIGHT - KEYBOARD_BAR_HEIGHT) / EMOJI_ROWS);
+  }
+
+  private expressionCellWidth(): number {
+    const width = Number(this.keyboardArea?.width ?? 336);
+    const columns = this.kaomojiMode ? KAOMOJI_COLUMNS : EMOJI_VISIBLE_COLUMNS;
+    return Math.max(1, (width - 2 * EMOJI_PANEL_PADDING) / columns);
+  }
+
+  @Builder
+  EmojiPanel() {
+    Column() {
+      Row() {
+        Text(this.expressionCategoryLabel(this.emojiCategoryIndex))
+          .layoutWeight(1)
+          .fontSize('15vp')
+          .fontColor($r('app.color.text_secondary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row({ space: 2 }) {
+          this.ExpressionModeTab('Emoji', false)
+          this.ExpressionModeTab('颜文字', true)
+        }
+        .padding(2)
+        .borderRadius(16)
+        .backgroundColor($r('app.color.keyboard_function'))
+      }
+      .width('100%')
+      .height(EMOJI_HEADER_HEIGHT)
+      .padding({ left: 12, right: 10 })
+
+      if (this.kaomojiMode) {
+        Scroll(this.kaomojiGridScroller) {
+          Column() {
+            ForEach(this.expressionGroups(this.emojiCategoryIndex === 0 && this.recentKaomoji.length > 0
+              ? this.recentKaomoji : KAOMOJI_CATEGORIES[this.emojiCategoryIndex].items, KAOMOJI_COLUMNS),
+              (group: string[]) => {
+              Row() {
+                ForEach(group, (item: string) => {
+                  this.ExpressionCell(item)
+                }, (item: string) => item)
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Start)
+            }, (group: string[]) => group.join('\u0000'))
+          }
+          .width('100%')
+          .padding({ left: EMOJI_PANEL_PADDING, right: EMOJI_PANEL_PADDING })
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .align(Alignment.TopStart)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.None)
+      } else {
+        Row() {
+          Scroll(this.emojiGridScroller) {
+            Row() {
+              ForEach(EMOJI_CATEGORIES, (_category: EmojiCategory, index: number) => {
+                this.EmojiGridSection(this.emojiItems(index))
+              }, (category: EmojiCategory) => category.label)
+            }
+            .height('100%')
+          }
+          .width('100%')
+          .height('100%')
+          .align(Alignment.TopStart)
+          .clip(true)
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.None)
+          .onDidScroll(() => this.syncEmojiCategory(this.emojiCategoryAtViewportCenter()))
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .padding({ left: EMOJI_PANEL_PADDING, right: EMOJI_PANEL_PADDING })
+      }
+
+      this.ExpressionCategoryBar()
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  EmojiGridSection(items: string[]) {
+    Row() {
+      ForEach(this.expressionGroups(items, EMOJI_ROWS), (group: string[]) => {
+        Column() {
+          ForEach(group, (item: string) => {
+            this.ExpressionCell(item)
+          }, (item: string) => item)
+        }
+        .height('100%')
+      }, (group: string[]) => group.join('\u0000'))
+    }
+    .height('100%')
+    .width(this.emojiSectionWidth(items))
+    .justifyContent(FlexAlign.Start)
+  }
+
+  @Builder
+  ExpressionModeTab(label: string, kaomoji: boolean) {
+    Text(label)
+      .height(28)
+      .constraintSize({ minWidth: 58 })
+      .padding({ left: 10, right: 10 })
+      .textAlign(TextAlign.Center)
+      .fontSize('13vp')
+      .fontWeight(this.kaomojiMode === kaomoji ? FontWeight.Medium : FontWeight.Regular)
+      .fontColor(this.kaomojiMode === kaomoji ? $r('app.color.text_primary') : $r('app.color.text_secondary'))
+      .backgroundColor(this.kaomojiMode === kaomoji ? $r('app.color.bg_control') : Color.Transparent)
+      .borderRadius(14)
+      .accessibilitySelected(this.kaomojiMode === kaomoji)
+      .onClick(() => this.selectExpressionMode(kaomoji))
+  }
+
+  @Builder
+  ExpressionCell(text: string) {
+    Row() {
+      Text(text)
+        .width('100%')
+        .height('100%')
+        .textAlign(TextAlign.Center)
+        .fontSize(this.kaomojiMode ? '15vp' : '29vp')
+        .fontColor($r('app.color.text_primary'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .borderRadius(KEY_RADIUS)
+        .backgroundColor(this.kaomojiMode ? $r('app.color.bg_control') : Color.Transparent)
+    }
+    .width(this.expressionCellWidth())
+    .height(this.expressionRowHeight())
+    .padding(this.kaomojiMode ? 2 : 0)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .onClick(() => this.insertExpression(text))
+  }
+
+  @Builder
+  ExpressionCategoryBar() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Scroll(this.emojiCategoryScroller) {
+        Row() {
+          ForEach(this.expressionCategories(), (category: EmojiCategory, index: number) => {
+            Row() {
+              Row() {
+                if (category.icon !== undefined) {
+                  KeyboardIcon({
+                    icon: category.icon,
+                    iconSize: TOOLBAR_ICON_SIZE,
+                    tint: this.emojiCategoryIndex === index ? $r('app.color.brand_primary')
+                      : $r('app.color.text_secondary')
+                  })
+                } else {
+                  Text(category.marker)
+                    .fontSize('11vp')
+                    .fontColor(this.emojiCategoryIndex === index ? $r('app.color.brand_primary')
+                      : $r('app.color.text_secondary'))
+                    .maxLines(1)
+                }
+              }
+              .width('100%')
+              .height(EMOJI_CATEGORY_HEIGHT)
+              .justifyContent(FlexAlign.Center)
+              .borderRadius(KEY_RADIUS)
+              .backgroundColor(this.emojiCategoryIndex === index
+                ? $r('app.color.keyboard_function') : Color.Transparent)
+            }
+            .width(this.toolbarSlotWidth())
+            .height(KEYBOARD_BAR_HEIGHT)
+            .padding({ left: 2, right: 2 })
+            .accessibilityText(this.expressionCategoryLabel(index))
+            .accessibilitySelected(this.emojiCategoryIndex === index)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => this.selectExpressionCategory(index))
+          }, (category: EmojiCategory) => category.label)
+        }
+        .width(2 * TOOLBAR_EDGE_WIDTH + this.expressionCategories().length * this.toolbarSlotWidth())
+        .height(KEYBOARD_BAR_HEIGHT)
+        .padding({ left: TOOLBAR_EDGE_WIDTH, right: TOOLBAR_EDGE_WIDTH })
+      }
+      .width('100%')
+      .height(KEYBOARD_BAR_HEIGHT)
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.None)
+
+      this.KeyboardEdgeFade(true, 0, KEYBOARD_BAR_HEIGHT, false)
+      this.KeyboardEdgeFade(false, 0, KEYBOARD_BAR_HEIGHT, false)
+
+      Row() {
+        Text('返回')
+          .height(EMOJI_CATEGORY_HEIGHT)
+          .width(TOOLBAR_EDGE_WIDTH - 8)
+          .textAlign(TextAlign.Center)
+          .fontSize('15vp')
+          .fontColor($r('app.color.text_primary'))
+          .backgroundColor($r('app.color.keyboard_function'))
+          .borderRadius(KEY_RADIUS)
+      }
+      .width(TOOLBAR_EDGE_WIDTH)
+      .height(KEYBOARD_BAR_HEIGHT)
+      .justifyContent(FlexAlign.Center)
+      .position({ left: 0, top: 0 })
+      .zIndex(2)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .onClick(() => {
+        triggerKeyHaptic();
+        this.emojiPanelVisible = false;
+      })
+
+      Row() {
+        KeyboardIcon({
+          icon: $r('app.media.ic_backspace_line'),
+          iconSize: TOOLBAR_ICON_SIZE,
+          tint: $r('app.color.text_secondary')
+        })
+      }
+      .width(TOOLBAR_EDGE_WIDTH)
+      .height(KEYBOARD_BAR_HEIGHT)
+      .justifyContent(FlexAlign.Center)
+      .position({ right: 0, top: 0 })
+      .zIndex(2)
+      .accessibilityText('删除')
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .onClick(() => {
+        triggerKeyHaptic();
+        this.controller()?.backspace();
+      })
+    }
+    .width('100%')
+    .height(KEYBOARD_BAR_HEIGHT)
+    .backgroundColor(this.keyboardBarColor(false, false))
+  }
+
+  @Builder
+  SymbolRecommendationBar() {
+    Row() {
+      ForEach(SYMBOL_RECOMMENDATIONS, (symbol: string) => {
+        Row() {
+          Text(symbol)
+            .fontSize(18)
+            .lineHeight(24)
+            .fontColor($r('app.color.text_primary'))
+            .textAlign(TextAlign.Center)
+            .maxLines(1)
+        }
+        .layoutWeight(1)
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .borderRadius(8)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+        .onTouch((event: TouchEvent) => {
+          if (event.type === TouchType.Down) {
+            triggerKeyHaptic();
+          }
+        })
+        .accessibilityText(`推荐符号 ${symbol}`)
+        .onClick(() => {
+          this.pressSymbol(symbol);
+        })
+      }, (symbol: string) => symbol)
+
+      Row() {
+        KeyboardIcon({
+          icon: $r('app.media.ic_close_circle_line'),
+          tint: $r('app.color.text_secondary')
+        })
+      }
+      .width(TOOLBAR_EDGE_WIDTH)
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .borderWidth({ left: 1 })
+      .borderColor($r('app.color.keyboard_key_edge'))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+      .accessibilityText('关闭推荐符号')
+      .onClick(() => {
+        this.symbolRecommendationsVisible = false;
+      })
+    }
+    .width('100%')
+    .height(SYMBOL_RECOMMENDATION_HEIGHT)
+    .padding({ left: 4 })
+  }
+
+  @Builder
+  KeyboardToolbar() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Scroll() {
+        Row() {
+          ForEach(KEYBOARD_SHORTCUTS, (shortcut: KeyboardShortcut) => {
+            Row() {
+              KeyboardIcon({
+                icon: shortcut.icon,
+                iconSize: TOOLBAR_ICON_SIZE,
+                tint: shortcut.id === 'annotation' && this.settings.showComment
+                  ? $r('app.color.brand_primary') : $r('app.color.text_secondary')
+              })
+            }
+            .width(this.toolbarSlotWidth())
+            .height(KEYBOARD_BAR_HEIGHT)
+            .justifyContent(FlexAlign.Center)
+            .enabled(shortcut.enabled !== false)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .accessibilityText(shortcut.label)
+            .onClick(() => {
+              this.runKeyboardShortcut(shortcut.id);
+            })
+          }, (shortcut: KeyboardShortcut) => shortcut.id)
+        }
+        .width(2 * TOOLBAR_EDGE_WIDTH + KEYBOARD_SHORTCUTS.length * this.toolbarSlotWidth())
+        .height(KEYBOARD_BAR_HEIGHT)
+        .padding({ left: TOOLBAR_EDGE_WIDTH, right: TOOLBAR_EDGE_WIDTH })
+      }
+      .width('100%')
+      .height(KEYBOARD_BAR_HEIGHT)
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.None)
+
+      this.KeyboardEdgeFade(true, 0, KEYBOARD_BAR_HEIGHT, false)
+      this.KeyboardEdgeFade(false, 0, KEYBOARD_BAR_HEIGHT, false)
+
+      Row() {
+        Image($r('app.media.foreground'))
+          .width(TOOLBAR_APP_ICON_SIZE)
+          .height(TOOLBAR_APP_ICON_SIZE)
+          .objectFit(ImageFit.Contain)
+          .accessibilityLevel('no')
+      }
+      .width(TOOLBAR_EDGE_WIDTH)
+      .height(KEYBOARD_BAR_HEIGHT)
+      .justifyContent(FlexAlign.Center)
+      .position({ left: 0, top: 0 })
+      .zIndex(2)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .accessibilityText('虎码设置')
+      .onClick(() => {
+        this.openPanel('settings');
+      })
+
+      this.HideKeyboardButton(KEYBOARD_BAR_HEIGHT, 0)
+    }
+    .width('100%')
+    .height(KEYBOARD_BAR_HEIGHT)
+    .backgroundColor(this.keyboardBarColor(false, false))
+  }
+
+  @Builder
+  ClipboardCircleButton(icon: Resource, tint: Resource, iconSize: number, label: string, onTap: () => void) {
+    Row() {
+      KeyboardIcon({ icon: icon, tint: tint, iconSize: iconSize })
+    }
+    .width(32)
+    .height(32)
+    .borderRadius(16)
+    .justifyContent(FlexAlign.Center)
+    .backgroundColor($r('app.color.keyboard_function'))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+    .accessibilityText(label)
+    .onClick(() => {
+      onTap();
+    })
+  }
+
+  @Builder
+  ClipboardTabSwitch() {
+    Row() {
+      Row() {
+        Text('剪贴板')
+          .fontSize(14)
+          .lineHeight(20)
+          .fontWeight(this.clipboardTab === 0 ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.clipboardTab === 0 ? $r('app.color.text_primary') : $r('app.color.text_secondary'))
+      }
+      .layoutWeight(1)
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor(this.clipboardTab === 0 ? $r('app.color.bg_control') : Color.Transparent)
+      .borderRadius(15)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+      .accessibilityText('剪贴板')
+      .onClick(() => {
+        this.selectClipboardTab(0);
+      })
+
+      Row() {
+        Text('常用语')
+          .fontSize(14)
+          .lineHeight(20)
+          .fontWeight(this.clipboardTab === 1 ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.clipboardTab === 1 ? $r('app.color.text_primary') : $r('app.color.text_secondary'))
+      }
+      .layoutWeight(1)
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor(this.clipboardTab === 1 ? $r('app.color.bg_control') : Color.Transparent)
+      .borderRadius(15)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+      .accessibilityText('常用语')
+      .onClick(() => {
+        this.selectClipboardTab(1);
+      })
+    }
+    .width(168)
+    .height(36)
+    .padding(3)
+    .backgroundColor($r('app.color.keyboard_function'))
+    .borderRadius(18)
+  }
+
+  @Builder
+  ClipboardPanelHeader() {
+    Row() {
+      Row() {
+        if (this.phraseManageVisible) {
+          this.ClipboardCircleButton($r('app.media.ic_chevron_left_line'), $r('app.color.text_secondary'), 20,
+            '返回常用语', () => {
+              this.phraseManageVisible = false;
+            })
+        } else {
+          this.ClipboardCircleButton($r('app.media.ic_chevron_up_line'), $r('app.color.text_secondary'), 20,
+            '收起面板', () => {
+              this.closeClipboardPanel();
+            })
+        }
+      }
+      .layoutWeight(1)
+      .justifyContent(FlexAlign.Start)
+
+      if (this.phraseManageVisible) {
+        Text('常用语管理')
+          .fontSize(16)
+          .lineHeight(22)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+      } else {
+        this.ClipboardTabSwitch()
+      }
+
+      Row({ space: 8 }) {
+        if (this.phraseManageVisible) {
+          Row() {
+            Text('完成')
+              .fontSize(13)
+              .lineHeight(20)
+              .fontColor($r('app.color.text_secondary'))
+          }
+          .height(32)
+          .padding({ left: 12, right: 12 })
+          .borderRadius(16)
+          .backgroundColor($r('app.color.keyboard_function'))
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .accessibilityText('完成管理')
+          .onClick(() => {
+            this.phraseManageVisible = false;
+          })
+        } else if (this.clipboardTab === 0) {
+          this.ClipboardCircleButton($r('app.media.ic_settings_line'), $r('app.color.text_secondary'), 20,
+            '剪贴板设置', () => {
+              this.clipboardMenuVisible = true;
+            })
+        } else {
+          this.ClipboardCircleButton($r('app.media.ic_add_line'), $r('app.color.text_secondary'), 20,
+            '添加常用语', () => {
+              this.openPhraseEditor('');
+            })
+          this.ClipboardCircleButton($r('app.media.ic_list_line'), $r('app.color.text_secondary'), 20,
+            '管理常用语', () => {
+              this.phraseManageVisible = true;
+            })
+        }
+      }
+      .layoutWeight(1)
+      .justifyContent(FlexAlign.End)
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .height(CLIPBOARD_PANEL_HEADER_HEIGHT)
+    .padding({ left: 12, right: 12 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  ClipboardPanelCountRow() {
+    Row() {
+      Blank()
+        .width(78)
+      if (this.panelNotice.length > 0) {
+        Text(this.panelNotice)
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('app.color.brand_primary'))
+          .maxLines(1)
+          .layoutWeight(1)
+          .textAlign(TextAlign.Center)
+      } else {
+        Text(this.clipboardTab === 0
+          ? `共 ${this.clipboardItems.length}/${CLIPBOARD_HISTORY_LIMIT} 条内容`
+          : `共 ${this.phraseItems.length}/${PHRASE_LIMIT} 条内容`)
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_tertiary'))
+          .maxLines(1)
+          .layoutWeight(1)
+          .textAlign(TextAlign.Center)
+      }
+      Row() {
+        if (this.clipboardTab === 0 && !this.clipboardAvailable && this.panelNotice.length === 0) {
+          PasteButton({
+            icon: PasteIconStyle.LINES,
+            text: PasteDescription.PASTE,
+            buttonType: ButtonType.Capsule
+          })
+            .iconSize(16)
+            .fontSize(12)
+            .fontColor($r('app.color.text_secondary'))
+            .backgroundColor($r('app.color.keyboard_function'))
+            .height(26)
+            .padding({ left: 8, right: 8 })
+            .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
+              this.handleClipboardPasteClick(result);
+            })
+        }
+      }
+      .width(78)
+      .justifyContent(FlexAlign.End)
+    }
+    .width('100%')
+    .height(CLIPBOARD_PANEL_COUNT_HEIGHT)
+    .padding({ left: 10, right: 10 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  ClipboardEmptyState(icon: Resource, title: string, subtitle: string) {
+    Column({ space: 8 }) {
+      KeyboardIcon({ icon: icon, tint: $r('app.color.text_tertiary'), iconSize: 30 })
+      Text(title)
+        .fontSize(15)
+        .lineHeight(22)
+        .fontColor($r('app.color.text_secondary'))
+      Text(subtitle)
+        .fontSize(12)
+        .lineHeight(18)
+        .fontColor($r('app.color.text_tertiary'))
+        .textAlign(TextAlign.Center)
+        .maxLines(2)
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: 24, right: 24, bottom: 12 })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  ClipboardItemCard(item: ClipboardItemView) {
+    Row() {
+      Text(item.text)
+        .fontSize(16)
+        .lineHeight(22)
+        .fontColor($r('app.color.text_primary'))
+        .maxLines(3)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 46 })
+    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+    .backgroundColor($r('app.color.bg_control'))
+    .borderRadius(12)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+    .accessibilityText(item.text)
+    .onClick(() => {
+      this.commitClipboardItem(item);
+    })
+  }
+
+  @Builder
+  PhraseItemCard(item: PhraseItemView) {
+    Row({ space: 12 }) {
+      Text(item.text)
+        .fontSize(16)
+        .lineHeight(22)
+        .fontColor($r('app.color.text_primary'))
+        .maxLines(3)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      if (item.code.length > 0) {
+        Text(item.code)
+          .fontSize(13)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_tertiary'))
+          .maxLines(1)
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 46 })
+    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+    .backgroundColor($r('app.color.bg_control'))
+    .borderRadius(12)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+    .accessibilityText(item.code.length > 0 ? `${item.text} ${item.code}` : item.text)
+    .onClick(() => {
+      this.commitPhraseItem(item);
+    })
+  }
+
+  @Builder
+  ClipboardSwipeActions(item: ClipboardItemView) {
+    Row({ space: 8 }) {
+      Row() {
+        KeyboardIcon({
+          icon: $r('app.media.ic_phrase_add_line'),
+          tint: $r('app.color.text_inverse'),
+          iconSize: 20
+        })
+      }
+      .width(CLIPBOARD_ACTION_BUTTON_SIZE)
+      .height(CLIPBOARD_ACTION_BUTTON_SIZE)
+      .borderRadius(CLIPBOARD_ACTION_BUTTON_SIZE / 2)
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor($r('app.color.brand_primary'))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+      .accessibilityText('添加到常用语')
+      .onClick(() => {
+        this.addClipboardToPhrases(item);
+      })
+
+      Row() {
+        KeyboardIcon({
+          icon: $r('app.media.ic_delete_line'),
+          tint: $r('app.color.text_inverse'),
+          iconSize: 20
+        })
+      }
+      .width(CLIPBOARD_ACTION_BUTTON_SIZE)
+      .height(CLIPBOARD_ACTION_BUTTON_SIZE)
+      .borderRadius(CLIPBOARD_ACTION_BUTTON_SIZE / 2)
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor($r('app.color.keyboard_gesture_danger'))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+      .accessibilityText('删除剪贴板内容')
+      .onClick(() => {
+        this.deleteClipboardItem(item);
+      })
+    }
+    .height('100%')
+    .padding({ left: 8, right: 2 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  PhraseSwipeActions(item: PhraseItemView) {
+    Row({ space: 8 }) {
+      Row() {
+        KeyboardIcon({
+          icon: $r('app.media.ic_edit_line'),
+          tint: $r('app.color.text_inverse'),
+          iconSize: 20
+        })
+      }
+      .width(CLIPBOARD_ACTION_BUTTON_SIZE)
+      .height(CLIPBOARD_ACTION_BUTTON_SIZE)
+      .borderRadius(CLIPBOARD_ACTION_BUTTON_SIZE / 2)
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor($r('app.color.brand_primary'))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+      .accessibilityText('编辑常用语')
+      .onClick(() => {
+        this.openPhraseEditor(item.id);
+      })
+
+      Row() {
+        KeyboardIcon({
+          icon: $r('app.media.ic_delete_line'),
+          tint: $r('app.color.text_inverse'),
+          iconSize: 20
+        })
+      }
+      .width(CLIPBOARD_ACTION_BUTTON_SIZE)
+      .height(CLIPBOARD_ACTION_BUTTON_SIZE)
+      .borderRadius(CLIPBOARD_ACTION_BUTTON_SIZE / 2)
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor($r('app.color.keyboard_gesture_danger'))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+      .accessibilityText('删除常用语')
+      .onClick(() => {
+        this.deletePhraseItem(item);
+      })
+    }
+    .height('100%')
+    .padding({ left: 8, right: 2 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  ClipboardList() {
+    List({ space: 8 }) {
+      ForEach(this.clipboardItems, (item: ClipboardItemView) => {
+        ListItem() {
+          this.ClipboardItemCard(item)
+        }
+        .swipeAction({
+          end: {
+            builder: () => {
+              this.ClipboardSwipeActions(item);
+            },
+            actionAreaDistance: 96
+          }
+        })
+      }, (item: ClipboardItemView) => item.id)
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: 10, right: 10, bottom: 8 })
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+  }
+
+  @Builder
+  PhraseList() {
+    List({ space: 8 }) {
+      ForEach(this.phraseItems, (item: PhraseItemView) => {
+        ListItem() {
+          this.PhraseItemCard(item)
+        }
+        .swipeAction({
+          end: {
+            builder: () => {
+              this.PhraseSwipeActions(item);
+            },
+            actionAreaDistance: 96
+          }
+        })
+      }, (item: PhraseItemView) => item.id)
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: 10, right: 10, bottom: 8 })
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+  }
+
+  @Builder
+  PhraseManageList() {
+    List({ space: 8 }) {
+      ForEach(this.phraseItems, (item: PhraseItemView) => {
+        ListItem() {
+          Row({ space: 8 }) {
+            Text(item.text)
+              .fontSize(15)
+              .lineHeight(21)
+              .fontColor($r('app.color.text_primary'))
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+            if (item.code.length > 0) {
+              Text(item.code)
+                .fontSize(12)
+                .lineHeight(18)
+                .fontColor($r('app.color.text_tertiary'))
+                .maxLines(1)
+            }
+            Row() {
+              KeyboardIcon({
+                icon: $r('app.media.ic_edit_line'),
+                tint: $r('app.color.brand_primary'),
+                iconSize: 18
+              })
+            }
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .justifyContent(FlexAlign.Center)
+            .backgroundColor($r('app.color.brand_soft'))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            .accessibilityText('编辑常用语')
+            .onClick(() => {
+              this.openPhraseEditor(item.id);
+            })
+            Row() {
+              KeyboardIcon({
+                icon: $r('app.media.ic_delete_line'),
+                tint: $r('app.color.text_danger'),
+                iconSize: 18
+              })
+            }
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .justifyContent(FlexAlign.Center)
+            .backgroundColor($r('app.color.danger_soft'))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            .accessibilityText('删除常用语')
+            .onClick(() => {
+              this.deletePhraseItem(item);
+            })
+          }
+          .width('100%')
+          .constraintSize({ minHeight: 46 })
+          .padding({ left: 14, right: 8, top: 8, bottom: 8 })
+          .backgroundColor($r('app.color.bg_control'))
+          .borderRadius(12)
+          .alignItems(VerticalAlign.Center)
+        }
+      }, (item: PhraseItemView) => item.id)
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: 10, right: 10, bottom: 8 })
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+  }
+
+  @Builder
+  ClipboardSettingsOverlay() {
+    Column() {
+      Column({ space: 12 }) {
+        Text('剪贴板设置')
+          .fontSize(16)
+          .lineHeight(22)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+        Text('清空后将删除全部剪贴板历史记录')
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_secondary'))
+          .textAlign(TextAlign.Center)
+        Row({ space: 12 }) {
+          Row() {
+            Text('取消')
+              .fontSize(14)
+              .lineHeight(20)
+              .fontColor($r('app.color.text_primary'))
+          }
+          .layoutWeight(1)
+          .height(38)
+          .justifyContent(FlexAlign.Center)
+          .borderRadius(19)
+          .backgroundColor($r('app.color.bg_surface_nested'))
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+          .accessibilityText('取消')
+          .onClick(() => {
+            this.clipboardMenuVisible = false;
+          })
+          Row() {
+            Text('清空记录')
+              .fontSize(14)
+              .lineHeight(20)
+              .fontColor($r('app.color.text_danger'))
+          }
+          .layoutWeight(1)
+          .height(38)
+          .justifyContent(FlexAlign.Center)
+          .borderRadius(19)
+          .backgroundColor($r('app.color.danger_soft'))
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+          .accessibilityText('清空剪贴板记录')
+          .onClick(() => {
+            this.clearClipboardItems();
+          })
+        }
+        .width('100%')
+      }
+      .width(260)
+      .padding(16)
+      .backgroundColor($r('app.color.bg_surface_elevated'))
+      .borderRadius(16)
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .backgroundColor($r('app.color.bg_scrim'))
+  }
+
+  @Builder
+  PhraseCaptureBar() {
+    Row({ space: 8 }) {
+      Text(this.phraseEditorField === 'code' ? '拼音缩写' : '常用语内容')
+        .fontSize(12)
+        .lineHeight(16)
+        .fontColor($r('app.color.text_secondary'))
+        .width(60)
+        .maxLines(1)
+      Row() {
+        Text(this.phraseEditorField === 'code'
+          ? (this.phraseEditorCode.length > 0 ? this.phraseEditorCode : '输入拼音缩写')
+          : (this.phraseEditorText.length > 0 ? this.phraseEditorText : '输入常用语内容'))
+          .fontSize(15)
+          .lineHeight(20)
+          .fontColor(this.phraseEditorField === 'code'
+            ? (this.phraseEditorCode.length > 0 ? $r('app.color.text_primary') : $r('app.color.text_tertiary'))
+            : (this.phraseEditorText.length > 0 ? $r('app.color.text_primary') : $r('app.color.text_tertiary')))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }
+      .layoutWeight(1)
+      .height(34)
+      .padding({ left: 12, right: 12 })
+      .justifyContent(FlexAlign.Start)
+      .alignItems(VerticalAlign.Center)
+      .backgroundColor($r('app.color.bg_control'))
+      .borderRadius(10)
+
+      Row() {
+        Text('完成')
+          .fontSize(13)
+          .lineHeight(20)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_inverse'))
+      }
+      .height(32)
+      .padding({ left: 14, right: 14 })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .borderRadius(16)
+      .backgroundColor($r('app.color.brand_primary'))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .accessibilityText('完成输入')
+      .onClick(() => {
+        this.finishPhraseFieldCapture();
+      })
+    }
+    .width('100%')
+    .height(KEYBOARD_BAR_HEIGHT)
+    .padding({ left: 12, right: 12 })
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor($r('app.color.keyboard_deck'))
+  }
+
+  @Builder
+  PhraseEditorPanel() {
+    Column() {
+      Row() {
+        this.ClipboardCircleButton($r('app.media.ic_chevron_left_line'), $r('app.color.text_secondary'), 20,
+          '返回常用语', () => {
+            this.closePhraseEditor();
+          })
+        Text(this.phraseEditorId.length > 0 ? '编辑常用语' : '添加常用语')
+          .fontSize(16)
+          .lineHeight(22)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .layoutWeight(1)
+          .textAlign(TextAlign.Center)
+        Row() {
+          Text('保存')
+            .fontSize(13)
+            .lineHeight(20)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_inverse'))
+        }
+        .height(32)
+        .padding({ left: 14, right: 14 })
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .borderRadius(16)
+        .backgroundColor($r('app.color.brand_primary'))
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+        .accessibilityText('保存常用语')
+        .onClick(() => {
+          this.savePhraseEditor();
+        })
+      }
+      .width('100%')
+      .height(CLIPBOARD_PANEL_HEADER_HEIGHT)
+      .padding({ left: 12, right: 12 })
+      .alignItems(VerticalAlign.Center)
+
+      Column({ space: 6 }) {
+        Text('常用语内容')
+          .fontSize(12)
+          .lineHeight(16)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+        Row() {
+          Text(this.phraseEditorText.length > 0 ? this.phraseEditorText : '点击输入常用语内容')
+            .fontSize(15)
+            .lineHeight(21)
+            .fontColor(this.phraseEditorText.length > 0
+              ? $r('app.color.text_primary') : $r('app.color.text_tertiary'))
+            .maxLines(3)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .constraintSize({ minHeight: 58, maxHeight: 84 })
+        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .alignItems(VerticalAlign.Center)
+        .backgroundColor($r('app.color.bg_control'))
+        .borderRadius(12)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+        .accessibilityText('输入常用语内容')
+        .onClick(() => {
+          this.beginPhraseFieldCapture('text');
+        })
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 6 })
+      .alignItems(HorizontalAlign.Start)
+
+      Column({ space: 6 }) {
+        Text('拼音缩写（选填）')
+          .fontSize(12)
+          .lineHeight(16)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+        Row() {
+          Text(this.phraseEditorCode.length > 0 ? this.phraseEditorCode : '点击输入拼音缩写')
+            .fontSize(15)
+            .lineHeight(21)
+            .fontColor(this.phraseEditorCode.length > 0
+              ? $r('app.color.text_primary') : $r('app.color.text_tertiary'))
+            .maxLines(1)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .height(42)
+        .padding({ left: 12, right: 12 })
+        .alignItems(VerticalAlign.Center)
+        .backgroundColor($r('app.color.bg_control'))
+        .borderRadius(12)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+        .accessibilityText('输入拼音缩写')
+        .onClick(() => {
+          this.beginPhraseFieldCapture('code');
+        })
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 8 })
+      .alignItems(HorizontalAlign.Start)
+
+      if (this.phraseEditorError.length > 0) {
+        Text(this.phraseEditorError)
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_danger'))
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 6 })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  ClipboardPhrasePanel() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column() {
+        this.ClipboardPanelHeader()
+        this.ClipboardPanelCountRow()
+        if (this.clipboardTab === 0) {
+          if (this.clipboardItems.length === 0) {
+            this.ClipboardEmptyState($r('app.media.ic_clipboard_line'), '暂无剪贴板内容',
+              '复制文字后会自动记录，最多保存 100 条')
+          } else {
+            this.ClipboardList()
+          }
+        } else if (this.phraseManageVisible) {
+          if (this.phraseItems.length === 0) {
+            this.ClipboardEmptyState($r('app.media.ic_annotation_line'), '暂无常用语', '点击右上角 + 添加常用语')
+          } else {
+            this.PhraseManageList()
+          }
+        } else if (this.phraseItems.length === 0) {
+          this.ClipboardEmptyState($r('app.media.ic_annotation_line'), '暂无常用语', '点击右上角 + 添加常用语')
+        } else {
+          this.PhraseList()
+        }
+      }
+      .width('100%')
+      .height('100%')
+
+      if (this.clipboardMenuVisible) {
+        this.ClipboardSettingsOverlay()
+      }
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  private keyboardBarColor(candidate: boolean, transparent: boolean): Resource {
+    if (!SHOW_KEYBOARD_BAR_BOUNDS) {
+      return transparent ? $r('app.color.keyboard_deck_transparent') : $r('app.color.keyboard_deck');
+    }
+    if (candidate) {
+      return transparent
+        ? $r('app.color.keyboard_candidate_preview_transparent') : $r('app.color.keyboard_candidate_preview');
+    }
+    return transparent
+      ? $r('app.color.keyboard_toolbar_preview_transparent') : $r('app.color.keyboard_toolbar_preview');
+  }
+
+  @Builder
+  KeyboardEdgeFade(atLeft: boolean, top: number, height: number, candidate: boolean) {
+    Row()
+      .width(this.keyboardEdgeFadeWidth())
+      .height(height)
+      .position({ left: atLeft ? 0 : undefined, right: atLeft ? undefined : 0, top: top })
+      .linearGradient({
+        direction: atLeft ? GradientDirection.Right : GradientDirection.Left,
+        colors: [[this.keyboardBarColor(candidate, false), 0],
+          [this.keyboardBarColor(candidate, false),
+            (atLeft ? TOOLBAR_LEFT_FADE_START : TOOLBAR_RIGHT_FADE_START) / this.keyboardEdgeFadeWidth()],
+          [this.keyboardBarColor(candidate, true), 1]]
+      })
+      .zIndex(1)
+      .hitTestBehavior(HitTestMode.None)
+      .accessibilityLevel('no')
+  }
+
+  @Builder
+  HideKeyboardButton(height: number, topPadding: number) {
+    this.KeyboardBarArrow(height, topPadding, 90, '收起键盘', () => this.hideKeyboard())
+  }
+
+  @Builder
+  KeyboardBarArrow(height: number, topPadding: number, rotation: number, label: string, onTap: () => void) {
+    Row() {
+      KeyboardIcon({
+        icon: $r('app.media.ic_chevron_right_line'),
+        tint: $r('app.color.text_secondary'),
+        iconSize: TOOLBAR_ICON_SIZE
+      })
+        .rotate({ angle: rotation })
+    }
+    .width(TOOLBAR_EDGE_WIDTH)
+    .height(height)
+    .padding({ top: topPadding })
+    .justifyContent(FlexAlign.Center)
+    .position({ right: 0, top: 0 })
+    .zIndex(2)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .accessibilityText(label)
+    .onClick(onTap)
+  }
+
+  @Builder
+  CandidateHighlight(index: number) {
+    Row()
+      .width('100%')
+      .height(CANDIDATE_HIGHLIGHT_HEIGHT)
+      .borderRadius(8)
+      .backgroundColor(this.snapshot.selectedCandidate === index
+        ? $r('app.color.keyboard_candidate_selected')
+        : Color.Transparent)
+  }
+
+  @Builder
+  CandidateStrip() {
+    Column() {
+      if (this.snapshot.raw.length > 0) {
+        Text(this.composeText())
+          .width('100%')
+          .height(COMPOSITION_ROW_HEIGHT)
+          .padding({ right: TOOLBAR_EDGE_WIDTH - TOOLBAR_RIGHT_FADE_START })
+          .fontSize(12)
+          .lineHeight(COMPOSITION_ROW_HEIGHT)
+          .fontColor($r('app.color.brand_primary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      if (this.snapshot.candidates.length > 0) {
+        Scroll(this.candidateScroller) {
+          Row({ space: 8 }) {
+            ForEach(this.snapshot.candidates, (item: CandidateView, index: number) => {
+              Row({ space: 4 }) {
+                Text(`${index + 1}`)
+                  .fontSize('10vp')
+                  .lineHeight(14)
+                  .fontColor(this.snapshot.selectedCandidate === index
+                    ? $r('app.color.text_inverse')
+                    : $r('app.color.text_secondary'))
+                Text(item.display)
+                  .fontSize('16vp')
+                  .lineHeight(22)
+                  .fontColor(this.snapshot.selectedCandidate === index
+                    ? $r('app.color.text_inverse')
+                    : $r('app.color.text_primary'))
+                  .maxLines(1)
+                if (this.settings.showComment && item.annotation.length > 0) {
+                  Text(item.annotation)
+                    .fontSize('10vp')
+                    .lineHeight(14)
+                    .fontColor(this.snapshot.selectedCandidate === index
+                      ? $r('app.color.text_inverse')
+                      : $r('app.color.text_secondary'))
+                    .maxLines(1)
+                    .constraintSize({ maxWidth: 96 })
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+              }
+              .height(CANDIDATE_ITEM_HEIGHT)
+              .padding({ left: 8, right: 8 })
+              .background(this.CandidateHighlight(index), { align: Alignment.Center })
+              .borderRadius(8)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+              .accessibilityText(`${index + 1} ${item.display}${item.annotation}`)
+              .onClick(() => {
+                if (!this.candidatePageGestureHandled) {
+                  this.chooseCandidate(index);
+                }
+              })
+            }, (item: CandidateView, index: number) => `${index}-${item.display}-${item.annotation}`)
+          }
+          .height('100%')
+          .padding({ right: this.keyboardEdgeFadeWidth() - TOOLBAR_RIGHT_FADE_START })
+          .alignItems(VerticalAlign.Center)
+          .onAreaChange((_previous: Area, area: Area) => {
+            this.candidateContentWidth = Number(area.width);
+          })
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .width('100%')
+        .layoutWeight(1)
+        .align(Alignment.Start)
+        .onAreaChange((_previous: Area, area: Area) => {
+          this.candidateViewportWidth = Number(area.width);
+        })
+        .onTouch((event: TouchEvent) => {
+          this.handleCandidateTouch(event);
+        })
+      } else {
+        Row() {
+          if (this.privateInput) {
+            Text('私密输入')
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor($r('app.color.brand_primary'))
+          }
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .alignItems(VerticalAlign.Center)
+      }
+    }
+    .layoutWeight(1)
+    .height('100%')
+  }
+
+  @Builder
+  CandidateBar() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Row() {
+        this.CandidateStrip()
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ left: 8, right: TOOLBAR_RIGHT_FADE_START })
+      if (this.snapshot.candidates.length > 0) {
+        this.KeyboardEdgeFade(false, this.candidateCompositionHeight(),
+          KEYBOARD_BAR_HEIGHT - this.candidateCompositionHeight(), true)
+        this.KeyboardBarArrow(KEYBOARD_BAR_HEIGHT, this.candidateCompositionHeight(), 0, '展开候选面板', () => {
+          this.candidatesExpanded = true;
+        })
+      }
+    }
+    .width('100%')
+    .height(KEYBOARD_BAR_HEIGHT)
+    .backgroundColor(this.keyboardBarColor(true, false))
+  }
+
+  @Builder
+  ExpandedCandidatePanel() {
+    Column() {
+      Stack({ alignContent: Alignment.TopStart }) {
+        Text(this.composeText())
+          .width('100%')
+          .height(42)
+          .padding({ left: 12, right: TOOLBAR_EDGE_WIDTH })
+          .fontSize('12vp')
+          .fontColor($r('app.color.brand_primary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        this.KeyboardBarArrow(42, 0, 180, '收起候选面板', () => {
+          this.candidatesExpanded = false;
+        })
+      }
+      .width('100%')
+      .height(42)
+
+      Scroll(this.expandedCandidateScroller) {
+        Column({ space: 3 }) {
+          ForEach(this.snapshot.candidates, (item: CandidateView, index: number) => {
+            CandidateItemRow({
+              index: index,
+              display: item.display,
+              annotation: this.settings.showComment ? item.annotation : '',
+              selected: this.snapshot.selectedCandidate === index,
+              inKeyboard: true,
+              onTap: () => {
+                this.candidatesExpanded = false;
+                this.chooseCandidate(index);
+              }
+            })
+          }, (item: CandidateView, index: number) => `${index}-${item.display}-${item.annotation}`)
+        }
+        .width('100%')
+        .padding({ left: 8, right: 8, bottom: 4 })
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .align(Alignment.TopStart)
+      .scrollBar(BarState.Off)
+
+      if (!this.isSentenceMode() && (this.canGoPrevious() || this.canGoNext())) {
+        Row({ space: 5 }) {
+          KeyCap({
+            label: '上一页',
+            fontSize: FUNCTION_KEY_FONT_SIZE,
+            muted: true,
+            isEnabled: this.canGoPrevious(),
+            onTap: () => this.pageExpandedCandidates(-1)
+          }).layoutWeight(1)
+          Text(this.pageLabel())
+            .fontSize('12vp')
+            .fontColor($r('app.color.text_secondary'))
+            .width(54)
+            .textAlign(TextAlign.Center)
+          KeyCap({
+            label: '下一页',
+            fontSize: FUNCTION_KEY_FONT_SIZE,
+            muted: true,
+            isEnabled: this.canGoNext(),
+            onTap: () => this.pageExpandedCandidates(1)
+          }).layoutWeight(1)
+        }
+        .width('100%')
+        .height(44)
+        .padding({ left: 8, right: 8, top: 4, bottom: 5 })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.keyboardBarColor(true, false))
+  }
+
+  @Builder
+  LetterKey(letter: string) {
+    KeyCap({
+      label: !this.snapshot.chinese && !this.softShift ? letter.toLowerCase() : letter,
+      longPressPreviewEnabled: true,
+      normalSkin: this.skinPath(`${letter.toLowerCase()}_normal`),
+      pressedSkin: this.skinPath(`${letter.toLowerCase()}_pressed`),
+      onTap: () => {
+        this.pressLetter(letter);
+      }
+    }).layoutWeight(1)
+  }
+
+  @Builder
+  LetterKeyboard() {
+    Column({ space: LETTER_ROW_GAP }) {
+      Row({ space: KEY_COLUMN_GAP }) {
+        ForEach(LETTER_TOP, (letter: string) => {
+          this.LetterKey(letter)
+        }, (letter: string) => letter)
+      }
+      .width('100%')
+      .layoutWeight(1)
+
+      Row({ space: KEY_COLUMN_GAP }) {
+        ForEach(LETTER_MIDDLE, (letter: string) => {
+          this.LetterKey(letter)
+        }, (letter: string) => letter)
+      }
+      .width('100%')
+      .padding({ left: '5%', right: '5%' })
+      .layoutWeight(1)
+
+      Row({ space: KEY_COLUMN_GAP }) {
+        KeyCap({
+          label: this.shiftLocked ? '大写锁定已开启' : (this.softShift ? '上档已开启' : '上档'),
+          icon: this.shiftLocked ? $r('app.media.ic_shift_active_line') : $r('app.media.ic_shift_line'),
+          active: this.softShift,
+          muted: true,
+          onTap: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.toggleSoftShift();
+            }
+          }
+        }).layoutWeight(1.4)
+        ForEach(LETTER_BOTTOM, (letter: string) => {
+          this.LetterKey(letter)
+        }, (letter: string) => letter)
+        KeyCap({
+          label: '退格，上滑清空光标前后内容，下滑撤销删除',
+          icon: $r('app.media.ic_backspace_line'),
+          muted: true,
+          swipeUpEnabled: true,
+          swipeDownEnabled: true,
+          swipeUpPreview: '上滑清空',
+          swipeDownPreview: '下滑撤销',
+          swipeUpPreviewDanger: true,
+          swipeUpPreviewIcon: $r('app.media.ic_backspace_line'),
+          swipeDownPreviewIcon: $r('app.media.ic_undo_line'),
+          repeatEnabled: true,
+          onTap: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.backspace();
+            }
+          },
+          onSwipeUp: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.clearFromCursor();
+            }
+          },
+          onSwipeDown: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.undoClear();
+            }
+          },
+          onRepeatStart: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.beginDeleteRun();
+            }
+          },
+          onRepeat: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.backspace();
+            }
+          },
+          onRepeatEnd: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.endDeleteRun();
+            }
+          }
+        }).layoutWeight(1.4)
+      }
+      .width('100%')
+      .layoutWeight(1)
+
+      Row({ space: KEY_COLUMN_GAP }) {
+        KeyCap({
+          label: '符号',
+          fontSize: FUNCTION_KEY_FONT_SIZE,
+          muted: true,
+          onTap: () => {
+            this.enterSymbolKeyboard();
+          }
+        }).width(BOTTOM_EDGE_KEY_WIDTH)
+        KeyCap({
+          label: '123',
+          fontSize: FUNCTION_KEY_FONT_SIZE,
+          muted: true,
+          onTap: () => {
+            this.enterNumberKeyboard();
+          }
+        }).layoutWeight(1.2)
+        KeyCap({
+          label: this.snapshot.chinese ? '，' : ',',
+          labelOffsetX: this.snapshot.chinese ? CHINESE_COMMA_LABEL_OFFSET : 0,
+          secondaryLabel: '!',
+          swipeUpEnabled: true,
+          swipeUpPreview: this.snapshot.chinese ? '！' : '!',
+          longPressPreviewEnabled: true,
+          onTap: () => {
+            this.pressComma();
+          },
+          onSwipeUp: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.pressPunctuation('！');
+            }
+          }
+        }).layoutWeight(1)
+        KeyCap({
+          label: '空格',
+          icon: $r('app.media.ic_space_line'),
+          onTap: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.space();
+            }
+          }
+        }).layoutWeight(3)
+        KeyCap({
+          label: this.snapshot.chinese ? '。' : '.',
+          labelOffsetX: this.snapshot.chinese ? CHINESE_PERIOD_LABEL_OFFSET : 0,
+          secondaryLabel: '?',
+          swipeUpEnabled: true,
+          swipeUpPreview: this.snapshot.chinese ? '？' : '?',
+          longPressPreviewEnabled: true,
+          onTap: () => {
+            this.pressPeriod();
+          },
+          onSwipeUp: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.pressPunctuation('？');
+            }
+          }
+        }).layoutWeight(1)
+        KeyCap({
+          label: this.snapshot.chinese ? '切换中英文，当前中文' : '切换中英文，当前英文',
+          languageToggle: true,
+          active: this.snapshot.chinese,
+          muted: true,
+          onTap: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.toggleChinese();
+            }
+          }
+        }).layoutWeight(1.2)
+        KeyCap({
+          label: this.phraseEditorField.length > 0
+            ? '完成'
+            : (this.enterActionLabel.length > 0 ? this.enterActionLabel : '回车'),
+          icon: this.phraseEditorField.length > 0 || this.enterActionLabel.length > 0
+            ? undefined : $r('app.media.ic_return_line'),
+          fontSize: FUNCTION_KEY_FONT_SIZE,
+          accent: true,
+          swipeUpEnabled: this.phraseEditorField === 'text' ||
+            (this.phraseEditorField.length === 0 && this.enterActionLabel.length > 0),
+          swipeUpPreview: '换行',
+          onTap: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.enter();
+            }
+          },
+          onSwipeUp: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.enterNewline();
+            }
+          }
+        }).width(BOTTOM_EDGE_KEY_WIDTH)
+      }
+      .width('100%')
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({
+      left: KEY_COLUMN_GAP, right: KEY_COLUMN_GAP,
+      top: KEYBOARD_BAR_GRID_GAP, bottom: KEYBOARD_GRID_BOTTOM_GAP
+    })
+    .backgroundImage(this.keyboardBackground())
+    .backgroundImageSize({ width: '100%', height: '100%' })
+  }
+
+  @Builder
+  SymbolPanel() {
+    Column({ space: SYMBOL_ROW_GAP }) {
+      Row({ space: KEY_COLUMN_GAP }) {
+        Scroll(this.symbolPanelCategoryScroller) {
+          Column() {
+            ForEach(SYMBOL_PANEL_CATEGORIES, (category: SymbolPanelCategory, index: number) => {
+              Column() {
+                KeyCap({
+                  label: category.label,
+                  fontSize: 13,
+                  sharedSurface: true,
+                  active: this.symbolPanelCategoryIndex === index,
+                  onTap: () => {
+                    this.selectSymbolPanelCategory(index);
+                  }
+                })
+                  .width('100%')
+                  .height(SYMBOL_PANEL_CATEGORY_HEIGHT)
+                if (index < SYMBOL_PANEL_CATEGORIES.length - 1) {
+                  Divider()
+                    .width('84%')
+                    .strokeWidth(0.5)
+                    .color($r('app.color.divider_strong'))
+                }
+              }
+              .width('100%')
+            }, (category: SymbolPanelCategory) => category.label)
+          }
+          .width('100%')
+          .backgroundColor($r('app.color.bg_control'))
+        }
+        .width(SYMBOL_PANEL_CATEGORY_WIDTH)
+        .height('100%')
+        .backgroundColor($r('app.color.bg_control'))
+        .borderRadius(KEY_RADIUS)
+        .clip(true)
+        .scrollable(ScrollDirection.Vertical)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.None)
+        .accessibilityText('符号分类')
+
+        Scroll(this.symbolPanelGridScroller) {
+          Column() {
+            ForEach(this.symbolPanelRows(this.symbolPanelCategoryIndex), (row: string[], rowIndex: number) => {
+              Column() {
+                Row({ space: 0 }) {
+                  ForEach(row, (symbol: string) => {
+                    KeyCap({
+                      label: symbol,
+                      fontSize: this.symbolPanelItemFontSize(symbol),
+                      sharedSurface: true,
+                      longPressPreviewEnabled: true,
+                      onTap: () => {
+                        this.insertPanelSymbol(symbol);
+                      }
+                    })
+                      .layoutWeight(this.symbolPanelItemSlots(symbol))
+                      .height(SYMBOL_PANEL_ITEM_HEIGHT)
+                  }, (symbol: string) => `${rowIndex}-${symbol}`)
+                }
+                .width('100%')
+                .height(SYMBOL_PANEL_ITEM_HEIGHT)
+                if (rowIndex < this.symbolPanelRows(this.symbolPanelCategoryIndex).length - 1) {
+                  Divider()
+                    .width('96%')
+                    .strokeWidth(0.5)
+                    .color($r('app.color.divider'))
+                }
+              }
+              .width('100%')
+            }, (row: string[], rowIndex: number) => `${this.symbolPanelCategoryIndex}-${rowIndex}-${row.length}-${row[0]}`)
+          }
+          .width('100%')
+          .backgroundColor($r('app.color.bg_control'))
+          .onAreaChange((_previous: Area, area: Area) => {
+            const height = Number(area.height);
+            if (height !== this.symbolPanelContentHeight) {
+              this.symbolPanelContentHeight = height;
+              this.updateSymbolPanelPaging();
+            }
+          })
+        }
+        .layoutWeight(1)
+        .height('100%')
+        .backgroundColor($r('app.color.bg_control'))
+        .borderRadius(KEY_RADIUS)
+        .clip(true)
+        .scrollable(ScrollDirection.Vertical)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.None)
+        .onAreaChange((_previous: Area, area: Area) => {
+          this.symbolPanelGridHeight = Number(area.height);
+          this.updateSymbolPanelPaging();
+        })
+        .onDidScroll(() => this.updateSymbolPanelPaging())
+        .accessibilityText('符号列表')
+      }
+      .width('100%')
+      .layoutWeight(1)
+
+      Row({ space: KEY_COLUMN_GAP }) {
+        KeyCap({
+          label: '返回',
+          muted: true,
+          fontSize: FUNCTION_KEY_FONT_SIZE,
+          onTap: () => {
+            this.leaveSymbolPanel();
+          }
+        }).width(BOTTOM_EDGE_KEY_WIDTH)
+        KeyCap({
+          label: this.symbolPanelLocked ? '锁定符号面板已开启' : '锁定符号面板',
+          icon: this.symbolPanelLocked ? $r('app.media.ic_lock_closed_line') : $r('app.media.ic_lock_open_line'),
+          muted: true,
+          active: this.symbolPanelLocked,
+          onTap: () => {
+            this.symbolPanelLocked = !this.symbolPanelLocked;
+          }
+        }).layoutWeight(1)
+        KeyCap({
+          label: '符号列表上翻一页',
+          icon: $r('app.media.ic_chevron_right_line'),
+          iconRotation: 270,
+          muted: true,
+          isEnabled: this.symbolPanelCanPageUp,
+          onTap: () => {
+            this.pageSymbolPanelGrid(false);
+          }
+        }).layoutWeight(1)
+        KeyCap({
+          label: '符号列表下翻一页',
+          icon: $r('app.media.ic_chevron_right_line'),
+          iconRotation: 90,
+          muted: true,
+          isEnabled: this.symbolPanelCanPageDown,
+          onTap: () => {
+            this.pageSymbolPanelGrid(true);
+          }
+        }).layoutWeight(1)
+        KeyCap({
+          label: '退格，上滑清空，下滑撤销',
+          icon: $r('app.media.ic_backspace_line'),
+          muted: true,
+          swipeUpEnabled: true,
+          swipeDownEnabled: true,
+          swipeUpPreview: '上滑清空',
+          swipeDownPreview: '下滑撤销',
+          swipeUpPreviewDanger: true,
+          swipeUpPreviewIcon: $r('app.media.ic_backspace_line'),
+          swipeDownPreviewIcon: $r('app.media.ic_undo_line'),
+          repeatEnabled: true,
+          onTap: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.backspace();
+            }
+          },
+          onSwipeUp: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.clearFromCursor();
+            }
+          },
+          onSwipeDown: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.undoClear();
+            }
+          },
+          onRepeatStart: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.beginDeleteRun();
+            }
+          },
+          onRepeat: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.backspace();
+            }
+          },
+          onRepeatEnd: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.endDeleteRun();
+            }
+          }
+        }).width(BOTTOM_EDGE_KEY_WIDTH)
+      }
+      .width('100%')
+      .height(this.symbolPanelBottomRowHeight())
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: KEY_COLUMN_GAP, right: KEY_COLUMN_GAP, top: SYMBOL_GRID_TOP_GAP,
+      bottom: KEYBOARD_GRID_BOTTOM_GAP })
+  }
+
+  @Builder
+  SymbolKeyboard() {
+    Column({ space: SYMBOL_ROW_GAP }) {
+      Row({ space: KEY_COLUMN_GAP }) {
+        ForEach(DIGITS, (digit: string) => {
+          KeyCap({
+            label: digit,
+            fontSize: SYMBOL_KEY_FONT_SIZE,
+            longPressPreviewEnabled: true,
+            onTap: () => {
+              this.pressDigit(digit);
+            }
+          }).layoutWeight(1)
+        }, (digit: string) => digit)
+      }
+      .width('100%')
+      .layoutWeight(1)
+
+      Row({ space: KEY_COLUMN_GAP }) {
+        ForEach(SYMBOL_ROW_ONE, (symbol: string) => {
+          KeyCap({
+            label: symbol,
+            fontSize: SYMBOL_KEY_FONT_SIZE,
+            longPressPreviewEnabled: true,
+            onTap: () => {
+              this.pressSymbol(symbol);
+            }
+          }).layoutWeight(1)
+        }, (symbol: string) => symbol)
+      }
+      .width('100%')
+      .padding({ left: '7%', right: '7%' })
+      .layoutWeight(1)
+
+      Row({ space: KEY_COLUMN_GAP }) {
+        KeyCap({
+          label: '更多',
+          muted: true,
+          fontSize: FUNCTION_KEY_FONT_SIZE,
+          onTap: () => {
+            this.enterSymbolPanel();
+          }
+        }).layoutWeight(1.6)
+
+        ForEach(SYMBOL_ROW_TWO, (symbol: string) => {
+          KeyCap({
+            label: symbol,
+            fontSize: SYMBOL_KEY_FONT_SIZE,
+            longPressPreviewEnabled: true,
+            onTap: () => {
+              this.pressSymbol(symbol);
+            }
+          }).layoutWeight(1)
+        }, (symbol: string) => symbol)
+
+        KeyCap({
+          label: '退格，上滑清空光标前后内容，下滑撤销删除',
+          icon: $r('app.media.ic_backspace_line'),
+          muted: true,
+          swipeUpEnabled: true,
+          swipeDownEnabled: true,
+          swipeUpPreview: '上滑清空',
+          swipeDownPreview: '下滑撤销',
+          swipeUpPreviewDanger: true,
+          swipeUpPreviewIcon: $r('app.media.ic_backspace_line'),
+          swipeDownPreviewIcon: $r('app.media.ic_undo_line'),
+          repeatEnabled: true,
+          onTap: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.backspace();
+            }
+          },
+          onSwipeUp: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.clearFromCursor();
+            }
+          },
+          onSwipeDown: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.undoClear();
+            }
+          },
+          onRepeatStart: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.beginDeleteRun();
+            }
+          },
+          onRepeat: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.backspace();
+            }
+          },
+          onRepeatEnd: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.endDeleteRun();
+            }
+          }
+        }).layoutWeight(1.6)
+      }
+      .width('100%')
+      .layoutWeight(1)
+
+      Row({ space: KEY_COLUMN_GAP }) {
+        KeyCap({
+          label: '返回',
+          muted: true,
+          fontSize: FUNCTION_KEY_FONT_SIZE,
+          onTap: () => {
+            this.leaveSymbolKeyboard();
+          }
+        }).width(BOTTOM_EDGE_KEY_WIDTH)
+        KeyCap({
+          label: this.snapshot.chinese ? '，' : ',',
+          labelOffsetX: this.snapshot.chinese ? SYMBOL_CHINESE_COMMA_LABEL_OFFSET : 0,
+          fontSize: SYMBOL_KEY_FONT_SIZE,
+          onTap: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.insertSymbol(this.snapshot.chinese ? '，' : ',');
+            }
+          }
+        }).layoutWeight(1)
+        KeyCap({
+          label: '空格',
+          icon: $r('app.media.ic_space_line'),
+          onTap: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.space();
+            }
+          }
+        }).layoutWeight(5.4)
+        KeyCap({
+          label: this.snapshot.chinese ? '。' : '.',
+          labelOffsetX: this.snapshot.chinese ? SYMBOL_CHINESE_PERIOD_LABEL_OFFSET : 0,
+          fontSize: SYMBOL_KEY_FONT_SIZE,
+          onTap: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.insertSymbol(this.snapshot.chinese ? '。' : '.');
+            }
+          }
+        }).layoutWeight(1)
+        KeyCap({
+          label: this.enterActionLabel.length > 0 ? this.enterActionLabel : '回车',
+          icon: this.enterActionLabel.length > 0 ? undefined : $r('app.media.ic_return_line'),
+          fontSize: FUNCTION_KEY_FONT_SIZE,
+          accent: true,
+          swipeUpEnabled: this.enterActionLabel.length > 0,
+          swipeUpPreview: '换行',
+          onTap: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.enter();
+            }
+          },
+          onSwipeUp: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.enterNewline();
+            }
+          }
+        }).width(BOTTOM_EDGE_KEY_WIDTH)
+      }
+      .width('100%')
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({
+      left: KEY_COLUMN_GAP, right: KEY_COLUMN_GAP,
+      top: this.symbolRecommendationsVisible && !this.privateInput ? SYMBOL_GRID_TOP_GAP : KEYBOARD_BAR_GRID_GAP,
+      bottom: 7
+    })
+  }
+
+  @Builder
+  NumberKeyboard() {
+    Column({ space: SYMBOL_ROW_GAP }) {
+      Row({ space: KEY_COLUMN_GAP }) {
+        Scroll() {
+          Column() {
+            ForEach(NUMBER_SIDE_SYMBOLS, (symbol: string, index: number) => {
+              Column() {
+                KeyCap({
+                  label: symbol,
+                  fontSize: SYMBOL_KEY_FONT_SIZE,
+                  sharedSurface: true,
+                  onTap: () => {
+                    const controller = this.controller();
+                    if (controller !== null) {
+                      controller.insertSymbol(symbol);
+                    }
+                  }
+                })
+                  .width('100%')
+                  .height(NUMBER_SIDE_KEY_HEIGHT)
+                if (index < NUMBER_SIDE_SYMBOLS.length - 1) {
+                  Divider()
+                    .width('84%')
+                    .strokeWidth(0.5)
+                    .color($r('app.color.divider_strong'))
+                }
+              }
+              .width('100%')
+            }, (symbol: string) => symbol)
+          }
+          .width('100%')
+          .backgroundColor($r('app.color.bg_control'))
+        }
+        .width(BOTTOM_EDGE_KEY_WIDTH)
+        .height('100%')
+        .backgroundColor($r('app.color.bg_control'))
+        .borderRadius(KEY_RADIUS)
+        .clip(true)
+        .scrollable(ScrollDirection.Vertical)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.None)
+        .accessibilityText('数字键盘符号')
+
+        Column({ space: KEY_COLUMN_GAP }) {
+          Row({ space: KEY_COLUMN_GAP }) {
+            ForEach(['1', '2', '3'], (digit: string) => {
+              KeyCap({
+                label: digit,
+                fontSize: SYMBOL_KEY_FONT_SIZE,
+                onTap: () => {
+                  this.pressDigit(digit);
+                }
+              }).layoutWeight(1)
+            }, (digit: string) => digit)
+            KeyCap({
+              label: '退格，长按连续删除，上滑清空，下滑撤销',
+              icon: $r('app.media.ic_backspace_line'),
+              muted: true,
+              swipeUpEnabled: true,
+              swipeDownEnabled: true,
+              swipeUpPreview: '上滑清空',
+              swipeDownPreview: '下滑撤销',
+              swipeUpPreviewDanger: true,
+              swipeUpPreviewIcon: $r('app.media.ic_backspace_line'),
+              swipeDownPreviewIcon: $r('app.media.ic_undo_line'),
+              repeatEnabled: true,
+              onTap: () => {
+                const controller = this.controller();
+                if (controller !== null) {
+                  controller.backspace();
+                }
+              },
+              onSwipeUp: () => {
+                const controller = this.controller();
+                if (controller !== null) {
+                  controller.clearFromCursor();
+                }
+              },
+              onSwipeDown: () => {
+                const controller = this.controller();
+                if (controller !== null) {
+                  controller.undoClear();
+                }
+              },
+              onRepeatStart: () => {
+                const controller = this.controller();
+                if (controller !== null) {
+                  controller.beginDeleteRun();
+                }
+              },
+              onRepeat: () => {
+                const controller = this.controller();
+                if (controller !== null) {
+                  controller.backspace();
+                }
+              },
+              onRepeatEnd: () => {
+                const controller = this.controller();
+                if (controller !== null) {
+                  controller.endDeleteRun();
+                }
+              }
+            }).width(BOTTOM_EDGE_KEY_WIDTH)
+          }
+          .width('100%')
+          .layoutWeight(1)
+
+          Row({ space: KEY_COLUMN_GAP }) {
+            ForEach(['4', '5', '6'], (digit: string) => {
+              KeyCap({
+                label: digit,
+                fontSize: SYMBOL_KEY_FONT_SIZE,
+                onTap: () => {
+                  this.pressDigit(digit);
+                }
+              }).layoutWeight(1)
+            }, (digit: string) => digit)
+            KeyCap({
+              label: '@',
+              muted: true,
+              fontSize: SYMBOL_KEY_FONT_SIZE,
+              onTap: () => {
+                this.pressSymbol('@');
+              }
+            }).width(BOTTOM_EDGE_KEY_WIDTH)
+          }
+          .width('100%')
+          .layoutWeight(1)
+
+          Row({ space: KEY_COLUMN_GAP }) {
+            ForEach(['7', '8', '9'], (digit: string) => {
+              KeyCap({
+                label: digit,
+                fontSize: SYMBOL_KEY_FONT_SIZE,
+                onTap: () => {
+                  this.pressDigit(digit);
+                }
+              }).layoutWeight(1)
+            }, (digit: string) => digit)
+            KeyCap({
+              label: '.',
+              muted: true,
+              fontSize: SYMBOL_KEY_FONT_SIZE,
+              onTap: () => {
+                this.pressSymbol('.');
+              }
+            }).width(BOTTOM_EDGE_KEY_WIDTH)
+          }
+          .width('100%')
+          .layoutWeight(1)
+        }
+        .layoutWeight(1)
+        .height('100%')
+      }
+      .width('100%')
+      .layoutWeight(3)
+
+      Row({ space: KEY_COLUMN_GAP }) {
+        KeyCap({
+          label: '符号',
+          muted: true,
+          fontSize: FUNCTION_KEY_FONT_SIZE,
+          onTap: () => {
+            this.enterSymbolPanel();
+          }
+        }).width(BOTTOM_EDGE_KEY_WIDTH)
+        KeyCap({
+          label: '返回',
+          muted: true,
+          fontSize: FUNCTION_KEY_FONT_SIZE,
+          onTap: () => {
+            this.leaveSymbolKeyboard();
+          }
+        }).layoutWeight(1.5)
+        KeyCap({
+          label: '0',
+          fontSize: SYMBOL_KEY_FONT_SIZE,
+          onTap: () => {
+            this.pressDigit('0');
+          }
+        }).layoutWeight(1.8)
+        KeyCap({
+          label: '空格',
+          icon: $r('app.media.ic_space_line'),
+          onTap: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.space();
+            }
+          }
+        }).layoutWeight(2)
+        KeyCap({
+          label: this.enterActionLabel.length > 0 ? this.enterActionLabel : '回车',
+          icon: this.enterActionLabel.length > 0 ? undefined : $r('app.media.ic_return_line'),
+          fontSize: FUNCTION_KEY_FONT_SIZE,
+          accent: true,
+          swipeUpEnabled: this.enterActionLabel.length > 0,
+          swipeUpPreview: '换行',
+          onTap: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.enter();
+            }
+          },
+          onSwipeUp: () => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.enterNewline();
+            }
+          }
+        }).width(BOTTOM_EDGE_KEY_WIDTH)
+      }
+      .width('100%')
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({
+      left: KEY_COLUMN_GAP, right: KEY_COLUMN_GAP, top: KEYBOARD_BAR_GRID_GAP, bottom: 7
+    })
+  }
+
+  @Builder
+  CandidateWindow() {
+    Column() {
+      Row({ space: 8 }) {
+        Text('虎码')
+          .fontSize(16)
+          .lineHeight(24)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.brand_primary'))
+        Text(this.snapshot.raw.length > 0 ? this.composeText() : '输入虎码开始输入')
+          .fontSize(14)
+          .lineHeight(21)
+          .fontColor(this.snapshot.raw.length > 0
+            ? $r('app.color.text_primary')
+            : $r('app.color.text_secondary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        if (this.privateInput) {
+          Text('私密')
+            .fontSize(10)
+            .lineHeight(15)
+            .fontColor($r('app.color.brand_primary'))
+            .padding(4)
+            .backgroundColor($r('app.color.brand_soft'))
+            .borderRadius(4)
+        }
+        Text('中/英')
+          .fontSize(14)
+          .lineHeight(21)
+          .fontColor($r('app.color.text_primary'))
+          .padding(8)
+          .backgroundColor($r('app.color.bg_surface_nested'))
+          .borderRadius(20)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+          .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+          .accessibilityText('切换中英文')
+          .onClick(() => {
+            const controller = this.controller();
+            if (controller !== null) {
+              controller.toggleChinese();
+            }
+          })
+        Text('模型')
+          .fontSize(14)
+          .lineHeight(21)
+          .fontColor($r('app.color.text_primary'))
+          .padding(8)
+          .backgroundColor($r('app.color.bg_surface_nested'))
+          .borderRadius(20)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+          .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+          .accessibilityText('模型管理')
+          .onClick(() => {
+            this.openPanel('model');
+          })
+        Text('设置')
+          .fontSize(14)
+          .lineHeight(21)
+          .fontColor($r('app.color.text_primary'))
+          .padding(8)
+          .backgroundColor($r('app.color.bg_surface_nested'))
+          .borderRadius(20)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+          .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+          .accessibilityText('设置')
+          .onClick(() => {
+            this.openPanel('settings');
+          })
+      }
+      .width('100%')
+      .height(48)
+      .padding({ left: 16, right: 8 })
+      .alignItems(VerticalAlign.Center)
+
+      Divider()
+        .color($r('app.color.divider'))
+        .strokeWidth(1)
+
+      if (this.snapshot.sentenceDecodePending) {
+        Column({ space: 8 }) {
+          Text('正在计算整句…')
+            .fontSize(14)
+            .lineHeight(21)
+            .fontColor($r('app.color.text_secondary'))
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+      } else if (this.snapshot.candidates.length > 0) {
+        Scroll() {
+          Column({ space: 4 }) {
+            ForEach(this.snapshot.candidates, (item: CandidateView, index: number) => {
+              CandidateItemRow({
+                index: index,
+                display: item.display,
+                annotation: this.settings.showComment ? item.annotation : '',
+                selected: this.snapshot.selectedCandidate === index,
+                onTap: () => {
+                  this.chooseCandidate(index);
+                }
+              })
+            }, (item: CandidateView, index: number) => `${index}-${item.display}-${item.annotation}`)
+          }
+          .width('100%')
+          .padding(8)
+        }
+        .scrollable(ScrollDirection.Vertical)
+        .scrollBar(BarState.Off)
+        .width('100%')
+        .layoutWeight(1)
+      } else {
+        Column({ space: 8 }) {
+          Text(this.snapshot.raw.length > 0 ? '暂无候选，继续输入或按空格确认' : '输入虎码开始输入')
+            .fontSize(14)
+            .lineHeight(21)
+            .fontColor($r('app.color.text_secondary'))
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+      }
+
+      Divider()
+        .color($r('app.color.divider'))
+        .strokeWidth(1)
+
+      Row({ space: 8 }) {
+        Text('‹')
+          .fontSize(24)
+          .fontColor(this.canGoPrevious()
+            ? $r('app.color.text_primary')
+            : $r('app.color.text_secondary'))
+          .width(32)
+          .height(48)
+          .textAlign(TextAlign.Center)
+          .responseRegion({ x: -8, y: 0, width: 48, height: 48 })
+          .enabled(this.canGoPrevious())
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+          .accessibilityText('上一页')
+          .onClick(() => {
+            if (this.canGoPrevious()) {
+              this.page(-1);
+            }
+          })
+        Text(this.pageLabel())
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_secondary'))
+          .constraintSize({ minWidth: 32 })
+          .textAlign(TextAlign.Center)
+        Text('›')
+          .fontSize(24)
+          .fontColor(this.canGoNext()
+            ? $r('app.color.text_primary')
+            : $r('app.color.text_secondary'))
+          .width(32)
+          .height(48)
+          .textAlign(TextAlign.Center)
+          .responseRegion({ x: -8, y: 0, width: 48, height: 48 })
+          .enabled(this.canGoNext())
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+          .accessibilityText('下一页')
+          .onClick(() => {
+            if (this.canGoNext()) {
+              this.page(1);
+            }
+          })
+        Blank()
+        Text(this.snapshot.chinese ? '中文' : 'English')
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_secondary'))
+        Text('学习')
+          .fontSize(14)
+          .lineHeight(21)
+          .fontColor($r('app.color.text_primary'))
+          .padding(8)
+          .backgroundColor($r('app.color.bg_surface_nested'))
+          .borderRadius(20)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+          .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+          .accessibilityText('学习管理')
+          .onClick(() => {
+            this.openPanel('learning');
+          })
+      }
+      .width('100%')
+      .height(48)
+      .padding({ left: 16, right: 16 })
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.bg_surface'))
+    .borderRadius(16)
+    .border({ width: 1, color: $r('app.color.divider') })
+  }
+
+  @Builder
+  ManagementView() {
+    Column() {
+      Row({ space: 8 }) {
+        Text('‹')
+          .fontSize(24)
+          .lineHeight(36)
+          .fontColor($r('app.color.text_primary'))
+          .width(48)
+          .height(48)
+          .textAlign(TextAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+          .accessibilityText('返回')
+          .onClick(() => {
+            this.goBack();
+          })
+        Text(this.pageTitle())
+          .fontSize(20)
+          .lineHeight(30)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+        Blank()
+        if (!this.securityFull) {
+          Text('基础模式')
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor($r('app.color.text_secondary'))
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .backgroundColor($r('app.color.bg_surface_nested'))
+            .borderRadius(8)
+        }
+      }
+      .width('100%')
+      .height(56)
+      .padding({ left: 4, right: 16 })
+      .alignItems(VerticalAlign.Center)
+
+      if (this.panelView === 'model') {
+        this.ModelManagementView()
+      } else if (this.panelView === 'learning') {
+        this.LearningManagementView()
+      } else {
+        this.SettingsView()
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.bg_canvas'))
+  }
+
+  @Builder
+  SettingsView() {
+    Scroll() {
+      Column({ space: 16 }) {
+        Column({ space: 8 }) {
+          Text('输入与候选')
+            .fontSize(14)
+            .lineHeight(21)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+            .padding({ left: 16, right: 16 })
+
+          Column() {
+            Row({ space: 8 }) {
+              Column({ space: 4 }) {
+                Text('最大码长')
+                  .fontSize(16)
+                  .lineHeight(24)
+                  .fontColor($r('app.color.text_primary'))
+                Text('虎码编码达到该长度后参与整句输入')
+                  .fontSize(12)
+                  .lineHeight(18)
+                  .fontColor($r('app.color.text_secondary'))
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Text('−')
+                .fontSize(20)
+                .lineHeight(30)
+                .fontColor(this.canAdjustNumber(this.settings.maxCodeLength, -1, 1, 16)
+                  ? $r('app.color.text_primary')
+                  : $r('app.color.text_disabled'))
+                .width(40)
+                .height(40)
+                .textAlign(TextAlign.Center)
+                .backgroundColor(this.canAdjustNumber(this.settings.maxCodeLength, -1, 1, 16)
+                  ? $r('app.color.bg_surface_nested')
+                  : $r('app.color.bg_disabled'))
+                .borderRadius(12)
+                .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+                .enabled(this.canAdjustNumber(this.settings.maxCodeLength, -1, 1, 16))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                .accessibilityText('减少最大码长')
+                .onClick(() => {
+                  this.updateNumber('maxCodeLength', this.settings.maxCodeLength, -1, 1, 16);
+                })
+              Text(`${this.settings.maxCodeLength}`)
+                .fontSize(16)
+                .lineHeight(24)
+                .fontColor($r('app.color.text_primary'))
+                .width(32)
+                .textAlign(TextAlign.Center)
+              Text('+')
+                .fontSize(20)
+                .lineHeight(30)
+                .fontColor(this.canAdjustNumber(this.settings.maxCodeLength, 1, 1, 16)
+                  ? $r('app.color.text_primary')
+                  : $r('app.color.text_disabled'))
+                .width(40)
+                .height(40)
+                .textAlign(TextAlign.Center)
+                .backgroundColor(this.canAdjustNumber(this.settings.maxCodeLength, 1, 1, 16)
+                  ? $r('app.color.bg_surface_nested')
+                  : $r('app.color.bg_disabled'))
+                .borderRadius(12)
+                .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+                .enabled(this.canAdjustNumber(this.settings.maxCodeLength, 1, 1, 16))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                .accessibilityText('增加最大码长')
+                .onClick(() => {
+                  this.updateNumber('maxCodeLength', this.settings.maxCodeLength, 1, 1, 16);
+                })
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+
+            Divider()
+              .color($r('app.color.divider'))
+              .strokeWidth(1)
+              .margin({ left: 16, right: 16 })
+
+            Row({ space: 8 }) {
+              Column({ space: 4 }) {
+                Text('每页候选数')
+                  .fontSize(16)
+                  .lineHeight(24)
+                  .fontColor($r('app.color.text_primary'))
+                Text('范围 1–10')
+                  .fontSize(12)
+                  .lineHeight(18)
+                  .fontColor($r('app.color.text_secondary'))
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Text('−')
+                .fontSize(20)
+                .lineHeight(30)
+                .fontColor(this.canAdjustNumber(this.settings.pageSize, -1, 1, 10)
+                  ? $r('app.color.text_primary')
+                  : $r('app.color.text_disabled'))
+                .width(40)
+                .height(40)
+                .textAlign(TextAlign.Center)
+                .backgroundColor(this.canAdjustNumber(this.settings.pageSize, -1, 1, 10)
+                  ? $r('app.color.bg_surface_nested')
+                  : $r('app.color.bg_disabled'))
+                .borderRadius(12)
+                .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+                .enabled(this.canAdjustNumber(this.settings.pageSize, -1, 1, 10))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                .accessibilityText('减少每页候选数')
+                .onClick(() => {
+                  this.updateNumber('pageSize', this.settings.pageSize, -1, 1, 10);
+                })
+              Text(`${this.settings.pageSize}`)
+                .fontSize(16)
+                .lineHeight(24)
+                .fontColor($r('app.color.text_primary'))
+                .width(32)
+                .textAlign(TextAlign.Center)
+              Text('+')
+                .fontSize(20)
+                .lineHeight(30)
+                .fontColor(this.canAdjustNumber(this.settings.pageSize, 1, 1, 10)
+                  ? $r('app.color.text_primary')
+                  : $r('app.color.text_disabled'))
+                .width(40)
+                .height(40)
+                .textAlign(TextAlign.Center)
+                .backgroundColor(this.canAdjustNumber(this.settings.pageSize, 1, 1, 10)
+                  ? $r('app.color.bg_surface_nested')
+                  : $r('app.color.bg_disabled'))
+                .borderRadius(12)
+                .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+                .enabled(this.canAdjustNumber(this.settings.pageSize, 1, 1, 10))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                .accessibilityText('增加每页候选数')
+                .onClick(() => {
+                  this.updateNumber('pageSize', this.settings.pageSize, 1, 1, 10);
+                })
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          }
+          .width('100%')
+          .padding({ top: 8, bottom: 8 })
+          .backgroundColor($r('app.color.bg_surface'))
+          .borderRadius(16)
+        }
+        .width('100%')
+
+        Column({ space: 8 }) {
+          Text('输入行为')
+            .fontSize(14)
+            .lineHeight(21)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+            .padding({ left: 16, right: 16 })
+
+          Column() {
+            SettingSwitchRow({
+              title: 'Shift 切换中英文',
+              subtitle: '轻按 Shift 切换中英文状态',
+              isOn: this.settings.shiftToggle,
+              onToggle: (value: boolean) => {
+                this.updateBoolean('shiftToggle', value);
+              }
+            })
+            Divider()
+              .color($r('app.color.divider'))
+              .strokeWidth(1)
+              .margin({ left: 16, right: 16 })
+            SettingSwitchRow({
+              title: '英文标点',
+              subtitle: '中文输入时使用英文标点符号',
+              isOn: this.settings.englishPunctuation,
+              onToggle: (value: boolean) => {
+                this.updateBoolean('englishPunctuation', value);
+              }
+            })
+            Divider()
+              .color($r('app.color.divider'))
+              .strokeWidth(1)
+              .margin({ left: 16, right: 16 })
+            SettingSwitchRow({
+              title: '显示候选注释',
+              subtitle: '在候选中显示编码或拆分提示',
+              isOn: this.settings.showComment,
+              onToggle: (value: boolean) => {
+                this.updateBoolean('showComment', value);
+              }
+            })
+            Divider()
+              .color($r('app.color.divider'))
+              .strokeWidth(1)
+              .margin({ left: 16, right: 16 })
+            SettingSwitchRow({
+              title: 'Tab 清空编码',
+              subtitle: '无候选时按 Tab 清空当前编码',
+              isOn: this.settings.tabClear,
+              onToggle: (value: boolean) => {
+                this.updateBoolean('tabClear', value);
+              }
+            })
+            Divider()
+              .color($r('app.color.divider'))
+              .strokeWidth(1)
+              .margin({ left: 16, right: 16 })
+            SettingSwitchRow({
+              title: '无候选时重输',
+              subtitle: '输入无匹配编码时从新字符开始',
+              isOn: this.settings.clearOnNoCode,
+              onToggle: (value: boolean) => {
+                this.updateBoolean('clearOnNoCode', value);
+              }
+            })
+            Divider()
+              .color($r('app.color.divider'))
+              .strokeWidth(1)
+              .margin({ left: 16, right: 16 })
+            SettingSwitchRow({
+              title: '混合输入',
+              subtitle: '支持编码与英文混合输入',
+              isOn: this.settings.mixedInput,
+              onToggle: (value: boolean) => {
+                this.updateBoolean('mixedInput', value);
+              }
+            })
+          }
+          .width('100%')
+          .padding({ top: 8, bottom: 8 })
+          .backgroundColor($r('app.color.bg_surface'))
+          .borderRadius(16)
+        }
+        .width('100%')
+
+        Column({ space: 8 }) {
+          Text('整句输入')
+            .fontSize(14)
+            .lineHeight(21)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+            .padding({ left: 16, right: 16 })
+
+          Column() {
+            SettingSwitchRow({
+              title: '整句自动上屏',
+              subtitle: '模型判定整句可确定时自动提交',
+              isOn: this.settings.autoCommit,
+              onToggle: (value: boolean) => {
+                this.updateBoolean('autoCommit', value);
+              }
+            })
+            Divider()
+              .color($r('app.color.divider'))
+              .strokeWidth(1)
+              .margin({ left: 16, right: 16 })
+            SettingSwitchRow({
+              title: '整句自学习',
+              subtitle: '根据你的选词调整后续整句候选',
+              isOn: this.settings.selfLearning,
+              onToggle: (value: boolean) => {
+                this.updateBoolean('selfLearning', value);
+              }
+            })
+          }
+          .width('100%')
+          .padding({ top: 8, bottom: 8 })
+          .backgroundColor($r('app.color.bg_surface'))
+          .borderRadius(16)
+        }
+        .width('100%')
+
+        Column({ space: 8 }) {
+          Text('模型与学习')
+            .fontSize(14)
+            .lineHeight(21)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+            .padding({ left: 16, right: 16 })
+
+          Column() {
+            Row() {
+              Column({ space: 4 }) {
+                Text('模型管理')
+                  .fontSize(16)
+                  .lineHeight(24)
+                  .fontColor($r('app.color.text_primary'))
+                Text(`${this.modelStateLabel()} · ${this.formatMiB(this.model.modelBytes)}`)
+                  .fontSize(12)
+                  .lineHeight(18)
+                  .fontColor($r('app.color.text_secondary'))
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              Text('›')
+                .fontSize(24)
+                .lineHeight(36)
+                .fontColor($r('app.color.text_secondary'))
+            }
+            .width('100%')
+            .constraintSize({ minHeight: 56 })
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+            .accessibilityText('模型管理')
+            .onClick(() => {
+              this.openPanel('model');
+            })
+
+            Divider()
+              .color($r('app.color.divider'))
+              .strokeWidth(1)
+              .margin({ left: 16, right: 16 })
+
+            Row() {
+              Column({ space: 4 }) {
+                Text('学习管理')
+                  .fontSize(16)
+                  .lineHeight(24)
+                  .fontColor($r('app.color.text_primary'))
+                Text(`已记录 ${this.status.learningCount} 条学习`)
+                  .fontSize(12)
+                  .lineHeight(18)
+                  .fontColor($r('app.color.text_secondary'))
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              Text('›')
+                .fontSize(24)
+                .lineHeight(36)
+                .fontColor($r('app.color.text_secondary'))
+            }
+            .width('100%')
+            .constraintSize({ minHeight: 56 })
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+            .accessibilityText('学习管理')
+            .onClick(() => {
+              this.openPanel('learning');
+            })
+          }
+          .width('100%')
+          .padding({ top: 8, bottom: 8 })
+          .backgroundColor($r('app.color.bg_surface'))
+          .borderRadius(16)
+        }
+        .width('100%')
+
+        Text('虎码输入法 1.0.0 · GPL-3.0-only · 核心引擎 tigirl')
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+          .textAlign(TextAlign.Center)
+          .padding({ top: 8, bottom: 16 })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 16 })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .scrollable(ScrollDirection.Vertical)
+    .scrollBar(BarState.Auto)
+    .align(Alignment.Top)
+  }
+
+  @Builder
+  ModelManagementView() {
+    Scroll() {
+      Column({ space: 16 }) {
+        Column({ space: 8 }) {
+          Row() {
+            Text('整句模型')
+              .fontSize(20)
+              .lineHeight(30)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_primary'))
+            Blank()
+            Text(this.modelStateLabel())
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor(this.model.state === 'ready'
+                ? $r('app.color.brand_primary')
+                : (this.model.state === 'corrupt' ? $r('app.color.text_danger') : $r('app.color.text_secondary')))
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .backgroundColor(this.model.state === 'ready'
+                ? $r('app.color.brand_soft')
+                : (this.model.state === 'corrupt'
+                  ? $r('app.color.danger_soft')
+                  : $r('app.color.bg_surface_nested')))
+              .borderRadius(8)
+          }
+          .width('100%')
+
+          Text('五阶本地整句模型（Q8，约 387 MiB）')
+            .fontSize(14)
+            .lineHeight(21)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+
+          if (this.model.state === 'downloading' || this.model.state === 'verifying' ||
+            this.model.state === 'paused') {
+            Progress({ value: this.model.progress, total: 100, type: ProgressType.Linear })
+              .width('100%')
+              .color($r('app.color.brand_primary'))
+              .backgroundColor($r('app.color.bg_surface_nested'))
+            Text(`${this.formatMiB(this.model.downloaded)} / ${this.formatMiB(this.model.total)} · ${this.model.progress}%`)
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor($r('app.color.text_secondary'))
+              .width('100%')
+          }
+
+          if (this.model.message.length > 0) {
+            Text(this.model.message)
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor(this.model.state === 'corrupt' || this.model.message.indexOf('失败') >= 0
+                ? $r('app.color.text_danger')
+                : $r('app.color.text_secondary'))
+              .width('100%')
+          }
+        }
+        .width('100%')
+        .padding(16)
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(16)
+
+        Text(this.securityFull
+          ? '当前为完整访问模式，可以下载并更新整句模型。'
+          : '当前为基础模式，仅支持离线字词输入。请在系统输入法设置中为本输入法开启完全访问后，再下载整句模型。')
+          .fontSize(14)
+          .lineHeight(21)
+          .fontColor(this.securityFull
+            ? $r('app.color.text_secondary')
+            : $r('app.color.text_danger'))
+          .width('100%')
+          .padding(16)
+          .backgroundColor(this.securityFull
+            ? $r('app.color.bg_surface')
+            : $r('app.color.danger_soft'))
+          .borderRadius(16)
+
+        Column({ space: 8 }) {
+          Text('运行状态')
+            .fontSize(14)
+            .lineHeight(21)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+          Text(`虎码码表：${this.status.dictionaryLoaded ? '已加载' : '未加载'}`)
+            .fontSize(14)
+            .lineHeight(21)
+            .fontColor($r('app.color.text_primary'))
+            .width('100%')
+          Text(`整句词表：${this.status.sentenceLoaded ? '已加载' : '未加载'}`)
+            .fontSize(14)
+            .lineHeight(21)
+            .fontColor($r('app.color.text_primary'))
+            .width('100%')
+          Text(`整句模型：${this.status.modelLoaded ? `已加载（${this.formatMiB(this.status.modelBytes)}）` : '未加载'}`)
+            .fontSize(14)
+            .lineHeight(21)
+            .fontColor($r('app.color.text_primary'))
+            .width('100%')
+          if (this.status.modelError.length > 0) {
+            Text(`模型错误：${this.status.modelError}`)
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor($r('app.color.text_danger'))
+              .width('100%')
+          }
+          if (this.status.sentenceError.length > 0) {
+            Text(`整句错误：${this.status.sentenceError}`)
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor($r('app.color.text_danger'))
+              .width('100%')
+          }
+        }
+        .width('100%')
+        .padding(16)
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(16)
+
+        if (this.model.state === 'downloading') {
+          ActionButton({
+            label: '暂停下载',
+            onTap: () => {
+              this.pauseDownload();
+            }
+          })
+        } else if (this.model.state === 'verifying') {
+          Row({ space: 8 }) {
+            LoadingProgress()
+              .width(18)
+              .height(18)
+              .color($r('app.color.brand_primary'))
+            Text('正在校验文件完整性…')
+              .fontSize(14)
+              .lineHeight(21)
+              .fontColor($r('app.color.text_secondary'))
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .padding({ top: 8, bottom: 8 })
+        } else if (this.model.state === 'paused') {
+          ActionButton({
+            label: '继续下载',
+            isEnabled: this.securityFull,
+            onTap: () => {
+              this.startDownload();
+            }
+          })
+          ActionButton({
+            label: '删除未完成文件',
+            danger: true,
+            onTap: () => {
+              this.removeModel();
+            }
+          })
+          if (this.confirmRemove) {
+            this.RemoveConfirmRow()
+          }
+        } else if (this.model.state === 'ready') {
+          ActionButton({
+            label: '重新校验',
+            onTap: () => {
+              this.verifyModel();
+            }
+          })
+          ActionButton({
+            label: this.confirmRemove ? '确认删除模型' : '删除模型',
+            danger: true,
+            onTap: () => {
+              this.removeModel();
+            }
+          })
+          if (this.confirmRemove) {
+            this.CancelConfirmRow()
+          }
+        } else if (this.model.state === 'corrupt') {
+          ActionButton({
+            label: '重新下载',
+            isEnabled: this.securityFull,
+            onTap: () => {
+              this.startDownload();
+            }
+          })
+          ActionButton({
+            label: '重新校验',
+            onTap: () => {
+              this.verifyModel();
+            }
+          })
+          ActionButton({
+            label: this.confirmRemove ? '确认删除损坏文件' : '删除损坏文件',
+            danger: true,
+            onTap: () => {
+              this.removeModel();
+            }
+          })
+          if (this.confirmRemove) {
+            this.CancelConfirmRow()
+          }
+        } else {
+          ActionButton({
+            label: '下载整句模型',
+            isEnabled: this.securityFull,
+            onTap: () => {
+              this.startDownload();
+            }
+          })
+        }
+
+        Text('模型优先从常用 GitHub 镜像下载，失败时回退到 GitHub 原始地址；并校验文件大小、文件头与 SHA-256。下载中断后支持继续下载。')
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+          .padding({ bottom: 16 })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 16 })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .scrollable(ScrollDirection.Vertical)
+    .scrollBar(BarState.Auto)
+    .align(Alignment.Top)
+  }
+
+  @Builder
+  RemoveConfirmRow() {
+    Row({ space: 16 }) {
+      Button({ type: ButtonType.Normal, stateEffect: true }) {
+        Text('取消')
+          .fontSize(14)
+          .lineHeight(21)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .textAlign(TextAlign.Center)
+      }
+        .layoutWeight(1)
+        .constraintSize({ minHeight: 40 })
+        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+        .backgroundColor($r('app.color.bg_control'))
+        .border({ width: 1, color: $r('app.color.divider') })
+        .borderRadius(20)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+        .responseRegion({ x: 0, y: -4, width: '100%', height: 48 })
+        .accessibilityText('取消')
+        .onClick(() => {
+          this.confirmRemove = false;
+        })
+      Button({ type: ButtonType.Normal, stateEffect: true }) {
+        Text('确认删除')
+          .fontSize(14)
+          .lineHeight(21)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_danger'))
+          .textAlign(TextAlign.Center)
+      }
+        .layoutWeight(1)
+        .constraintSize({ minHeight: 40 })
+        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+        .backgroundColor($r('app.color.danger_soft'))
+        .borderRadius(20)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+        .responseRegion({ x: 0, y: -4, width: '100%', height: 48 })
+        .accessibilityText('确认删除')
+        .onClick(() => {
+          this.removeModel();
+        })
+    }
+    .width('100%')
+  }
+
+  @Builder
+  CancelConfirmRow() {
+    Row() {
+      Button({ type: ButtonType.Normal, stateEffect: true }) {
+        Text('取消')
+          .fontSize(14)
+          .lineHeight(21)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .textAlign(TextAlign.Center)
+      }
+        .layoutWeight(1)
+        .constraintSize({ minHeight: 40 })
+        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+        .backgroundColor($r('app.color.bg_control'))
+        .border({ width: 1, color: $r('app.color.divider') })
+        .borderRadius(20)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+        .responseRegion({ x: 0, y: -4, width: '100%', height: 48 })
+        .accessibilityText('取消')
+        .onClick(() => {
+          this.confirmRemove = false;
+        })
+    }
+    .width('100%')
+  }
+
+  @Builder
+  LearningManagementView() {
+    Scroll() {
+      Column({ space: 16 }) {
+        Column({ space: 8 }) {
+          Text(`${this.status.learningCount}`)
+            .fontSize(30)
+            .lineHeight(45)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.brand_primary'))
+          Text('已保存的整句学习记录')
+            .fontSize(14)
+            .lineHeight(21)
+            .fontColor($r('app.color.text_secondary'))
+        }
+        .width('100%')
+        .padding(16)
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(16)
+        .alignItems(HorizontalAlign.Center)
+
+        Column() {
+          SettingSwitchRow({
+            title: '整句自学习',
+            subtitle: '关闭后不再记录新的选词偏好',
+            isOn: this.settings.selfLearning,
+            onToggle: (value: boolean) => {
+              this.updateBoolean('selfLearning', value);
+            }
+          })
+        }
+        .width('100%')
+        .padding({ top: 8, bottom: 8 })
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(16)
+
+        Text('学习记录仅保存在输入法扩展沙箱内，不会上传；密码、验证码等私密输入不会参与学习。')
+          .fontSize(14)
+          .lineHeight(21)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+
+        if (this.confirmClearLearning) {
+          Row({ space: 16 }) {
+            Button({ type: ButtonType.Normal, stateEffect: true }) {
+              Text('取消')
+                .fontSize(14)
+                .lineHeight(21)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_primary'))
+                .textAlign(TextAlign.Center)
+            }
+              .layoutWeight(1)
+              .constraintSize({ minHeight: 40 })
+              .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+              .backgroundColor($r('app.color.bg_control'))
+              .border({ width: 1, color: $r('app.color.divider') })
+              .borderRadius(20)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+              .responseRegion({ x: 0, y: -4, width: '100%', height: 48 })
+              .accessibilityText('取消')
+              .onClick(() => {
+                this.confirmClearLearning = false;
+              })
+            Button({ type: ButtonType.Normal, stateEffect: true }) {
+              Text('确认清空')
+                .fontSize(14)
+                .lineHeight(21)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_danger'))
+                .textAlign(TextAlign.Center)
+            }
+              .layoutWeight(1)
+              .constraintSize({ minHeight: 40 })
+              .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+              .backgroundColor($r('app.color.danger_soft'))
+              .borderRadius(20)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+              .responseRegion({ x: 0, y: -4, width: '100%', height: 48 })
+              .accessibilityText('确认清空')
+              .onClick(() => {
+                this.clearLearning();
+              })
+          }
+          .width('100%')
+        } else {
+          ActionButton({
+            label: '清空学习记录',
+            danger: true,
+            onTap: () => {
+              this.clearLearning();
+            }
+          })
+        }
+
+        if (this.learningNotice.length > 0) {
+          Text(this.learningNotice)
+            .fontSize(14)
+            .lineHeight(21)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+            .textAlign(TextAlign.Center)
+        }
+
+        Text('提示：清空后无法恢复，已选词习惯将回到模型默认排序。')
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+          .padding({ bottom: 16 })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 16 })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .scrollable(ScrollDirection.Vertical)
+    .scrollBar(BarState.Auto)
+    .align(Alignment.Top)
+  }
+}

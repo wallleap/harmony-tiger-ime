@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+source bin/versioning.sh
+
+bump=
+stage=
+dry_run=false
+while (( $# > 0 )); do
+  case $1 in
+    --bump) bump=${2:?需要指定版本增量}; shift ;;
+    --stage) stage=${2:?需要指定发布阶段}; shift ;;
+    --dry-run) dry_run=true ;;
+    -h|--help)
+      echo '用法：bin/release [--bump major|minor|patch|current] [--stage beta|stable] [--dry-run]'
+      exit 0 ;;
+    *) echo "未知选项：$1" >&2; exit 1 ;;
+  esac
+  shift
+done
+
+branch=${RELEASE_BRANCH:-main}
+git fetch origin "$branch" --tags
+source_ref="refs/remotes/origin/$branch"
+git rev-parse --verify "$source_ref^{commit}" >/dev/null
+latest=
+latest_code=-1
+while IFS= read -r tag; do
+  if version_parse "$tag" && (( VERSION_CODE > latest_code )); then
+    latest=$tag
+    latest_code=$VERSION_CODE
+  fi
+done < <(git tag --list 'v[0-9]*')
+
+if [[ -z $latest ]]; then
+  # Bootstrap from the base version already declared by this app.
+  base=$(python3 -c 'import json; print(json.load(open("AppScope/app.json5"))["app"]["versionName"])')
+  version_parse "$base"
+  [[ $VERSION_STAGE == stable ]]
+  beta=1
+  if [[ -n $bump && $bump != current ]]; then
+    echo "首次发布使用工程版本 $base，请选择 current" >&2
+    exit 1
+  fi
+else
+  version_parse "$latest"
+  major=$VERSION_MAJOR minor=$VERSION_MINOR patch=$VERSION_PATCH
+  if [[ -z $bump ]]; then
+    echo "当前版本 $latest"
+    read -r -p '版本增量 [major/minor/patch/current]：' bump
+  fi
+  beta=1
+  case $bump in
+    major) base="$((major + 1)).0.0" ;;
+    minor) base="$major.$((minor + 1)).0" ;;
+    patch) base="$major.$minor.$((patch + 1))" ;;
+    current)
+      [[ $VERSION_STAGE == beta ]] || { echo 'current 需要已有 Beta 版本' >&2; exit 1; }
+      base=$VERSION_BASE
+      beta=$((VERSION_BETA + 1)) ;;
+    *) echo "未知版本增量：$bump" >&2; exit 1 ;;
+  esac
+fi
+
+if [[ -z $stage ]]; then
+  read -r -p '发布阶段 [beta/stable]：' stage
+fi
+case $stage in
+  beta) target=v$base-beta.$beta ;;
+  stable) target=v$base ;;
+  *) echo "未知发布阶段：$stage" >&2; exit 1 ;;
+esac
+version_parse "$target" || { echo "版本超出允许范围：$target" >&2; exit 1; }
+(( VERSION_CODE > latest_code )) || exit 1
+
+commit=$(git rev-parse "$source_ref^{commit}")
+baseline=$(release_baseline "$target" "$commit")
+printf '版本 %s，包内 %s (%s)，来源 %s@%s，日志起点 %s\n' \
+  "$target" "$VERSION_APP_NAME" "$VERSION_CODE" "$branch" "$commit" "${baseline:-初始提交}"
+if [[ $dry_run == true ]]; then
+  exit 0
+fi
+read -r -p '确认创建、推送发版 tag 并触发 AGC 上传？[y/N] ' confirm
+[[ $confirm == [yY] ]] || exit 0
+git tag -a "$target" "$commit" -m "Release $target"
+git push origin "refs/tags/$target"

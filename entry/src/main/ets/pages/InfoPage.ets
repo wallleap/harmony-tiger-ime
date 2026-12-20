@@ -1,0 +1,450 @@
+import { common } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
+import { redirectToOnboardingIfNeeded } from '../inputmethod/ImeSetup';
+
+const HEADER_CONTENT_HEIGHT: number = 56;
+const HEADER_CONTROL_SIZE: number = 44;
+const HEADER_VISUAL_BOTTOM_INSET: number = (HEADER_CONTENT_HEIGHT - HEADER_CONTROL_SIZE) / 2;
+const HEADER_FADE_EXTRA: number = 32;
+const HEADER_FADE_RAMP: number = 12;
+const LIST_TOP_PADDING: number = 4;
+
+interface InfoSection {
+  heading: string;
+  lines: string[];
+}
+
+interface InfoContent {
+  title: string;
+  intro: string;
+  sections: InfoSection[];
+}
+
+interface InfoRouteParams {
+  type?: string;
+}
+
+function usageContent(): InfoContent {
+  return {
+    title: '使用说明',
+    intro: '完成启用与默认输入法选择后，即可在任意输入框中使用虎码输入法。',
+    sections: [
+      {
+        heading: '启用与选择',
+        lines: [
+          '打开「设置 > 系统 > 输入法」，启用「虎码输入法」。',
+          '在同一页面的「默认输入法」中选择「虎码输入法」。',
+          '两项都满足后，应用会自动进入设置页；再次打开应用会直接进入设置页。'
+        ]
+      },
+      {
+        heading: '开始输入',
+        lines: [
+          '聚焦任意文本输入框，系统会弹出虎码输入法键盘。',
+          '输入虎码编码后点击候选词，或使用空格、回车提交。',
+          '在键盘中可切换符号、数字和中英文状态。'
+        ]
+      },
+      {
+        heading: '切换与设置',
+        lines: [
+          '在系统输入法切换入口或键盘面板中选择「虎码输入法」。',
+          '轻按 Shift 切换中英文前，可在输入法面板的「设置 > 输入行为」中开启对应开关。'
+        ]
+      }
+    ]
+  };
+}
+
+function modelContent(): InfoContent {
+  return {
+    title: '模型下载说明',
+    intro: '整句输入使用本地五阶模型 sentence-fivegram-mobile.bin（约 387 MiB），模型不会随安装包一起打包。',
+    sections: [
+      {
+        heading: '下载步骤',
+        lines: [
+          '在文本输入框调出虎码输入法键盘。',
+          '点击候选栏右上角齿轮，进入「设置 > 模型管理」。',
+          '按提示开启输入法的完全访问权限后，点击下载。',
+          '下载完成后会自动校验文件大小、文件头与 SHA-256，校验通过后自动加载。'
+        ]
+      },
+      {
+        heading: '说明',
+        lines: [
+          '下载支持断点续传和暂停；镜像失败时会回退到原始地址。',
+          '基础模式下仅支持离线字词输入，不能下载或加载整句模型。'
+        ]
+      }
+    ]
+  };
+}
+
+function schemeContent(): InfoContent {
+  return {
+    title: '输入方案',
+    intro: '当前使用内置虎码输入方案，支持字词输入与整句输入。',
+    sections: [
+      {
+        heading: '编码方案',
+        lines: [
+          '虎码编码由字母键组成；输入编码后显示候选，空格或回车提交。'
+        ]
+      },
+      {
+        heading: '内置码表',
+        lines: [
+          '包含 tiger.tcd、tiger.tcd.sentence.tcd、tiger.tcd.supplement.tcd 三个本地码表。'
+        ]
+      },
+      {
+        heading: '整句输入',
+        lines: [
+          '整句解码需要先在模型管理中下载本地五阶模型；未下载时使用离线字词输入。'
+        ]
+      },
+      {
+        heading: '方案切换',
+        lines: [
+          '当前版本仅内置虎码方案，后续如增加其他方案会在此处展示。'
+        ]
+      }
+    ]
+  };
+}
+
+function modelManageContent(): InfoContent {
+  return {
+    title: '模型管理',
+    intro: '整句模型用于在本地进行五阶整句解码，文件约 387 MiB，不会随安装包一起打包。',
+    sections: [
+      {
+        heading: '当前入口',
+        lines: [
+          '模型下载与管理目前在输入法面板中完成：调出虎码输入法键盘，点击候选栏右上角齿轮，进入「设置 > 模型管理」。'
+        ]
+      },
+      {
+        heading: '下载与校验',
+        lines: [
+          '开启完全访问后可以下载；支持断点续传、暂停、镜像失败回退原始地址，以及文件大小、文件头与 SHA-256 校验，校验失败会自动回滚。'
+        ]
+      },
+      {
+        heading: '基础模式',
+        lines: [
+          '基础模式下仅支持离线字词输入，不能下载或加载整句模型。'
+        ]
+      }
+    ]
+  };
+}
+
+function privacyContent(): InfoContent {
+  return {
+    title: '隐私说明',
+    intro: '虎码输入法不收集、不上传你的输入内容。',
+    sections: [
+      {
+        heading: '本地处理',
+        lines: [
+          '输入内容仅在设备本地参与候选解码。',
+          '整句自学习记录与设置保存在输入法扩展沙箱内，不会上传到任何第三方服务。',
+          '密码、锁屏密码、数字密码、新密码与一次性验证码输入框不参与学习。'
+        ]
+      },
+      {
+        heading: '网络访问',
+        lines: [
+          '下载整句模型时会访问 GitHub 原始地址或常用加速镜像，请求仅涉及模型文件，不包含输入内容。'
+        ]
+      }
+    ]
+  };
+}
+
+function licenseContent(): InfoContent {
+  return {
+    title: '开源许可',
+    intro: '虎码输入法以 GPL-3.0-only 许可发布，完整许可证见项目仓库的 LICENSE 文件。',
+    sections: [
+      {
+        heading: '核心引擎',
+        lines: [
+          '移植自 tigirl（https://github.com/lvyww/tigirl），基准提交 20ee45facd22721490a8b8c83a23e91b3c7863ee。'
+        ]
+      },
+      {
+        heading: '内置码表',
+        lines: [
+          'tiger.tcd、tiger.tcd.sentence.tcd、tiger.tcd.supplement.tcd 来自 tigirl 项目数据。'
+        ]
+      },
+      {
+        heading: '整句模型',
+        lines: [
+          'sentence-fivegram-mobile.bin 来自 wallleap/huma-rime-config，不随安装包打包，使用与再分发前需确认其许可与来源。'
+        ]
+      },
+      {
+        heading: '第三方说明',
+        lines: [
+          'Unicode 字符属性数据生成自 Windows ICU Unicode 15.1.0；更多说明见项目仓库 THIRD_PARTY_NOTICES.md。'
+        ]
+      },
+      {
+        heading: '再分发',
+        lines: [
+          '发布程序及安装包时，应保留 LICENSE 与第三方声明，并按 GPL v3 提供对应源码及构建、安装脚本。'
+        ]
+      }
+    ]
+  };
+}
+
+function resolveInfoContent(type: string | undefined): InfoContent {
+  if (type === 'model') {
+    return modelContent();
+  }
+  if (type === 'scheme') {
+    return schemeContent();
+  }
+  if (type === 'modelManage') {
+    return modelManageContent();
+  }
+  if (type === 'privacy') {
+    return privacyContent();
+  }
+  if (type === 'license') {
+    return licenseContent();
+  }
+  return usageContent();
+}
+
+@Entry
+@Component
+struct InfoPage {
+  @State statusBarHeight: number = 0;
+  @State systemBottomHeight: number = 0;
+  @State navigationIndicatorHeight: number = 0;
+  private info: InfoContent = usageContent();
+  private mainWindow: window.Window | undefined = undefined;
+  private checkingSetup: boolean = false;
+  private leavingForOnboarding: boolean = false;
+
+  private uiContext(): common.UIAbilityContext {
+    return this.getUIContext().getHostContext() as common.UIAbilityContext;
+  }
+
+  aboutToAppear(): void {
+    try {
+      const params = this.getUIContext().getRouter().getParams() as InfoRouteParams;
+      this.info = resolveInfoContent(params !== undefined ? params.type : undefined);
+    } catch (_error) {
+      this.info = usageContent();
+    }
+    this.initImmersiveInsets();
+  }
+
+  aboutToDisappear(): void {
+    if (this.mainWindow !== undefined) {
+      try {
+        this.mainWindow.off('avoidAreaChange');
+      } catch (_error) {
+        // Ignore listener cleanup failures during page teardown.
+      }
+    }
+  }
+
+  onPageShow(): void {
+    this.ensureImeSetup();
+  }
+
+  private async ensureImeSetup(): Promise<void> {
+    if (this.checkingSetup || this.leavingForOnboarding) {
+      return;
+    }
+    this.checkingSetup = true;
+    try {
+      this.leavingForOnboarding = await redirectToOnboardingIfNeeded(
+        this.getUIContext(), this.uiContext().abilityInfo.bundleName);
+    } catch (_error) {
+      this.leavingForOnboarding = false;
+    } finally {
+      this.checkingSetup = false;
+    }
+  }
+
+  private applyAvoidArea(type: window.AvoidAreaType, area: window.AvoidArea): void {
+    const uiContext = this.getUIContext();
+    if (type === window.AvoidAreaType.TYPE_SYSTEM) {
+      this.statusBarHeight = uiContext.px2vp(area.topRect.height);
+      this.systemBottomHeight = uiContext.px2vp(area.bottomRect.height);
+    } else if (type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
+      this.navigationIndicatorHeight = uiContext.px2vp(area.bottomRect.height);
+    }
+  }
+
+  private navigationInset(): number {
+    return Math.max(this.systemBottomHeight, this.navigationIndicatorHeight);
+  }
+
+  private headerBodyHeight(): number {
+    return this.statusBarHeight + HEADER_CONTENT_HEIGHT - HEADER_VISUAL_BOTTOM_INSET;
+  }
+
+  private headerShellHeight(): number {
+    return this.headerBodyHeight() + HEADER_FADE_EXTRA;
+  }
+
+  private contentTopPadding(): number {
+    return this.headerBodyHeight() + HEADER_FADE_EXTRA + LIST_TOP_PADDING;
+  }
+
+  private headerFadeFullStop(): number {
+    const bodyHeight = this.headerBodyHeight();
+    return Math.max(0, bodyHeight - HEADER_FADE_RAMP) / this.headerShellHeight();
+  }
+
+  private headerBlurEdgeStop(): number {
+    return this.headerBodyHeight() / this.headerShellHeight();
+  }
+
+  private async initImmersiveInsets(): Promise<void> {
+    try {
+      const mainWindow = await window.getLastWindow(this.uiContext());
+      this.mainWindow = mainWindow;
+      this.applyAvoidArea(window.AvoidAreaType.TYPE_SYSTEM,
+        mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM));
+      this.applyAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR,
+        mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR));
+      mainWindow.on('avoidAreaChange', (data: window.AvoidAreaOptions) => {
+        this.applyAvoidArea(data.type, data.area);
+      });
+    } catch (_error) {
+      // Fall back to the system safe area if avoid-area querying is unavailable.
+    }
+  }
+
+  @Builder
+  Header() {
+    Row({ space: 8 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.chevron_left'))
+          .fontSize(28)
+          .fontColor([$r('app.color.text_primary')])
+      }
+      .width(44)
+      .height(44)
+      .borderRadius(22)
+      .backgroundColor($r('app.color.bg_control'))
+      .responseRegion({ x: -2, y: -2, width: 48, height: 48 })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+      .accessibilityText('返回')
+      .onClick(() => {
+        this.getUIContext().getRouter().back();
+      })
+
+      Text(this.info.title)
+        .fontSize(20)
+        .lineHeight(30)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .height(this.statusBarHeight + HEADER_CONTENT_HEIGHT)
+    .padding({ left: 16, right: 16, top: this.statusBarHeight })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Scroll() {
+        Column() {
+          Column({ space: 16 }) {
+            Text(this.info.intro)
+              .fontSize(16)
+              .lineHeight(24)
+              .fontColor($r('app.color.text_primary'))
+              .width('100%')
+              .padding(16)
+              .backgroundColor($r('app.color.bg_surface'))
+              .borderRadius(16)
+
+            ForEach(this.info.sections, (section: InfoSection) => {
+              Column({ space: 8 }) {
+                Text(section.heading)
+                  .fontSize(16)
+                  .lineHeight(24)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.text_primary'))
+                  .width('100%')
+                ForEach(section.lines, (line: string) => {
+                  Text(line)
+                    .fontSize(14)
+                    .lineHeight(21)
+                    .fontColor($r('app.color.text_secondary'))
+                    .width('100%')
+                }, (line: string) => line)
+              }
+              .width('100%')
+              .padding(16)
+              .backgroundColor($r('app.color.bg_surface'))
+              .borderRadius(16)
+              .alignItems(HorizontalAlign.Start)
+            }, (section: InfoSection) => section.heading)
+          }
+          .width('100%')
+          .constraintSize({ maxWidth: 720 })
+          .padding({
+            left: 16,
+            right: 16,
+            top: this.contentTopPadding(),
+            bottom: 32 + this.navigationInset()
+          })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Center)
+      }
+      .width('100%')
+      .height('100%')
+      .scrollable(ScrollDirection.Vertical)
+      .scrollBar(BarState.Off)
+      .align(Alignment.Top)
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+
+      Stack({ alignContent: Alignment.TopStart }) {
+        Row()
+          .width('100%')
+          .height(this.headerBodyHeight())
+          .backdropBlur(24)
+          .hitTestBehavior(HitTestMode.None)
+
+        Row()
+          .width('100%')
+          .height(this.headerShellHeight())
+          .linearGradient({
+            angle: 180,
+            colors: [
+              [$r('app.color.bg_header_blur'), 0],
+              [$r('app.color.bg_header_blur'), this.headerFadeFullStop()],
+              [$r('app.color.bg_header_blur_strong'), this.headerBlurEdgeStop()],
+              [$r('app.color.bg_header_blur_transparent'), 1]
+            ]
+          })
+          .hitTestBehavior(HitTestMode.None)
+
+        this.Header()
+      }
+      .width('100%')
+      .height(this.headerShellHeight())
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.bg_canvas'))
+  }
+}

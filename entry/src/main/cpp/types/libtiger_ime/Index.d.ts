@@ -1,0 +1,96 @@
+export interface KeyInput {
+  vk: number;
+  scan?: number;
+  down: boolean;
+  shift?: boolean;
+  ctrl?: boolean;
+  alt?: boolean;
+  win?: boolean;
+  caps?: boolean;
+  num?: boolean;
+  extended?: boolean;
+}
+
+export interface KeyOutcome {
+  handled: boolean;
+  cancelComposition: boolean;
+  awaitSentenceDecode: boolean;
+  openAddWord: boolean;
+  commit: string;
+}
+
+export interface CandidateData {
+  display: string;
+  commit: string;
+  annotation: string;
+}
+
+export interface SnapshotData {
+  chinese: boolean;
+  mode: number;
+  raw: string;
+  surface: string;
+  page: number;
+  total: number;
+  selectedCandidate: number;
+  sentenceDecodePending: boolean;
+  candidates: CandidateData[];
+}
+
+export interface SessionStatus {
+  dictionaryLoaded: boolean;
+  sentenceLoaded: boolean;
+  modelLoaded: boolean;
+  modelBytes: number;
+  modelError: string;
+  sentenceError: string;
+  learningCount: number;
+}
+
+export interface ConfigureOptions {
+  maxCodeLength: number;
+  pageSize: number;
+  shiftToggle: boolean;
+  englishPunctuation: boolean;
+  showComment: boolean;
+  tabClear: boolean;
+  clearOnNoCode: boolean;
+  mixedInput: boolean;
+  autoCommit: boolean;
+  selfLearning: boolean;
+}
+
+export interface LoadModelResult {
+  ok: boolean;
+  error: string;
+}
+
+export const getVersion: () => string;
+export const createEngine: (
+  dictionaryPath: string,
+  sentenceDictionaryPath: string,
+  modelPath: string,
+  userJournalPath: string,
+  learningJournalPath: string
+) => number;
+export const destroyEngine: (handle: number) => void;
+export const processKey: (handle: number, input: KeyInput) => KeyOutcome;
+export const selectCandidate: (handle: number, index: number) => KeyOutcome;
+export const setChinese: (handle: number, chinese: boolean) => KeyOutcome;
+export const decodeSentence: (handle: number) => boolean;
+export const getSnapshot: (handle: number) => SnapshotData;
+export const cancel: (handle: number) => void;
+export const focusChanged: (handle: number) => void;
+export const loadModel: (handle: number, modelPath: string) => LoadModelResult;
+export const unloadModel: (handle: number) => void;
+export const getStatus: (handle: number) => SessionStatus;
+export const configureShortcut: (handle: number, options: ConfigureOptions) => boolean;
+export const setPrivateInput: (handle: number, privateInput: boolean) => void;
+export const clearLearning: (handle: number) => boolean;
+export const getLearningCount: (handle: number) => number;
+export const copyRawFile: (
+  sourceFd: number,
+  offset: number,
+  length: number,
+  destination: string
+) => boolean;

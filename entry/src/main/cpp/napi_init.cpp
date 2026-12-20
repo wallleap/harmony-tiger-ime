@@ -1,0 +1,520 @@
+#include "napi/native_api.h"
+#include "ime_bridge.h"
+
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using namespace tigerime;
+
+void throwError(napi_env env, const std::string& message) {
+    napi_throw_error(env, nullptr, message.c_str());
+}
+
+std::string stringFromValue(napi_env env, napi_value value, const char* name) {
+    napi_valuetype type = napi_undefined;
+    if (napi_typeof(env, value, &type) != napi_ok || type != napi_string) {
+        throw std::runtime_error(std::string(name) + " must be a string");
+    }
+    std::size_t length = 0;
+    if (napi_get_value_string_utf8(env, value, nullptr, 0, &length) != napi_ok) {
+        throw std::runtime_error(std::string("cannot read ") + name);
+    }
+    std::string result(length, '\0');
+    std::size_t copied = 0;
+    if (length > 0 &&
+        napi_get_value_string_utf8(env, value, result.data(), result.size() + 1, &copied) != napi_ok) {
+        throw std::runtime_error(std::string("cannot decode ") + name);
+    }
+    result.resize(copied);
+    return result;
+}
+
+bool hasProperty(napi_env env, napi_value object, const char* name) {
+    bool present = false;
+    if (napi_has_named_property(env, object, name, &present) != napi_ok) {
+        throw std::runtime_error(std::string("cannot inspect property ") + name);
+    }
+    return present;
+}
+
+napi_value property(napi_env env, napi_value object, const char* name) {
+    napi_value value = nullptr;
+    if (napi_get_named_property(env, object, name, &value) != napi_ok) {
+        throw std::runtime_error(std::string("cannot read property ") + name);
+    }
+    return value;
+}
+
+bool boolProperty(napi_env env, napi_value object, const char* name, bool fallback) {
+    if (!hasProperty(env, object, name)) {
+        return fallback;
+    }
+    napi_value value = property(env, object, name);
+    napi_valuetype type = napi_undefined;
+    if (napi_typeof(env, value, &type) != napi_ok || type == napi_undefined || type == napi_null) {
+        return fallback;
+    }
+    bool result = false;
+    if (type != napi_boolean || napi_get_value_bool(env, value, &result) != napi_ok) {
+        throw std::runtime_error(std::string(name) + " must be a boolean");
+    }
+    return result;
+}
+
+int intProperty(napi_env env, napi_value object, const char* name, int fallback) {
+    if (!hasProperty(env, object, name)) {
+        return fallback;
+    }
+    napi_value value = property(env, object, name);
+    napi_valuetype type = napi_undefined;
+    if (napi_typeof(env, value, &type) != napi_ok || type == napi_undefined || type == napi_null) {
+        return fallback;
+    }
+    std::int32_t result = 0;
+    if (type != napi_number || napi_get_value_int32(env, value, &result) != napi_ok) {
+        throw std::runtime_error(std::string(name) + " must be an integer");
+    }
+    return result;
+}
+
+std::uint32_t uintProperty(napi_env env, napi_value object, const char* name, std::uint32_t fallback) {
+    if (!hasProperty(env, object, name)) {
+        return fallback;
+    }
+    napi_value value = property(env, object, name);
+    napi_valuetype type = napi_undefined;
+    if (napi_typeof(env, value, &type) != napi_ok || type == napi_undefined || type == napi_null) {
+        return fallback;
+    }
+    std::uint32_t result = 0;
+    if (type != napi_number || napi_get_value_uint32(env, value, &result) != napi_ok) {
+        throw std::runtime_error(std::string(name) + " must be an unsigned integer");
+    }
+    return result;
+}
+
+std::int64_t int64Value(napi_env env, napi_value value, const char* name) {
+    napi_valuetype type = napi_undefined;
+    if (napi_typeof(env, value, &type) != napi_ok || type != napi_number) {
+        throw std::runtime_error(std::string(name) + " must be a number");
+    }
+    std::int64_t result = 0;
+    if (napi_get_value_int64(env, value, &result) != napi_ok) {
+        throw std::runtime_error(std::string("cannot read ") + name);
+    }
+    return result;
+}
+
+std::uint32_t uint32Value(napi_env env, napi_value value, const char* name) {
+    napi_valuetype type = napi_undefined;
+    if (napi_typeof(env, value, &type) != napi_ok || type != napi_number) {
+        throw std::runtime_error(std::string(name) + " must be a number");
+    }
+    std::uint32_t result = 0;
+    if (napi_get_value_uint32(env, value, &result) != napi_ok) {
+        throw std::runtime_error(std::string("cannot read ") + name);
+    }
+    return result;
+}
+
+bool boolValue(napi_env env, napi_value value) {
+    bool result = false;
+    if (napi_get_value_bool(env, value, &result) != napi_ok) {
+        throw std::runtime_error("expected a boolean");
+    }
+    return result;
+}
+
+napi_value utf16String(napi_env env, const std::u16string& text) {
+    napi_value result = nullptr;
+    if (napi_create_string_utf16(
+            env,
+            reinterpret_cast<const char16_t*>(text.data()),
+            text.size(),
+            &result) != napi_ok) {
+        throw std::runtime_error("cannot create UTF-16 string");
+    }
+    return result;
+}
+
+void setBool(napi_env env, napi_value object, const char* name, bool value) {
+    napi_value item = nullptr;
+    napi_get_boolean(env, value, &item);
+    napi_set_named_property(env, object, name, item);
+}
+
+void setString(napi_env env, napi_value object, const char* name, const std::u16string& value) {
+    napi_set_named_property(env, object, name, utf16String(env, value));
+}
+
+void setInt(napi_env env, napi_value object, const char* name, std::int32_t value) {
+    napi_value item = nullptr;
+    napi_create_int32(env, value, &item);
+    napi_set_named_property(env, object, name, item);
+}
+
+void setUint(napi_env env, napi_value object, const char* name, std::uint32_t value) {
+    napi_value item = nullptr;
+    napi_create_uint32(env, value, &item);
+    napi_set_named_property(env, object, name, item);
+}
+
+void setDouble(napi_env env, napi_value object, const char* name, double value) {
+    napi_value item = nullptr;
+    napi_create_double(env, value, &item);
+    napi_set_named_property(env, object, name, item);
+}
+
+napi_value getArg(napi_env env, napi_callback_info info, std::size_t index, std::size_t expected) {
+    std::size_t argc = expected;
+    std::vector<napi_value> args(expected);
+    if (napi_get_cb_info(env, info, &argc, args.data(), nullptr, nullptr) != napi_ok) {
+        throw std::runtime_error("cannot read native arguments");
+    }
+    if (argc <= index) {
+        throw std::runtime_error("missing native argument");
+    }
+    return args[index];
+}
+
+std::vector<napi_value> getArgs(napi_env env, napi_callback_info info, std::size_t expected) {
+    std::size_t argc = expected;
+    std::vector<napi_value> args(expected, nullptr);
+    if (napi_get_cb_info(env, info, &argc, args.data(), nullptr, nullptr) != napi_ok) {
+        throw std::runtime_error("cannot read native arguments");
+    }
+    if (argc < expected) {
+        throw std::runtime_error("missing native argument");
+    }
+    return args;
+}
+
+std::intptr_t handleValue(napi_env env, napi_value value) {
+    return static_cast<std::intptr_t>(int64Value(env, value, "engine handle"));
+}
+
+napi_value makeOutcome(napi_env env, const KeyOutcome& outcome) {
+    napi_value object = nullptr;
+    napi_create_object(env, &object);
+    setBool(env, object, "handled", outcome.handled);
+    setBool(env, object, "cancelComposition", outcome.cancelComposition);
+    setBool(env, object, "awaitSentenceDecode", outcome.awaitSentenceDecode);
+    setBool(env, object, "openAddWord", outcome.openAddWord);
+    setString(env, object, "commit", outcome.commit);
+    return object;
+}
+
+KeyInput parseKeyInput(napi_env env, napi_value value) {
+    KeyInput input;
+    input.vk = intProperty(env, value, "vk", 0);
+    input.scan = intProperty(env, value, "scan", 0);
+    input.down = boolProperty(env, value, "down", true);
+    input.shift = boolProperty(env, value, "shift", false);
+    input.ctrl = boolProperty(env, value, "ctrl", false);
+    input.alt = boolProperty(env, value, "alt", false);
+    input.win = boolProperty(env, value, "win", false);
+    input.caps = boolProperty(env, value, "caps", false);
+    input.num = boolProperty(env, value, "num", true);
+    input.extended = boolProperty(env, value, "extended", false);
+    return input;
+}
+
+napi_value makeSnapshot(napi_env env, const SnapshotData& data) {
+    napi_value object = nullptr;
+    napi_create_object(env, &object);
+    setBool(env, object, "chinese", data.chinese);
+    setInt(env, object, "mode", data.mode);
+    setString(env, object, "raw", data.raw);
+    setString(env, object, "surface", data.surface);
+    setInt(env, object, "page", data.page);
+    setUint(env, object, "total", data.total);
+    setInt(env, object, "selectedCandidate", data.selectedCandidate);
+    setBool(env, object, "sentenceDecodePending", data.sentenceDecodePending);
+
+    napi_value candidates = nullptr;
+    napi_create_array_with_length(env, data.candidates.size(), &candidates);
+    for (std::uint32_t i = 0; i < data.candidates.size(); ++i) {
+        napi_value item = nullptr;
+        napi_create_object(env, &item);
+        setString(env, item, "display", data.candidates[i].display);
+        setString(env, item, "commit", data.candidates[i].commit);
+        setString(env, item, "annotation", data.candidates[i].annotation);
+        napi_set_element(env, candidates, i, item);
+    }
+    napi_set_named_property(env, object, "candidates", candidates);
+    return object;
+}
+
+napi_value makeStatus(napi_env env, const SessionStatus& status) {
+    napi_value object = nullptr;
+    napi_create_object(env, &object);
+    setBool(env, object, "dictionaryLoaded", status.dictionaryLoaded);
+    setBool(env, object, "sentenceLoaded", status.sentenceLoaded);
+    setBool(env, object, "modelLoaded", status.modelLoaded);
+    setDouble(env, object, "modelBytes", static_cast<double>(status.modelBytes));
+    setString(env, object, "modelError", status.modelError);
+    setString(env, object, "sentenceError", status.sentenceError);
+    setDouble(env, object, "learningCount", static_cast<double>(status.learningCount));
+    return object;
+}
+
+template <typename Fn>
+napi_value guard(napi_env env, Fn&& fn) {
+    try {
+        return fn();
+    } catch (const std::exception& exception) {
+        throwError(env, exception.what());
+    } catch (...) {
+        throwError(env, "unknown native error");
+    }
+    return nullptr;
+}
+
+napi_value GetVersion(napi_env env, napi_callback_info) {
+    return guard(env, [&]() {
+        napi_value version = nullptr;
+        napi_create_string_utf8(env, "0.1.0", NAPI_AUTO_LENGTH, &version);
+        return version;
+    });
+}
+
+napi_value CreateEngine(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 5);
+        const auto handle = createSession(
+            stringFromValue(env, args[0], "dictionaryPath"),
+            stringFromValue(env, args[1], "sentenceDictionaryPath"),
+            stringFromValue(env, args[2], "modelPath"),
+            stringFromValue(env, args[3], "userJournalPath"),
+            stringFromValue(env, args[4], "learningJournalPath"));
+        napi_value result = nullptr;
+        napi_create_int64(env, static_cast<std::int64_t>(handle), &result);
+        return result;
+    });
+}
+
+napi_value DestroyEngine(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 1);
+        destroySession(handleValue(env, args[0]));
+        napi_value undefined = nullptr;
+        napi_get_undefined(env, &undefined);
+        return undefined;
+    });
+}
+
+napi_value ProcessKey(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        const auto outcome = processKey(handleValue(env, args[0]), parseKeyInput(env, args[1]));
+        return makeOutcome(env, outcome);
+    });
+}
+
+napi_value SelectCandidate(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        const auto outcome = selectCandidate(
+            handleValue(env, args[0]), uint32Value(env, args[1], "candidate index"));
+        return makeOutcome(env, outcome);
+    });
+}
+
+napi_value SetChinese(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        const auto outcome = setChinese(handleValue(env, args[0]), boolValue(env, args[1]));
+        return makeOutcome(env, outcome);
+    });
+}
+
+napi_value DecodeSentence(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 1);
+        napi_value result = nullptr;
+        napi_get_boolean(env, decodeSentence(handleValue(env, args[0])), &result);
+        return result;
+    });
+}
+
+napi_value GetSnapshot(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 1);
+        return makeSnapshot(env, snapshot(handleValue(env, args[0])));
+    });
+}
+
+napi_value Cancel(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 1);
+        cancel(handleValue(env, args[0]));
+        napi_value undefined = nullptr;
+        napi_get_undefined(env, &undefined);
+        return undefined;
+    });
+}
+
+napi_value FocusChanged(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 1);
+        focusChanged(handleValue(env, args[0]));
+        napi_value undefined = nullptr;
+        napi_get_undefined(env, &undefined);
+        return undefined;
+    });
+}
+
+napi_value LoadModel(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        std::u16string error;
+        const bool ok = loadModel(
+            handleValue(env, args[0]),
+            stringFromValue(env, args[1], "modelPath"),
+            error);
+        napi_value object = nullptr;
+        napi_create_object(env, &object);
+        setBool(env, object, "ok", ok);
+        setString(env, object, "error", error);
+        return object;
+    });
+}
+
+napi_value UnloadModel(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 1);
+        unloadModel(handleValue(env, args[0]));
+        napi_value undefined = nullptr;
+        napi_get_undefined(env, &undefined);
+        return undefined;
+    });
+}
+
+napi_value GetStatus(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 1);
+        return makeStatus(env, status(handleValue(env, args[0])));
+    });
+}
+
+napi_value ConfigureShortcut(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        const auto handle = handleValue(env, args[0]);
+        const auto options = args[1];
+        const bool ok = configureShortcut(
+            handle,
+            intProperty(env, options, "maxCodeLength", 4),
+            intProperty(env, options, "pageSize", 5),
+            boolProperty(env, options, "shiftToggle", true),
+            boolProperty(env, options, "englishPunctuation", false),
+            boolProperty(env, options, "showComment", true),
+            boolProperty(env, options, "tabClear", true),
+            boolProperty(env, options, "clearOnNoCode", true),
+            boolProperty(env, options, "mixedInput", false),
+            boolProperty(env, options, "autoCommit", true),
+            boolProperty(env, options, "selfLearning", true));
+        napi_value result = nullptr;
+        napi_get_boolean(env, ok, &result);
+        return result;
+    });
+}
+
+napi_value SetPrivateInput(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        setPrivateInput(handleValue(env, args[0]), boolValue(env, args[1]));
+        napi_value undefined = nullptr;
+        napi_get_undefined(env, &undefined);
+        return undefined;
+    });
+}
+
+napi_value ClearLearning(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 1);
+        napi_value result = nullptr;
+        napi_get_boolean(env, clearLearning(handleValue(env, args[0])), &result);
+        return result;
+    });
+}
+
+napi_value GetLearningCount(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 1);
+        napi_value result = nullptr;
+        napi_create_double(
+            env,
+            static_cast<double>(learningCount(handleValue(env, args[0]))),
+            &result);
+        return result;
+    });
+}
+
+napi_value CopyRawFile(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 4);
+        const auto fd = int64Value(env, args[0], "source fd");
+        const auto offset = int64Value(env, args[1], "offset");
+        const auto length = int64Value(env, args[2], "length");
+        if (fd < 0 || offset < 0 || length < 0) {
+            throw std::runtime_error("file range must be non-negative");
+        }
+        const bool ok = copyRawFile(
+            static_cast<int>(fd),
+            static_cast<std::uint64_t>(offset),
+            static_cast<std::uint64_t>(length),
+            stringFromValue(env, args[3], "destination"));
+        napi_value result = nullptr;
+        napi_get_boolean(env, ok, &result);
+        return result;
+    });
+}
+
+} // namespace
+
+EXTERN_C_START
+static napi_value Init(napi_env env, napi_value exports) {
+    napi_property_descriptor desc[] = {
+        { "getVersion", nullptr, GetVersion, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "createEngine", nullptr, CreateEngine, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "destroyEngine", nullptr, DestroyEngine, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "processKey", nullptr, ProcessKey, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "selectCandidate", nullptr, SelectCandidate, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setChinese", nullptr, SetChinese, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "decodeSentence", nullptr, DecodeSentence, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "getSnapshot", nullptr, GetSnapshot, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "cancel", nullptr, Cancel, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "focusChanged", nullptr, FocusChanged, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "loadModel", nullptr, LoadModel, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "unloadModel", nullptr, UnloadModel, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "getStatus", nullptr, GetStatus, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "configureShortcut", nullptr, ConfigureShortcut, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setPrivateInput", nullptr, SetPrivateInput, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "clearLearning", nullptr, ClearLearning, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "getLearningCount", nullptr, GetLearningCount, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "copyRawFile", nullptr, CopyRawFile, nullptr, nullptr, nullptr, napi_default, nullptr }
+    };
+    napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
+    return exports;
+}
+EXTERN_C_END
+
+static napi_module tigerModule = {
+    .nm_version = 1,
+    .nm_flags = 0,
+    .nm_filename = nullptr,
+    .nm_register_func = Init,
+    .nm_modname = "tiger_ime",
+    .nm_priv = ((void*)0),
+    .reserved = { 0 },
+};
+
+extern "C" __attribute__((constructor)) void RegisterTigerImeModule(void) {
+    napi_module_register(&tigerModule);
+}

@@ -1,0 +1,98 @@
+#pragma once
+
+#include <cstdint>
+#include <cstddef>
+#include <string>
+#include <vector>
+
+namespace tigerime {
+
+struct KeyInput {
+    int vk = 0;
+    int scan = 0;
+    bool down = true;
+    bool shift = false;
+    bool ctrl = false;
+    bool alt = false;
+    bool win = false;
+    bool caps = false;
+    bool num = true;
+    bool extended = false;
+};
+
+struct KeyOutcome {
+    bool handled = false;
+    bool cancelComposition = false;
+    bool awaitSentenceDecode = false;
+    bool openAddWord = false;
+    std::u16string commit;
+};
+
+struct CandidateData {
+    std::u16string display;
+    std::u16string commit;
+    std::u16string annotation;
+};
+
+struct SnapshotData {
+    bool chinese = true;
+    int mode = 0;
+    std::u16string raw;
+    std::u16string surface;
+    int page = 0;
+    std::uint32_t total = 0;
+    int selectedCandidate = -1;
+    bool sentenceDecodePending = false;
+    std::vector<CandidateData> candidates;
+};
+
+struct SessionStatus {
+    bool dictionaryLoaded = false;
+    bool sentenceLoaded = false;
+    bool modelLoaded = false;
+    std::uint64_t modelBytes = 0;
+    std::u16string modelError;
+    std::u16string sentenceError;
+    std::size_t learningCount = 0;
+};
+
+std::intptr_t createSession(
+    const std::string& dictionaryPath,
+    const std::string& sentenceDictionaryPath,
+    const std::string& modelPath,
+    const std::string& userJournalPath,
+    const std::string& learningJournalPath);
+void destroySession(std::intptr_t handle);
+
+KeyOutcome processKey(std::intptr_t handle, const KeyInput& input);
+KeyOutcome selectCandidate(std::intptr_t handle, std::uint32_t index);
+KeyOutcome setChinese(std::intptr_t handle, bool chinese);
+bool decodeSentence(std::intptr_t handle);
+SnapshotData snapshot(std::intptr_t handle);
+void cancel(std::intptr_t handle);
+void focusChanged(std::intptr_t handle);
+
+bool loadModel(std::intptr_t handle, const std::string& modelPath, std::u16string& error);
+void unloadModel(std::intptr_t handle);
+SessionStatus status(std::intptr_t handle);
+
+bool copyRawFile(int sourceFd, std::uint64_t offset, std::uint64_t length, const std::string& destination);
+
+bool configureShortcut(
+    std::intptr_t handle,
+    int maxCodeLength,
+    int pageSize,
+    bool shiftToggle,
+    bool englishPunctuation,
+    bool showComment,
+    bool tabClear,
+    bool clearOnNoCode,
+    bool mixedInput,
+    bool autoCommit,
+    bool selfLearning);
+
+void setPrivateInput(std::intptr_t handle, bool privateInput);
+bool clearLearning(std::intptr_t handle);
+std::size_t learningCount(std::intptr_t handle);
+
+}

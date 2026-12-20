@@ -1,0 +1,2069 @@
+import {
+  InputMethodExtensionContext,
+  inputMethodEngine
+} from '@kit.IMEKit';
+import { display } from '@kit.ArkUI';
+import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { Action as InputAction, KeyCode, KeyEvent as InputKeyEvent } from '@kit.InputKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import {
+  cancel as nativeCancel,
+  clearLearning as nativeClearLearning,
+  configureShortcut,
+  copyRawFile,
+  createEngine,
+  decodeSentence,
+  destroyEngine,
+  focusChanged,
+  getSnapshot,
+  getStatus,
+  processKey,
+  selectCandidate as nativeSelectCandidate,
+  setChinese as nativeSetChinese,
+  setPrivateInput,
+  ConfigureOptions as NativeConfigureOptions,
+  KeyInput as NativeKeyInput,
+  KeyOutcome as NativeKeyOutcome,
+  SessionStatus as NativeSessionStatus,
+  SnapshotData as NativeSnapshotData
+} from 'libtiger_ime.so';
+import {
+  CandidateView,
+  ClipboardItemView,
+  CLIPBOARD_HISTORY_LIMIT,
+  cloneClipboardItems,
+  clonePhraseItems,
+  cloneSettings,
+  CursorView,
+  DEFAULT_MODEL_VIEW,
+  DEFAULT_SETTINGS,
+  DEFAULT_STATUS_VIEW,
+  EMPTY_CURSOR,
+  EMPTY_SNAPSHOT,
+  ImeSettings,
+  ModelView,
+  normalizeSettings,
+  PhraseItemView,
+  PHRASE_LIMIT,
+  SnapshotView,
+  StatusView,
+  STORAGE_CLIPBOARD_AVAILABLE,
+  STORAGE_CLIPBOARD_ITEMS,
+  STORAGE_CONTROLLER,
+  STORAGE_CURSOR,
+  STORAGE_ENTER_ACTION_LABEL,
+  STORAGE_INIT_ERROR,
+  STORAGE_INPUT_PATTERN,
+  STORAGE_IS_2IN1,
+  STORAGE_MODEL,
+  STORAGE_PANEL_VIEW,
+  STORAGE_PHRASE_ITEMS,
+  STORAGE_PRIVATE_INPUT,
+  STORAGE_READY,
+  STORAGE_SECURITY_FULL,
+  STORAGE_SETTINGS,
+  STORAGE_SHIFT_LOCKED,
+  STORAGE_SNAPSHOT,
+  STORAGE_SOFT_SHIFT,
+  STORAGE_STATUS
+} from './ImeTypes';
+import { ClipboardStore } from './ClipboardStore';
+import { ModelManager } from './ModelManager';
+import { SettingsStore } from './SettingsStore';
+
+const DOMAIN: number = 0x0001;
+const TAG: string = 'TigerController';
+
+export interface KeyboardPanelInsets {
+  extended: boolean;
+  left: number;
+  right: number;
+  bottom: number;
+}
+
+export interface LocalTextTarget {
+  insert(text: string): void;
+  deleteBackward(count: number): void;
+  submit(): void;
+}
+
+export const STORAGE_INPUT_SESSION = 'imeInputSession';
+export const EMPTY_KEYBOARD_INSETS: KeyboardPanelInsets = { extended: false, left: 0, right: 0, bottom: 0 };
+export const STORAGE_KEYBOARD_INSETS = 'imeKeyboardPanelInsets';
+const PORTRAIT_SOFT_KEYBOARD_HEIGHT = 278;
+const LANDSCAPE_SOFT_KEYBOARD_HEIGHT = 238;
+const SHIFT_DOUBLE_TAP_MS = 350;
+const DELETE_UNDO_MAX_ENTRIES = 50;
+const DELETE_UNDO_MAX_CHARS = 32 * 1024;
+const CLEAR_AFTER_CURSOR_MAX_CHARS = 64 * 1024;
+const CLIPBOARD_ENTRY_MAX_CHARS = 64 * 1024;
+
+let sharedController: ImeController | null = null;
+
+export function registerImeController(controller: ImeController): void {
+  sharedController = controller;
+  AppStorage.setOrCreate(STORAGE_CONTROLLER, controller);
+}
+
+export function getImeController(): ImeController | null {
+  return sharedController;
+}
+
+function errorText(error: Error): string {
+  if (error.message && error.message.length > 0) {
+    return error.message;
+  }
+  return JSON.stringify(error);
+}
+
+function emptyOutcome(): NativeKeyOutcome {
+  return {
+    handled: false,
+    cancelComposition: false,
+    awaitSentenceDecode: false,
+    openAddWord: false,
+    commit: ''
+  };
+}
+
+function mergeOutcome(first: NativeKeyOutcome, second: NativeKeyOutcome): NativeKeyOutcome {
+  return {
+    handled: first.handled || second.handled,
+    cancelComposition: first.cancelComposition || second.cancelComposition,
+    awaitSentenceDecode: first.awaitSentenceDecode || second.awaitSentenceDecode,
+    openAddWord: first.openAddWord || second.openAddWord,
+    commit: first.commit + second.commit
+  };
+}
+
+function toSnapshotView(data: NativeSnapshotData): SnapshotView {
+  const candidates: CandidateView[] = [];
+  for (let index = 0; index < data.candidates.length; index++) {
+    const item = data.candidates[index];
+    candidates.push({
+      display: item.display,
+      commit: item.commit,
+      annotation: item.annotation
+    });
+  }
+  return {
+    chinese: data.chinese,
+    mode: data.mode,
+    raw: data.raw,
+    surface: data.surface,
+    page: data.page,
+    total: data.total,
+    selectedCandidate: data.selectedCandidate,
+    sentenceDecodePending: data.sentenceDecodePending,
+    candidates: candidates
+  };
+}
+
+function enterActionLabel(enterKeyType: number): string {
+  if (enterKeyType === inputMethodEngine.ENTER_KEY_TYPE_GO) {
+    return '前往';
+  }
+  if (enterKeyType === inputMethodEngine.ENTER_KEY_TYPE_SEARCH) {
+    return '搜索';
+  }
+  if (enterKeyType === inputMethodEngine.ENTER_KEY_TYPE_SEND) {
+    return '发送';
+  }
+  if (enterKeyType === inputMethodEngine.ENTER_KEY_TYPE_NEXT) {
+    return '下一项';
+  }
+  if (enterKeyType === inputMethodEngine.ENTER_KEY_TYPE_DONE) {
+    return '完成';
+  }
+  if (enterKeyType === inputMethodEngine.ENTER_KEY_TYPE_PREVIOUS) {
+    return '上一项';
+  }
+  return '';
+}
+
+export class ImeController {
+  private readonly context: InputMethodExtensionContext;
+  private readonly coreDirectory: string;
+  private readonly modelsDirectory: string;
+  private readonly configDirectory: string;
+  private readonly learningDirectory: string;
+  private readonly tmpDirectory: string;
+  private readonly settingsStore: SettingsStore;
+  private readonly clipboardStore: ClipboardStore;
+  private readonly modelManager: ModelManager;
+
+  private handle: number = 0;
+  private ready: boolean = false;
+  private destroyed: boolean = false;
+  private settings: ImeSettings = cloneSettings(DEFAULT_SETTINGS);
+  private snapshot: SnapshotView = EMPTY_SNAPSHOT;
+  private statusView: StatusView = DEFAULT_STATUS_VIEW;
+  private cursor: CursorView = EMPTY_CURSOR;
+
+  private inputMethodAbility: inputMethodEngine.InputMethodAbility | null = null;
+  private keyboardDelegate: inputMethodEngine.KeyboardDelegate | null = null;
+  private keyboardController: inputMethodEngine.KeyboardController | null = null;
+  private inputClient: inputMethodEngine.InputClient | null = null;
+  private editorAttribute: inputMethodEngine.EditorAttribute | null = null;
+  private panel: inputMethodEngine.Panel | null = null;
+  private panelFlag: number = -1;
+  private softKeyboardLayoutKey: string = '';
+  private darkKeyboard: boolean = false;
+  private panelView: string = 'keyboard';
+  private is2in1: boolean = false;
+  private candidateShown: boolean = false;
+  private previewSupported: boolean = false;
+  private previewActive: boolean = false;
+  private fallbackPreviewLength: number = 0;
+  private undoDeleteHistory: string[] = [];
+  private activeDeleteRunText: string = '';
+  private deleteRunActive: boolean = false;
+  private privateInput: boolean = false;
+  private softShift: boolean = false;
+  private shiftLocked: boolean = false;
+  private lastShiftTapAt: number = 0;
+  private displayCallback: ((event: number) => void) | null = null;
+  private clipboardItems: ClipboardItemView[] = [];
+  private phraseItems: PhraseItemView[] = [];
+  private clipboardBoard: pasteboard.SystemPasteboard | null = null;
+  private clipboardListening: boolean = false;
+  private clipboardAvailable: boolean = true;
+  private entrySequence: number = 0;
+  private localTarget: LocalTextTarget | null = null;
+  private localLiteralMode: boolean = false;
+
+  private readonly onInputStartCallback = (
+    keyboardController: inputMethodEngine.KeyboardController,
+    inputClient: inputMethodEngine.InputClient
+  ): void => {
+    this.keyboardController = keyboardController;
+    this.inputClient = inputClient;
+    this.localTarget = null;
+    this.localLiteralMode = false;
+    const session = AppStorage.get<number>(STORAGE_INPUT_SESSION);
+    AppStorage.setOrCreate(STORAGE_INPUT_SESSION, (session === undefined ? 0 : session) + 1);
+    this.previewActive = false;
+    this.fallbackPreviewLength = 0;
+    this.undoDeleteHistory = [];
+    this.activeDeleteRunText = '';
+    this.deleteRunActive = false;
+    if (this.panel === null) {
+      this.initializePanel().catch((error: Error) => {
+        hilog.error(DOMAIN, TAG, 'late panel initialization failed: %{public}s', errorText(error));
+      });
+    }
+    try {
+      this.applyEditorAttribute(inputClient.getEditorAttributeSync());
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'getEditorAttributeSync failed: %{public}s', errorText(error as Error));
+      this.previewSupported = false;
+    }
+    this.applySystemPanelAppearance();
+    if (this.handle > 0) {
+      try {
+        focusChanged(this.handle);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'focusChanged failed: %{public}s', errorText(error as Error));
+      }
+    }
+    this.refreshStatus();
+  };
+
+  private readonly onInputStopCallback = (): void => {
+    this.localTarget = null;
+    this.localLiteralMode = false;
+    this.cleanupFallbackPreviewOnStop();
+    if (this.handle > 0) {
+      try {
+        nativeCancel(this.handle);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'cancel on inputStop failed: %{public}s', errorText(error as Error));
+      }
+    }
+    this.keyboardController = null;
+    this.inputClient = null;
+    this.editorAttribute = null;
+    this.previewSupported = false;
+    this.previewActive = false;
+    this.undoDeleteHistory = [];
+    this.activeDeleteRunText = '';
+    this.deleteRunActive = false;
+    if (this.handle > 0) {
+      const view = this.readSnapshotView();
+      this.publishSnapshot(view);
+    }
+    if (this.panelView !== this.basePanelView()) {
+      this.setPanelView(this.basePanelView());
+    }
+  };
+
+  private readonly onEditorAttributeChanged = (attribute: inputMethodEngine.EditorAttribute): void => {
+    this.applyEditorAttribute(attribute);
+  };
+
+  private readonly onSecurityModeChanged = (mode: inputMethodEngine.SecurityMode): void => {
+    this.applySecurityMode(mode);
+  };
+
+  private readonly onPhysicalKey = (event: InputKeyEvent): boolean => {
+    return this.handlePhysicalKey(event);
+  };
+
+  private readonly onCursorContextChanged = (x: number, y: number, height: number): void => {
+    this.cursor = { x: x, y: y, height: height, valid: true };
+    AppStorage.setOrCreate(STORAGE_CURSOR, this.cursor);
+    if (this.is2in1 && this.panelView === 'candidate') {
+      this.positionCandidatePanel().catch((error: Error) => {
+        hilog.warn(DOMAIN, TAG, 'position candidate failed: %{public}s', errorText(error));
+      });
+    }
+  };
+
+  private readonly onClipboardUpdate = (): void => {
+    this.syncSystemClipboard();
+  };
+
+  constructor(context: InputMethodExtensionContext) {
+    this.context = context;
+    this.coreDirectory = `${context.filesDir}/core`;
+    this.modelsDirectory = `${context.filesDir}/models`;
+    this.configDirectory = `${context.filesDir}/config`;
+    this.learningDirectory = `${context.filesDir}/learning`;
+    this.tmpDirectory = `${context.filesDir}/tmp`;
+    this.settingsStore = new SettingsStore(this.configDirectory);
+    this.clipboardStore = new ClipboardStore(this.configDirectory);
+    this.modelManager = new ModelManager(context.filesDir, (view: ModelView) => {
+      AppStorage.setOrCreate(STORAGE_MODEL, view);
+    });
+  }
+
+  onCreate(): void {
+    this.destroyed = false;
+    this.ensureDirectories();
+    this.settings = this.settingsStore.load();
+    this.publishSettings();
+    this.loadClipboardData();
+    this.is2in1 = deviceInfo.deviceType === '2in1';
+    this.panelView = this.is2in1 ? 'candidate' : 'keyboard';
+    AppStorage.setOrCreate(STORAGE_READY, false);
+    AppStorage.setOrCreate(STORAGE_INIT_ERROR, '');
+    AppStorage.setOrCreate(STORAGE_SNAPSHOT, EMPTY_SNAPSHOT);
+    AppStorage.setOrCreate(STORAGE_STATUS, DEFAULT_STATUS_VIEW);
+    AppStorage.setOrCreate(STORAGE_MODEL, DEFAULT_MODEL_VIEW);
+    AppStorage.setOrCreate(STORAGE_SECURITY_FULL, false);
+    AppStorage.setOrCreate(STORAGE_IS_2IN1, this.is2in1);
+    AppStorage.setOrCreate(STORAGE_PANEL_VIEW, this.panelView);
+    AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, EMPTY_KEYBOARD_INSETS);
+    AppStorage.setOrCreate(STORAGE_SOFT_SHIFT, false);
+    AppStorage.setOrCreate(STORAGE_SHIFT_LOCKED, false);
+    AppStorage.setOrCreate(STORAGE_PRIVATE_INPUT, false);
+    AppStorage.setOrCreate(STORAGE_INPUT_PATTERN, 0);
+    AppStorage.setOrCreate(STORAGE_ENTER_ACTION_LABEL, '');
+    AppStorage.setOrCreate(STORAGE_CURSOR, EMPTY_CURSOR);
+    registerImeController(this);
+    this.registerListeners();
+    this.startClipboardMonitor();
+    this.initializeEngine();
+    this.initializePanel().catch((error: Error) => {
+      hilog.error(DOMAIN, TAG, 'panel initialization failed: %{public}s', errorText(error));
+    });
+    this.refreshSecurityMode();
+  }
+
+  onDestroy(): void {
+    this.destroyed = true;
+    this.stopClipboardMonitor();
+    this.unregisterListeners();
+    if (this.handle > 0) {
+      try {
+        destroyEngine(this.handle);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'destroyEngine failed: %{public}s', errorText(error as Error));
+      }
+      this.handle = 0;
+    }
+    this.ready = false;
+    if (this.panel !== null) {
+      try {
+        inputMethodEngine.getInputMethodAbility().destroyPanel(this.panel);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'destroyPanel failed: %{public}s', errorText(error as Error));
+      }
+      this.panel = null;
+    }
+  }
+
+  isReady(): boolean {
+    return this.ready;
+  }
+
+  isTwoInOne(): boolean {
+    return this.is2in1;
+  }
+
+  getCurrentSnapshot(): SnapshotView {
+    return this.snapshot;
+  }
+
+  getSettings(): ImeSettings {
+    return this.settings;
+  }
+
+  setLocalTextTarget(target: LocalTextTarget | null, literalMode: boolean = false): void {
+    if (this.localTarget === target && this.localLiteralMode === (target !== null && literalMode)) {
+      return;
+    }
+    if (this.localTarget !== null || target !== null) {
+      this.cancelComposition();
+    }
+    this.localTarget = target;
+    this.localLiteralMode = target !== null && literalMode;
+  }
+
+  isLocalTextTargetActive(): boolean {
+    return this.localTarget !== null;
+  }
+
+  pressLetter(letter: string, uppercase: boolean): void {
+    if (!this.ready || this.handle <= 0 || letter.length === 0 || this.inputClient === null) {
+      return;
+    }
+    const upper = letter.toUpperCase();
+    if (this.localTarget !== null && this.localLiteralMode) {
+      this.insertTextDirect(uppercase ? upper : letter.toLowerCase());
+      if (uppercase && !this.shiftLocked) {
+        this.lastShiftTapAt = 0;
+        this.setSoftShift(false);
+      }
+      return;
+    }
+    const vk = upper.charCodeAt(0);
+    const shiftForEngine = uppercase;
+    const downInput: NativeKeyInput = {
+      vk: vk,
+      down: true,
+      shift: shiftForEngine,
+      ctrl: false,
+      alt: false,
+      win: false,
+      caps: false,
+      num: true
+    };
+    const down = this.runNativeKey(downInput);
+    const upInput: NativeKeyInput = {
+      vk: vk,
+      down: false,
+      shift: shiftForEngine,
+      ctrl: false,
+      alt: false,
+      win: false,
+      caps: false,
+      num: true
+    };
+    const up = this.runNativeKey(upInput);
+    const combined = mergeOutcome(down, up);
+    const view = this.readSnapshotView();
+    if (combined.handled) {
+      this.applyEditorState(combined.commit, view, true);
+      if (combined.commit.length > 0 || combined.openAddWord) {
+        this.refreshStatus();
+      }
+    } else {
+      this.applyEditorState('', view, true);
+      const text = uppercase ? upper : letter.toLowerCase();
+      this.insertTextDirect(text);
+    }
+    if (uppercase && !this.shiftLocked) {
+      this.lastShiftTapAt = 0;
+      this.setSoftShift(false);
+    }
+  }
+
+  pressDigit(digit: string): void {
+    if (digit.length === 0) {
+      return;
+    }
+    if (this.localTarget !== null && this.localLiteralMode) {
+      this.insertTextDirect(digit);
+      return;
+    }
+    const vk = 48 + (digit.charCodeAt(0) - 48);
+    this.pressMappedKey(vk, false, false, false, digit);
+  }
+
+  pressPunctuation(symbol: string): void {
+    if (this.localTarget !== null && this.localLiteralMode) {
+      return;
+    }
+    if (symbol === '，' || symbol === ',') {
+      this.pressMappedKey(188, false, false, false, this.snapshot.chinese ? '，' : ',');
+    } else if (symbol === '。' || symbol === '.') {
+      this.pressMappedKey(190, false, false, false, this.snapshot.chinese ? '。' : '.');
+    } else if (symbol === '？' || symbol === '?') {
+      this.pressMappedKey(191, true, false, false, '?');
+    } else if (symbol === '！' || symbol === '!') {
+      this.pressMappedKey(49, true, false, false, '!');
+    } else if (symbol === '、' || symbol === '/') {
+      this.pressMappedKey(191, false, false, false, this.snapshot.chinese ? '、' : '/');
+    } else if (symbol === '；' || symbol === ';') {
+      this.pressMappedKey(186, false, false, false, this.snapshot.chinese ? '；' : ';');
+    } else if (symbol === '：' || symbol === ':') {
+      this.pressMappedKey(186, true, false, false, ':');
+    } else if (symbol === '（' || symbol === '(') {
+      this.pressMappedKey(57, true, false, false, '(');
+    } else if (symbol === '）' || symbol === ')') {
+      this.pressMappedKey(48, true, false, false, ')');
+    } else if (symbol === '《') {
+      this.pressMappedKey(188, true, false, false, '《');
+    } else if (symbol === '》') {
+      this.pressMappedKey(190, true, false, false, '》');
+    } else if (symbol === '“' || symbol === '”' || symbol === '‘' || symbol === '’' ||
+      symbol === '"' || symbol === "'") {
+      this.pressMappedKey(222, symbol === '“' || symbol === '”', false, false,
+        symbol === '"' || symbol === '“' || symbol === '”' ? '"' : "'");
+    } else {
+      this.commitLiteral(symbol);
+    }
+  }
+
+  commitLiteral(text: string): void {
+    if (!this.ready || this.handle <= 0 || this.inputClient === null || text.length === 0) {
+      return;
+    }
+    try {
+      nativeCancel(this.handle);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'cancel literal failed: %{public}s', errorText(error as Error));
+    }
+    const view = this.readSnapshotView();
+    this.applyEditorState('', view, true);
+    this.insertTextDirect(text);
+  }
+
+  backspace(): void {
+    if (!this.ready || this.handle <= 0 || this.inputClient === null) {
+      return;
+    }
+    if (this.localTarget !== null) {
+      if (!this.localLiteralMode && this.snapshot.raw.length > 0) {
+        this.cancelComposition();
+        return;
+      }
+      this.localTarget.deleteBackward(1);
+      return;
+    }
+    const composing = this.snapshot.raw.length > 0;
+    const deletedText = composing ? '' : this.readLastCharacterBeforeCursor();
+    this.pressMappedKey(8, false, false, false, '', false);
+    if (deletedText.length > 0) {
+      if (this.deleteRunActive) {
+        this.activeDeleteRunText = deletedText + this.activeDeleteRunText;
+      } else {
+        this.rememberDeletedText(deletedText);
+      }
+    }
+  }
+
+  beginDeleteRun(): void {
+    this.activeDeleteRunText = '';
+    this.deleteRunActive = true;
+  }
+
+  endDeleteRun(): void {
+    if (!this.deleteRunActive) {
+      return;
+    }
+    this.deleteRunActive = false;
+    this.rememberDeletedText(this.activeDeleteRunText);
+    this.activeDeleteRunText = '';
+  }
+
+  clearFromCursor(): void {
+    if (!this.ready || this.handle <= 0 || this.inputClient === null) {
+      return;
+    }
+    if (this.localTarget !== null) {
+      return;
+    }
+    try {
+      nativeCancel(this.handle);
+      const view = this.readSnapshotView();
+      this.applyEditorState('', view, true);
+      const beforeLength = this.inputClient.getTextIndexAtCursorSync();
+      if (beforeLength > 0) {
+        const beforeText = this.inputClient.getForwardSync(beforeLength);
+        if (beforeText.length > 0) {
+          this.inputClient.deleteForwardSync(beforeText.length);
+          this.rememberDeletedText(beforeText);
+          this.refreshStatus();
+        }
+        return;
+      }
+
+      const afterText = this.inputClient.getBackwardSync(CLEAR_AFTER_CURSOR_MAX_CHARS);
+      if (afterText.length > 0) {
+        this.inputClient.deleteBackwardSync(afterText.length);
+        this.rememberDeletedText(afterText);
+        this.refreshStatus();
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'clearFromCursor failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  undoClear(): void {
+    if (!this.ready || this.handle <= 0 || this.inputClient === null ||
+      this.undoDeleteHistory.length === 0) {
+      return;
+    }
+    if (this.localTarget !== null) {
+      return;
+    }
+    const clearedText = this.undoDeleteHistory.pop();
+    if (clearedText !== undefined && clearedText.length > 0) {
+      this.insertTextDirect(clearedText);
+    }
+  }
+
+  enter(): void {
+    if (this.localTarget !== null) {
+      if (!this.localLiteralMode && this.snapshot.raw.length > 0) {
+        const index = this.snapshot.selectedCandidate >= 0 ? this.snapshot.selectedCandidate : 0;
+        this.selectCandidate(index);
+        if (this.snapshot.raw.length === 0) {
+          this.localTarget.submit();
+        }
+        return;
+      }
+      this.localTarget.submit();
+      return;
+    }
+    this.pressMappedKey(13, false, false, false, '');
+  }
+
+  enterNewline(): void {
+    if (!this.ready || this.handle <= 0 || this.inputClient === null) {
+      return;
+    }
+    if (this.localTarget !== null) {
+      if (!this.localLiteralMode) {
+        this.localTarget.insert('\n');
+      }
+      return;
+    }
+    this.undoDeleteHistory = [];
+    this.sendEnterFunction(inputMethodEngine.ENTER_KEY_TYPE_NEWLINE);
+  }
+
+  space(): void {
+    this.pressMappedKey(32, false, false, false, ' ');
+  }
+
+  page(delta: number): void {
+    if (delta === 0 || this.snapshot.raw.length === 0) {
+      return;
+    }
+    if (this.snapshot.mode === 5) {
+      this.pressMappedKey(delta > 0 ? 40 : 38, false, false, false, '');
+    } else {
+      this.pressMappedKey(delta > 0 ? 187 : 189, false, false, false, '');
+    }
+  }
+
+  selectCandidate(index: number): void {
+    if (!this.ready || this.handle <= 0 || this.inputClient === null) {
+      return;
+    }
+    try {
+      const nativeIndex = this.snapshot.mode === 5
+        ? index
+        : this.snapshot.page * this.settings.pageSize + index;
+      const outcome = nativeSelectCandidate(this.handle, nativeIndex);
+      this.ensureSentenceDecoded();
+      const view = this.readSnapshotView();
+      this.applyEditorState(outcome.commit, view, true);
+      this.refreshStatus();
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'selectCandidate failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  insertSymbol(text: string): void {
+    if (!this.ready || this.handle <= 0 || this.inputClient === null || text.length === 0) {
+      return;
+    }
+    if (this.localTarget !== null && this.localLiteralMode) {
+      if (text.length === 1) {
+        const code = text.charCodeAt(0);
+        const letter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+        const digit = code >= 48 && code <= 57;
+        if (letter || digit) {
+          this.insertTextDirect(text.toLowerCase());
+        }
+      }
+      return;
+    }
+    let prefix = '';
+    if (this.snapshot.raw.length > 0) {
+      try {
+        const candidateIndex = this.snapshot.mode === 5
+          ? (this.snapshot.selectedCandidate >= 0 ? this.snapshot.selectedCandidate : 0)
+          : this.snapshot.page * this.settings.pageSize;
+        const outcome = nativeSelectCandidate(this.handle, candidateIndex);
+        prefix = outcome.commit;
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'commit before symbol failed: %{public}s', errorText(error as Error));
+      }
+      const after = this.readSnapshotView();
+      if (after.raw.length > 0) {
+        try {
+          nativeCancel(this.handle);
+        } catch (error) {
+          hilog.warn(DOMAIN, TAG, 'cancel before symbol failed: %{public}s', errorText(error as Error));
+        }
+      }
+    }
+    const view = this.readSnapshotView();
+    this.applyEditorState(prefix + text, view, true);
+    this.refreshStatus();
+  }
+
+  toggleChinese(): void {
+    if (!this.ready || this.handle <= 0) {
+      return;
+    }
+    try {
+      const outcome = nativeSetChinese(this.handle, !this.snapshot.chinese);
+      const view = this.readSnapshotView();
+      this.applyEditorState(outcome.commit, view, true);
+      if (outcome.commit.length > 0) {
+        this.refreshStatus();
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'setChinese failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  cancelComposition(): void {
+    if (!this.ready || this.handle <= 0) {
+      return;
+    }
+    try {
+      nativeCancel(this.handle);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'cancel failed: %{public}s', errorText(error as Error));
+    }
+    const view = this.readSnapshotView();
+    this.applyEditorState('', view, true);
+  }
+
+  toggleSoftShift(): void {
+    const now = Date.now();
+    if (this.shiftLocked) {
+      this.setShiftLocked(false);
+      this.lastShiftTapAt = 0;
+      this.setSoftShift(false);
+      return;
+    }
+    if (this.softShift && now - this.lastShiftTapAt <= SHIFT_DOUBLE_TAP_MS) {
+      this.setShiftLocked(true);
+      this.lastShiftTapAt = 0;
+      this.setSoftShift(true);
+      return;
+    }
+    this.lastShiftTapAt = now;
+    this.setSoftShift(!this.softShift);
+  }
+
+  private setSoftShift(value: boolean): void {
+    this.softShift = value;
+    AppStorage.setOrCreate(STORAGE_SOFT_SHIFT, value);
+  }
+
+  private setShiftLocked(value: boolean): void {
+    this.shiftLocked = value;
+    AppStorage.setOrCreate(STORAGE_SHIFT_LOCKED, value);
+  }
+
+  hideKeyboard(): void {
+    this.setLocalTextTarget(null);
+    if (this.keyboardController !== null) {
+      this.keyboardController.hide().catch((error: Error) => {
+        hilog.warn(DOMAIN, TAG, 'hide keyboard failed: %{public}s', errorText(error));
+      });
+    }
+  }
+
+  setPanelView(view: string): void {
+    if (view !== 'keyboard' && view !== 'candidate' && view !== 'settings' &&
+      view !== 'model' && view !== 'learning') {
+      return;
+    }
+    this.panelView = view;
+    AppStorage.setOrCreate(STORAGE_PANEL_VIEW, view);
+    if (this.is2in1 && this.panel !== null) {
+      this.applyPanelLayout().catch((error: Error) => {
+        hilog.warn(DOMAIN, TAG, 'switch panel view failed: %{public}s', errorText(error));
+      });
+    }
+  }
+
+  updateKeyboardColorMode(dark: boolean): void {
+    this.darkKeyboard = dark;
+    this.applySystemPanelAppearance();
+  }
+
+  basePanelView(): string {
+    return this.is2in1 ? 'candidate' : 'keyboard';
+  }
+
+  backPanelView(): boolean {
+    if (this.panelView === 'model' || this.panelView === 'learning') {
+      this.setPanelView('settings');
+      return true;
+    }
+    if (this.panelView === 'settings') {
+      this.setPanelView(this.basePanelView());
+      return true;
+    }
+    return false;
+  }
+
+  setSettingBoolean(name: string, value: boolean): void {
+    const next = cloneSettings(this.settings);
+    if (name === 'shiftToggle') {
+      next.shiftToggle = value;
+    } else if (name === 'englishPunctuation') {
+      next.englishPunctuation = value;
+    } else if (name === 'showComment') {
+      next.showComment = value;
+    } else if (name === 'tabClear') {
+      next.tabClear = value;
+    } else if (name === 'clearOnNoCode') {
+      next.clearOnNoCode = value;
+    } else if (name === 'mixedInput') {
+      next.mixedInput = value;
+    } else if (name === 'autoCommit') {
+      next.autoCommit = value;
+    } else if (name === 'selfLearning') {
+      next.selfLearning = value;
+    } else {
+      return;
+    }
+    this.applySettings(next);
+  }
+
+  setSettingNumber(name: string, value: number): void {
+    const next = cloneSettings(this.settings);
+    if (name === 'maxCodeLength') {
+      next.maxCodeLength = value;
+    } else if (name === 'pageSize') {
+      next.pageSize = value;
+    } else {
+      return;
+    }
+    this.applySettings(next);
+  }
+
+  clearLearning(): boolean {
+    if (!this.ready || this.handle <= 0) {
+      return false;
+    }
+    let ok = false;
+    try {
+      ok = nativeClearLearning(this.handle);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'clearLearning failed: %{public}s', errorText(error as Error));
+    }
+    this.refreshStatus();
+    return ok;
+  }
+
+  refreshClipboard(): boolean {
+    this.syncSystemClipboard();
+    return this.clipboardAvailable;
+  }
+
+  reloadClipboardData(): void {
+    this.loadClipboardData();
+  }
+
+  commitClipboardItem(id: string): boolean {
+    const item = this.findClipboardItem(id);
+    if (item === null) {
+      return false;
+    }
+    this.commitLiteral(item.text);
+    return true;
+  }
+
+  commitPhraseItem(id: string): boolean {
+    const item = this.findPhraseItem(id);
+    if (item === null) {
+      return false;
+    }
+    this.commitLiteral(item.text);
+    return true;
+  }
+
+  deleteClipboardItem(id: string): void {
+    const index = this.clipboardItems.findIndex((item: ClipboardItemView) => item.id === id);
+    if (index < 0) {
+      return;
+    }
+    this.clipboardItems.splice(index, 1);
+    this.saveClipboardItems();
+  }
+
+  clearClipboard(): void {
+    if (this.clipboardItems.length === 0) {
+      return;
+    }
+    this.clipboardItems = [];
+    this.saveClipboardItems();
+  }
+
+  addClipboardToPhrases(id: string): boolean {
+    const clipboard = this.findClipboardItem(id);
+    if (clipboard === null) {
+      return false;
+    }
+    for (let index = 0; index < this.phraseItems.length; index++) {
+      if (this.phraseItems[index].text === clipboard.text) {
+        return true;
+      }
+    }
+    if (this.phraseItems.length >= PHRASE_LIMIT) {
+      return false;
+    }
+    this.phraseItems.unshift({
+      id: this.nextEntryId('phrase'),
+      text: clipboard.text,
+      code: ''
+    });
+    this.savePhraseItems();
+    return true;
+  }
+
+  addPhrase(text: string, code: string): boolean {
+    const content = text.trim();
+    if (content.length === 0 || this.phraseItems.length >= PHRASE_LIMIT) {
+      return false;
+    }
+    this.phraseItems.unshift({
+      id: this.nextEntryId('phrase'),
+      text: content,
+      code: code.trim()
+    });
+    this.savePhraseItems();
+    return true;
+  }
+
+  updatePhrase(id: string, text: string, code: string): boolean {
+    const content = text.trim();
+    if (content.length === 0) {
+      return false;
+    }
+    const index = this.phraseItems.findIndex((item: PhraseItemView) => item.id === id);
+    if (index < 0) {
+      return false;
+    }
+    this.phraseItems[index] = {
+      id: this.phraseItems[index].id,
+      text: content,
+      code: code.trim()
+    };
+    this.savePhraseItems();
+    return true;
+  }
+
+  deletePhrase(id: string): void {
+    const index = this.phraseItems.findIndex((item: PhraseItemView) => item.id === id);
+    if (index < 0) {
+      return;
+    }
+    this.phraseItems.splice(index, 1);
+    this.savePhraseItems();
+  }
+
+  clearPhrases(): void {
+    if (this.phraseItems.length === 0) {
+      return;
+    }
+    this.phraseItems = [];
+    this.savePhraseItems();
+  }
+
+  private loadClipboardData(): void {
+    this.clipboardItems = this.clipboardStore.loadClipboard();
+    this.phraseItems = this.clipboardStore.loadPhrases();
+    this.publishClipboardItems();
+    this.publishPhraseItems();
+  }
+
+  private startClipboardMonitor(): void {
+    try {
+      const board = pasteboard.getSystemPasteboard();
+      board.on('update', this.onClipboardUpdate);
+      this.clipboardBoard = board;
+      this.clipboardListening = true;
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'clipboard monitor unavailable: %{public}s', errorText(error as Error));
+    }
+    this.syncSystemClipboard();
+  }
+
+  private stopClipboardMonitor(): void {
+    if (!this.clipboardListening || this.clipboardBoard === null) {
+      return;
+    }
+    try {
+      this.clipboardBoard.off('update', this.onClipboardUpdate);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'clipboard monitor unregister failed: %{public}s', errorText(error as Error));
+    }
+    this.clipboardListening = false;
+    this.clipboardBoard = null;
+  }
+
+  private syncSystemClipboard(): void {
+    if (this.destroyed) {
+      return;
+    }
+    try {
+      const board = pasteboard.getSystemPasteboard();
+      const data = board.getDataSync();
+      this.setClipboardAvailable(true);
+      const text = data.getPrimaryText();
+      if (typeof text === 'string' && text.trim().length > 0 && text.length <= CLIPBOARD_ENTRY_MAX_CHARS) {
+        this.recordClipboardText(text);
+      }
+    } catch (error) {
+      this.setClipboardAvailable(false);
+      hilog.warn(DOMAIN, TAG, 'sync system clipboard failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  private setClipboardAvailable(value: boolean): void {
+    if (this.clipboardAvailable === value) {
+      return;
+    }
+    this.clipboardAvailable = value;
+    AppStorage.setOrCreate(STORAGE_CLIPBOARD_AVAILABLE, value);
+  }
+
+  private recordClipboardText(text: string): void {
+    let item: ClipboardItemView = { id: '', text: '' };
+    const existingIndex = this.clipboardItems.findIndex((entry: ClipboardItemView) => entry.text === text);
+    if (existingIndex >= 0) {
+      item = this.clipboardItems[existingIndex];
+      this.clipboardItems.splice(existingIndex, 1);
+    } else {
+      item = { id: this.nextEntryId('clipboard'), text: text };
+    }
+    this.clipboardItems.unshift(item);
+    while (this.clipboardItems.length > CLIPBOARD_HISTORY_LIMIT) {
+      this.clipboardItems.pop();
+    }
+    this.saveClipboardItems();
+  }
+
+  private findClipboardItem(id: string): ClipboardItemView | null {
+    for (let index = 0; index < this.clipboardItems.length; index++) {
+      if (this.clipboardItems[index].id === id) {
+        return this.clipboardItems[index];
+      }
+    }
+    return null;
+  }
+
+  private findPhraseItem(id: string): PhraseItemView | null {
+    for (let index = 0; index < this.phraseItems.length; index++) {
+      if (this.phraseItems[index].id === id) {
+        return this.phraseItems[index];
+      }
+    }
+    return null;
+  }
+
+  private saveClipboardItems(): void {
+    try {
+      this.clipboardStore.saveClipboard(this.clipboardItems);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'save clipboard history failed: %{public}s', errorText(error as Error));
+    }
+    this.publishClipboardItems();
+  }
+
+  private savePhraseItems(): void {
+    try {
+      this.clipboardStore.savePhrases(this.phraseItems);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'save phrases failed: %{public}s', errorText(error as Error));
+    }
+    this.publishPhraseItems();
+  }
+
+  private publishClipboardItems(): void {
+    AppStorage.setOrCreate(STORAGE_CLIPBOARD_ITEMS, cloneClipboardItems(this.clipboardItems));
+  }
+
+  private publishPhraseItems(): void {
+    AppStorage.setOrCreate(STORAGE_PHRASE_ITEMS, clonePhraseItems(this.phraseItems));
+  }
+
+  private nextEntryId(prefix: string): string {
+    this.entrySequence++;
+    return `${prefix}-${Date.now()}-${this.entrySequence}`;
+  }
+
+  downloadModel(): void {
+    this.modelManager.download().then(() => {
+      this.refreshStatus();
+    }).catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'download model failed: %{public}s', errorText(error));
+      this.refreshStatus();
+    });
+  }
+
+  pauseModel(): void {
+    this.modelManager.pause();
+  }
+
+  verifyModel(): void {
+    this.modelManager.verify().then(() => {
+      this.refreshStatus();
+    }).catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'verify model failed: %{public}s', errorText(error));
+      this.refreshStatus();
+    });
+  }
+
+  removeModel(): void {
+    this.modelManager.remove();
+    this.refreshStatus();
+  }
+
+  private applySettings(next: ImeSettings): void {
+    this.settings = normalizeSettings(next);
+    try {
+      this.settingsStore.save(this.settings);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'save settings failed: %{public}s', errorText(error as Error));
+    }
+    this.publishSettings();
+    this.applyNativeSettings();
+    if (this.handle > 0) {
+      const view = this.readSnapshotView();
+      this.publishSnapshot(view);
+    }
+  }
+
+  private publishSettings(): void {
+    AppStorage.setOrCreate(STORAGE_SETTINGS, cloneSettings(this.settings));
+  }
+
+  private applyNativeSettings(): void {
+    if (this.handle <= 0) {
+      return;
+    }
+    const options: NativeConfigureOptions = {
+      maxCodeLength: this.settings.maxCodeLength,
+      pageSize: this.settings.pageSize,
+      shiftToggle: this.settings.shiftToggle,
+      englishPunctuation: this.settings.englishPunctuation,
+      showComment: this.settings.showComment,
+      tabClear: this.settings.tabClear,
+      clearOnNoCode: this.settings.clearOnNoCode,
+      mixedInput: this.settings.mixedInput,
+      autoCommit: this.settings.autoCommit,
+      selfLearning: this.settings.selfLearning
+    };
+    try {
+      configureShortcut(this.handle, options);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'configureShortcut failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  private initializeEngine(): void {
+    try {
+      this.ensureCoreResources();
+      this.settings = this.settingsStore.load();
+      this.publishSettings();
+      const installedModel = this.modelManager.hasInstalledModel()
+        ? this.modelManager.getModelPath()
+        : '';
+      const dictionaryPath = `${this.coreDirectory}/tiger.tcd`;
+      const sentencePath = `${this.coreDirectory}/tiger.tcd.sentence.tcd`;
+      const userJournalPath = `${this.configDirectory}/user-journal.txt`;
+      const learningPath = `${this.learningDirectory}/sentence-learning.tsv`;
+      this.handle = createEngine(
+        dictionaryPath,
+        sentencePath,
+        installedModel,
+        userJournalPath,
+        learningPath
+      );
+      this.ready = true;
+      this.modelManager.setEngineHandle(this.handle);
+      this.applyNativeSettings();
+      AppStorage.setOrCreate(STORAGE_READY, true);
+      AppStorage.setOrCreate(STORAGE_INIT_ERROR, '');
+      const view = this.readSnapshotView();
+      this.publishSnapshot(view);
+      this.refreshStatus();
+      this.modelManager.initialize().then(() => {
+        this.refreshStatus();
+      }).catch((error: Error) => {
+        hilog.warn(DOMAIN, TAG, 'model initialize failed: %{public}s', errorText(error));
+      });
+    } catch (error) {
+      this.ready = false;
+      this.handle = 0;
+      const message = errorText(error as Error);
+      AppStorage.setOrCreate(STORAGE_READY, false);
+      AppStorage.setOrCreate(STORAGE_INIT_ERROR, message);
+      hilog.error(DOMAIN, TAG, 'engine initialization failed: %{public}s', message);
+    }
+  }
+
+  private ensureDirectories(): void {
+    const directories: string[] = [
+      this.coreDirectory,
+      this.modelsDirectory,
+      this.configDirectory,
+      this.learningDirectory,
+      this.tmpDirectory
+    ];
+    for (let index = 0; index < directories.length; index++) {
+      const directory = directories[index];
+      if (!fs.accessSync(directory)) {
+        fs.mkdirSync(directory, true);
+      }
+    }
+  }
+
+  private ensureCoreResources(): void {
+    const resources: string[] = [
+      'tiger.tcd',
+      'tiger.tcd.sentence.tcd',
+      'tiger.tcd.supplement.tcd'
+    ];
+    for (let index = 0; index < resources.length; index++) {
+      const name = resources[index];
+      const destination = `${this.coreDirectory}/${name}`;
+      const raw = this.context.resourceManager.getRawFdSync(name);
+      try {
+        let needsCopy = !fs.accessSync(destination);
+        if (!needsCopy) {
+          try {
+            needsCopy = fs.statSync(destination).size !== raw.length;
+          } catch (error) {
+            needsCopy = true;
+          }
+        }
+        if (needsCopy) {
+          const temporary = `${this.tmpDirectory}/${name}.copy`;
+          const copied = copyRawFile(raw.fd, raw.offset, raw.length, temporary);
+          if (!copied) {
+            throw new Error(`复制内置码表失败：${name}`);
+          }
+          if (fs.accessSync(destination)) {
+            fs.unlinkSync(destination);
+          }
+          fs.renameSync(temporary, destination);
+        }
+      } finally {
+        try {
+          this.context.resourceManager.closeRawFdSync(name);
+        } catch (error) {
+          hilog.warn(DOMAIN, TAG, 'closeRawFdSync failed: %{public}s', errorText(error as Error));
+        }
+      }
+    }
+  }
+
+  private registerListeners(): void {
+    const ability = inputMethodEngine.getInputMethodAbility();
+    this.inputMethodAbility = ability;
+    ability.on('inputStart', this.onInputStartCallback);
+    ability.on('inputStop', this.onInputStopCallback);
+    ability.on('securityModeChange', this.onSecurityModeChanged);
+
+    const keyboardDelegate = inputMethodEngine.getKeyboardDelegate();
+    this.keyboardDelegate = keyboardDelegate;
+    keyboardDelegate.on('keyEvent', this.onPhysicalKey);
+    keyboardDelegate.on('editorAttributeChanged', this.onEditorAttributeChanged);
+    keyboardDelegate.on('cursorContextChange', this.onCursorContextChanged);
+
+    this.displayCallback = (event: number): void => {
+      if (this.destroyed) {
+        return;
+      }
+      this.applyPanelLayout().catch((error: Error) => {
+        hilog.warn(DOMAIN, TAG, 'display change layout failed: %{public}s', errorText(error));
+      });
+    };
+    display.on('change', this.displayCallback);
+  }
+
+  private unregisterListeners(): void {
+    if (this.inputMethodAbility !== null) {
+      try {
+        this.inputMethodAbility.off('inputStart', this.onInputStartCallback);
+        this.inputMethodAbility.off('inputStop', this.onInputStopCallback);
+        this.inputMethodAbility.off('securityModeChange', this.onSecurityModeChanged);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'ability unregister failed: %{public}s', errorText(error as Error));
+      }
+      this.inputMethodAbility = null;
+    }
+    if (this.keyboardDelegate !== null) {
+      try {
+        this.keyboardDelegate.off('keyEvent', this.onPhysicalKey);
+        this.keyboardDelegate.off('editorAttributeChanged', this.onEditorAttributeChanged);
+        this.keyboardDelegate.off('cursorContextChange', this.onCursorContextChanged);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'delegate unregister failed: %{public}s', errorText(error as Error));
+      }
+      this.keyboardDelegate = null;
+    }
+    if (this.displayCallback !== null) {
+      try {
+        display.off('change', this.displayCallback);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'display unregister failed: %{public}s', errorText(error as Error));
+      }
+      this.displayCallback = null;
+    }
+  }
+
+  private refreshSecurityMode(): void {
+    if (this.inputMethodAbility === null) {
+      return;
+    }
+    try {
+      this.applySecurityMode(this.inputMethodAbility.getSecurityMode());
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'getSecurityMode failed: %{public}s', errorText(error as Error));
+      this.applySecurityMode(inputMethodEngine.SecurityMode.BASIC);
+    }
+  }
+
+  private applySecurityMode(mode: inputMethodEngine.SecurityMode): void {
+    const fullAccess = mode === inputMethodEngine.SecurityMode.FULL;
+    AppStorage.setOrCreate(STORAGE_SECURITY_FULL, fullAccess);
+    this.modelManager.setFullAccess(fullAccess);
+  }
+
+  private applyEditorAttribute(attribute: inputMethodEngine.EditorAttribute): void {
+    this.editorAttribute = attribute;
+    const privateInput = this.isPrivatePattern(attribute.inputPattern);
+    if (privateInput !== this.privateInput) {
+      this.privateInput = privateInput;
+      if (this.handle > 0) {
+        try {
+          setPrivateInput(this.handle, privateInput);
+          if (privateInput) {
+            nativeCancel(this.handle);
+          }
+        } catch (error) {
+          hilog.warn(DOMAIN, TAG, 'setPrivateInput failed: %{public}s', errorText(error as Error));
+        }
+      }
+      AppStorage.setOrCreate(STORAGE_PRIVATE_INPUT, privateInput);
+      if (privateInput) {
+        const view = this.readSnapshotView();
+        this.applyEditorState('', view, true);
+      }
+    }
+    this.previewSupported = attribute.isTextPreviewSupported;
+    AppStorage.setOrCreate(STORAGE_INPUT_PATTERN, attribute.inputPattern);
+    AppStorage.setOrCreate(STORAGE_ENTER_ACTION_LABEL, enterActionLabel(attribute.enterKeyType));
+  }
+
+  private isPrivatePattern(pattern: number): boolean {
+    const password = pattern === inputMethodEngine.PATTERN_PASSWORD ||
+      pattern === inputMethodEngine.PATTERN_PASSWORD_SCREEN_LOCK ||
+      pattern === inputMethodEngine.PATTERN_PASSWORD_NUMBER;
+    if (password) {
+      return true;
+    }
+    if (deviceInfo.sdkApiVersion >= 20) {
+      return pattern === inputMethodEngine.PATTERN_NEW_PASSWORD ||
+        pattern === inputMethodEngine.PATTERN_ONE_TIME_CODE;
+    }
+    return false;
+  }
+
+  private handlePhysicalKey(event: InputKeyEvent): boolean {
+    if (!this.ready || this.handle <= 0 || this.inputClient === null) {
+      return false;
+    }
+    if (event.action === InputAction.CANCEL) {
+      this.cancelComposition();
+      return false;
+    }
+    const down = event.action === InputAction.DOWN;
+    if (!down && event.action !== InputAction.UP) {
+      return false;
+    }
+    const vk = this.mapKeyCode(event.key.code);
+    if (vk <= 0) {
+      return false;
+    }
+    const input: NativeKeyInput = {
+      vk: vk,
+      scan: 0,
+      down: down,
+      shift: event.shiftKey,
+      ctrl: event.ctrlKey,
+      alt: event.altKey,
+      win: event.logoKey,
+      caps: event.capsLock,
+      num: event.numLock,
+      extended: false
+    };
+    try {
+      const outcome = this.runNativeKey(input);
+      const view = this.readSnapshotView();
+      const commit = outcome.handled ? outcome.commit : '';
+      this.applyEditorState(commit, view, true);
+      if (outcome.handled && outcome.commit.length > 0) {
+        this.refreshStatus();
+      }
+      return outcome.handled;
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'physical key failed: %{public}s', errorText(error as Error));
+      return false;
+    }
+  }
+
+  private pressMappedKey(
+    vk: number,
+    shift: boolean,
+    ctrl: boolean,
+    alt: boolean,
+    fallback: string,
+    clearUndo: boolean = true
+  ): void {
+    if (!this.ready || this.handle <= 0 || this.inputClient === null) {
+      return;
+    }
+    if (clearUndo) {
+      this.undoDeleteHistory = [];
+    }
+    const downInput: NativeKeyInput = {
+      vk: vk,
+      down: true,
+      shift: shift,
+      ctrl: ctrl,
+      alt: alt,
+      win: false,
+      caps: false,
+      num: true
+    };
+    const down = this.runNativeKey(downInput);
+    const upInput: NativeKeyInput = {
+      vk: vk,
+      down: false,
+      shift: shift,
+      ctrl: ctrl,
+      alt: alt,
+      win: false,
+      caps: false,
+      num: true
+    };
+    const up = this.runNativeKey(upInput);
+    const combined = mergeOutcome(down, up);
+    const view = this.readSnapshotView();
+    if (combined.handled) {
+      this.applyEditorState(combined.commit, view, true);
+      if (combined.commit.length > 0 || combined.openAddWord) {
+        this.refreshStatus();
+      }
+      return;
+    }
+    this.applyEditorState('', view, true);
+    if (vk === 8) {
+      if (this.localTarget !== null) {
+        this.localTarget.deleteBackward(1);
+      } else if (this.inputClient !== null) {
+        try {
+          this.inputClient.deleteForwardSync(1);
+        } catch (error) {
+          hilog.warn(DOMAIN, TAG, 'deleteForwardSync failed: %{public}s', errorText(error as Error));
+        }
+      }
+    } else if (vk === 13) {
+      if (this.localTarget !== null) {
+        this.localTarget.submit();
+      } else {
+        this.sendEnterFunction();
+      }
+    } else if (fallback.length > 0) {
+      this.insertTextDirect(fallback);
+    }
+  }
+
+  private sendEnterFunction(
+    enterKeyType: number = this.editorAttribute !== null
+      ? this.editorAttribute.enterKeyType
+      : inputMethodEngine.ENTER_KEY_TYPE_NEWLINE
+  ): void {
+    if (this.inputClient === null) {
+      return;
+    }
+    try {
+      this.inputClient.sendKeyFunction(enterKeyType);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'sendKeyFunction failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  private insertTextDirect(text: string): void {
+    if (text.length === 0) {
+      return;
+    }
+    if (this.localTarget !== null) {
+      this.localTarget.insert(text);
+      return;
+    }
+    if (this.inputClient === null) {
+      return;
+    }
+    try {
+      this.inputClient.insertTextSync(text);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'insertTextSync failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  private readLastCharacterBeforeCursor(): string {
+    if (this.inputClient === null) {
+      return '';
+    }
+    try {
+      const index = this.inputClient.getTextIndexAtCursorSync();
+      if (index <= 0) {
+        return '';
+      }
+      const tail = this.inputClient.getForwardSync(index >= 2 ? 2 : 1);
+      if (tail.length === 0) {
+        return '';
+      }
+      if (tail.length >= 2) {
+        const last = tail.charCodeAt(tail.length - 1);
+        const previous = tail.charCodeAt(tail.length - 2);
+        if (last >= 0xDC00 && last <= 0xDFFF && previous >= 0xD800 && previous <= 0xDBFF) {
+          return tail.substring(tail.length - 2);
+        }
+      }
+      return tail.substring(tail.length - 1);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'readLastCharacterBeforeCursor failed: %{public}s', errorText(error as Error));
+      return '';
+    }
+  }
+
+  private rememberDeletedText(text: string): void {
+    if (text.length === 0) {
+      return;
+    }
+    this.undoDeleteHistory.push(text);
+    let totalChars = 0;
+    for (let index = 0; index < this.undoDeleteHistory.length; index++) {
+      totalChars += this.undoDeleteHistory[index].length;
+    }
+    while (this.undoDeleteHistory.length > DELETE_UNDO_MAX_ENTRIES ||
+      totalChars > DELETE_UNDO_MAX_CHARS) {
+      const removed = this.undoDeleteHistory.shift();
+      if (removed === undefined) {
+        break;
+      }
+      totalChars -= removed.length;
+    }
+  }
+
+  private runNativeKey(input: NativeKeyInput): NativeKeyOutcome {
+    let combined = emptyOutcome();
+    let current = input;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const result = processKey(this.handle, current);
+      combined = mergeOutcome(combined, result);
+      if (!result.awaitSentenceDecode) {
+        break;
+      }
+      decodeSentence(this.handle);
+    }
+    this.ensureSentenceDecoded();
+    return combined;
+  }
+
+  private ensureSentenceDecoded(): void {
+    if (this.handle <= 0) {
+      return;
+    }
+    try {
+      if (getSnapshot(this.handle).sentenceDecodePending) {
+        decodeSentence(this.handle);
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'sentence decode failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  private readSnapshotView(): SnapshotView {
+    if (this.handle <= 0) {
+      return EMPTY_SNAPSHOT;
+    }
+    try {
+      return toSnapshotView(getSnapshot(this.handle));
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'getSnapshot failed: %{public}s', errorText(error as Error));
+      return this.snapshot;
+    }
+  }
+
+  private publishSnapshot(view: SnapshotView): void {
+    this.snapshot = view;
+    AppStorage.setOrCreate(STORAGE_SNAPSHOT, view);
+    if (this.is2in1) {
+      this.updateCandidateVisibility();
+    }
+  }
+
+  private applyEditorState(commit: string, view: SnapshotView, updateEditor: boolean): void {
+    const nextPreview = view.raw.length > 0
+      ? (view.surface.length > 0 ? view.surface : view.raw)
+      : '';
+    if (updateEditor) {
+      this.updateEditorPreview(commit, nextPreview);
+    }
+    this.publishSnapshot(view);
+  }
+
+  private updateEditorPreview(commit: string, nextPreview: string): void {
+    if (this.localTarget !== null) {
+      if (commit.length > 0) {
+        this.localTarget.insert(commit);
+      }
+      this.previewActive = false;
+      this.fallbackPreviewLength = 0;
+      return;
+    }
+    if (this.inputClient === null) {
+      this.previewActive = false;
+      this.fallbackPreviewLength = 0;
+      return;
+    }
+    if (this.previewSupported) {
+      this.updatePreviewText(commit, nextPreview);
+    } else {
+      this.updateFallbackText(commit, nextPreview);
+    }
+  }
+
+  private updatePreviewText(commit: string, nextPreview: string): void {
+    if (this.inputClient === null) {
+      return;
+    }
+    try {
+      if (commit.length > 0) {
+        if (this.previewActive) {
+          this.inputClient.setPreviewTextSync(commit, { start: -1, end: -1 });
+          this.inputClient.finishTextPreviewSync();
+          this.previewActive = false;
+        } else {
+          this.inputClient.insertTextSync(commit);
+        }
+      }
+      if (nextPreview.length > 0) {
+        this.inputClient.setPreviewTextSync(nextPreview, { start: -1, end: -1 });
+        this.previewActive = true;
+      } else if (this.previewActive) {
+        this.inputClient.setPreviewTextSync('', { start: -1, end: -1 });
+        this.previewActive = false;
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'preview update failed, using fallback: %{public}s',
+        errorText(error as Error));
+      this.previewSupported = false;
+      this.previewActive = false;
+      this.updateFallbackText(commit, nextPreview);
+    }
+  }
+
+  private updateFallbackText(commit: string, nextPreview: string): void {
+    if (this.inputClient === null) {
+      return;
+    }
+    try {
+      if (this.fallbackPreviewLength > 0) {
+        this.inputClient.deleteForwardSync(this.fallbackPreviewLength);
+        this.fallbackPreviewLength = 0;
+      }
+      if (commit.length > 0) {
+        this.inputClient.insertTextSync(commit);
+      }
+      if (nextPreview.length > 0 && !this.privateInput) {
+        this.inputClient.insertTextSync(nextPreview);
+        this.fallbackPreviewLength = nextPreview.length;
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'fallback edit failed: %{public}s', errorText(error as Error));
+      this.fallbackPreviewLength = 0;
+    }
+  }
+
+  private cleanupFallbackPreviewOnStop(): void {
+    if (this.inputClient !== null && this.fallbackPreviewLength > 0) {
+      try {
+        this.inputClient.deleteForwardSync(this.fallbackPreviewLength);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'cleanup fallback failed: %{public}s', errorText(error as Error));
+      }
+    }
+    this.fallbackPreviewLength = 0;
+  }
+
+  private refreshStatus(): void {
+    if (this.handle <= 0) {
+      return;
+    }
+    try {
+      const status: NativeSessionStatus = getStatus(this.handle);
+      const view: StatusView = {
+        dictionaryLoaded: status.dictionaryLoaded,
+        sentenceLoaded: status.sentenceLoaded,
+        modelLoaded: status.modelLoaded,
+        modelBytes: status.modelBytes,
+        modelError: status.modelError,
+        sentenceError: status.sentenceError,
+        learningCount: status.learningCount
+      };
+      this.statusView = view;
+      AppStorage.setOrCreate(STORAGE_STATUS, view);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'getStatus failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  private async initializePanel(): Promise<void> {
+    if (this.panel !== null) {
+      return;
+    }
+    const panelFlag = this.is2in1
+      ? inputMethodEngine.PanelFlag.FLAG_CANDIDATE
+      : inputMethodEngine.PanelFlag.FLG_FIXED;
+    const info: inputMethodEngine.PanelInfo = {
+      type: inputMethodEngine.PanelType.SOFT_KEYBOARD,
+      flag: panelFlag
+    };
+    const panel = await inputMethodEngine.getInputMethodAbility().createPanel(this.context, info);
+    if (this.destroyed) {
+      try {
+        inputMethodEngine.getInputMethodAbility().destroyPanel(panel);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'destroy late panel failed: %{public}s', errorText(error as Error));
+      }
+      return;
+    }
+    this.panel = panel;
+    this.panelFlag = panelFlag;
+    await panel.setUiContent('pages/ImePanel');
+    await this.applyPanelLayout();
+  }
+
+  private async applyPanelLayout(): Promise<void> {
+    if (this.panel === null) {
+      return;
+    }
+    if (this.is2in1) {
+      if (this.isManagementView()) {
+        await this.showPcManagementPanel();
+      } else {
+        await this.showPcCandidatePanel();
+      }
+    } else {
+      await this.applySoftKeyboardLayout();
+    }
+  }
+
+  private isManagementView(): boolean {
+    return this.panelView === 'settings' || this.panelView === 'model' || this.panelView === 'learning';
+  }
+
+  private applySystemPanelAppearance(): void {
+    const panel = this.panel;
+    if (panel === null || this.panelFlag !== inputMethodEngine.PanelFlag.FLG_FIXED) {
+      return;
+    }
+    try {
+      panel.setImmersiveMode(this.darkKeyboard
+        ? inputMethodEngine.ImmersiveMode.DARK_IMMERSIVE
+        : inputMethodEngine.ImmersiveMode.LIGHT_IMMERSIVE);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'set keyboard immersive mode failed: %{public}s', errorText(error as Error));
+    }
+    if (deviceInfo.sdkApiVersion >= 22) {
+      try {
+        const resources = this.context.resourceManager;
+        const fill = resources.getColorSync($r('app.color.text_secondary').id);
+        // The second argument styles the system function key's pressed state.
+        panel.setSystemPanelButtonColor(
+          `#${(fill & 0xFFFFFF).toString(16).padStart(6, '0')}`,
+          undefined
+        ).catch((error: Error) => {
+          hilog.warn(DOMAIN, TAG, 'set system panel colors failed: %{public}s', errorText(error));
+        });
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'set system panel colors failed: %{public}s', errorText(error as Error));
+      }
+    }
+  }
+
+  private async applySoftKeyboardLayout(): Promise<void> {
+    const panel = this.panel;
+    if (panel === null) {
+      return;
+    }
+    const screen = display.getDefaultDisplaySync();
+    const density = screen.densityPixels > 0 ? screen.densityPixels : 1;
+    const layoutKey = `${screen.id}:${screen.width}:${screen.height}:${screen.rotation}:${density}`;
+    if (layoutKey === this.softKeyboardLayoutKey) {
+      return;
+    }
+    this.softKeyboardLayoutKey = layoutKey;
+    const landscape = screen.width > screen.height;
+    const desiredVp = landscape ? LANDSCAPE_SOFT_KEYBOARD_HEIGHT : PORTRAIT_SOFT_KEYBOARD_HEIGHT;
+    const desired = Math.round(desiredVp * density);
+    const maximum = Math.floor(screen.height * 0.65);
+    const height = Math.max(1, Math.min(desired, maximum));
+    if (deviceInfo.sdkApiVersion >= 26) {
+      try {
+        const insets = await panel.getSystemPanelCurrentInsets(screen.id);
+        if (this.panel !== panel || this.softKeyboardLayoutKey !== layoutKey) {
+          return;
+        }
+        const short = Math.min(screen.width, screen.height);
+        const long = Math.max(screen.width, screen.height);
+        const portraitHeight = Math.min(
+          Math.min(Math.round(PORTRAIT_SOFT_KEYBOARD_HEIGHT * density), Math.floor(long * 0.65)) + insets.bottom,
+          Math.floor(long * 0.7));
+        const landscapeHeight = Math.min(
+          Math.min(Math.round(LANDSCAPE_SOFT_KEYBOARD_HEIGHT * density), Math.floor(short * 0.65)) + insets.bottom,
+          Math.floor(short * 0.7));
+        // Include the system inset in the window, then reserve it in ArkUI for the system controls.
+        await panel.updatePanelRect(inputMethodEngine.PanelFlag.FLG_FIXED, {
+          fullScreenMode: false,
+          portraitRect: { left: 0, top: long - portraitHeight, width: short, height: portraitHeight },
+          landscapeRect: { left: 0, top: short - landscapeHeight, width: long, height: landscapeHeight },
+          portraitAvoidY: 0,
+          landscapeAvoidY: 0
+        });
+        if (this.panel !== panel || this.softKeyboardLayoutKey !== layoutKey) {
+          return;
+        }
+        const keyboardInsets: KeyboardPanelInsets = {
+          extended: true,
+          left: insets.left / density,
+          right: insets.right / density,
+          bottom: insets.bottom / density
+        };
+        AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, keyboardInsets);
+        this.applySystemPanelAppearance();
+        return;
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'extend keyboard panel failed: %{public}s', errorText(error as Error));
+      }
+    }
+    if (this.panel !== panel || this.softKeyboardLayoutKey !== layoutKey) {
+      return;
+    }
+    AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, EMPTY_KEYBOARD_INSETS);
+    try {
+      await panel.resize(screen.width, height);
+    } catch (error) {
+      if (this.softKeyboardLayoutKey === layoutKey) {
+        this.softKeyboardLayoutKey = '';
+      }
+      throw error as Error;
+    }
+    this.applySystemPanelAppearance();
+  }
+
+  private async showPcCandidatePanel(): Promise<void> {
+    if (this.panel === null) {
+      return;
+    }
+    if (this.panelFlag !== inputMethodEngine.PanelFlag.FLAG_CANDIDATE) {
+      this.panel.changeFlag(inputMethodEngine.PanelFlag.FLAG_CANDIDATE);
+      this.panelFlag = inputMethodEngine.PanelFlag.FLAG_CANDIDATE;
+    }
+    await this.positionCandidatePanel();
+    this.updateCandidateVisibility();
+  }
+
+  private async positionCandidatePanel(): Promise<void> {
+    if (this.panel === null) {
+      return;
+    }
+    const screen = display.getDefaultDisplaySync();
+    const density = screen.densityPixels > 0 ? screen.densityPixels : 1;
+    const width = Math.min(Math.round(520 * density), screen.width);
+    const height = Math.min(Math.round(236 * density), Math.floor(screen.height * 0.45));
+    let x = Math.max(0, screen.width - width - Math.round(16 * density));
+    let y = Math.max(0, screen.height - height - Math.round(72 * density));
+    if (this.cursor.valid) {
+      const gap = Math.round(10 * density);
+      const candidateX = Math.min(
+        Math.max(0, this.cursor.x),
+        Math.max(0, screen.width - width)
+      );
+      const below = this.cursor.y + this.cursor.height + gap;
+      const above = this.cursor.y - height - gap;
+      x = candidateX;
+      y = below + height <= screen.height ? below : Math.max(0, above);
+    }
+    await this.panel.resize(width, height);
+    await this.panel.moveTo(Math.round(x), Math.round(y));
+  }
+
+  private async showPcManagementPanel(): Promise<void> {
+    if (this.panel === null) {
+      return;
+    }
+    if (this.panelFlag !== inputMethodEngine.PanelFlag.FLG_FLOATING) {
+      this.panel.changeFlag(inputMethodEngine.PanelFlag.FLG_FLOATING);
+      this.panelFlag = inputMethodEngine.PanelFlag.FLG_FLOATING;
+    }
+    const screen = display.getDefaultDisplaySync();
+    const density = screen.densityPixels > 0 ? screen.densityPixels : 1;
+    const width = Math.min(Math.round(640 * density), screen.width);
+    const height = Math.min(Math.round(720 * density), Math.floor(screen.height * 0.86));
+    const x = Math.max(0, Math.round((screen.width - width) / 2));
+    const y = Math.max(0, Math.round((screen.height - height) / 2));
+    await this.panel.resize(width, height);
+    await this.panel.moveTo(x, y);
+    await this.panel.show();
+    this.candidateShown = true;
+  }
+
+  private updateCandidateVisibility(): void {
+    if (!this.is2in1 || this.panel === null || this.isManagementView()) {
+      return;
+    }
+    const shouldShow = this.snapshot.raw.length > 0;
+    if (shouldShow && !this.candidateShown) {
+      this.candidateShown = true;
+      this.panel.show().catch((error: Error) => {
+        this.candidateShown = false;
+        hilog.warn(DOMAIN, TAG, 'candidate show failed: %{public}s', errorText(error));
+      });
+    } else if (!shouldShow && this.candidateShown) {
+      this.candidateShown = false;
+      this.panel.hide().catch((error: Error) => {
+        hilog.warn(DOMAIN, TAG, 'candidate hide failed: %{public}s', errorText(error));
+      });
+    }
+  }
+
+  private mapKeyCode(code: number): number {
+    if (code >= KeyCode.KEYCODE_0 && code <= KeyCode.KEYCODE_9) {
+      return 48 + (code - KeyCode.KEYCODE_0);
+    }
+    if (code >= KeyCode.KEYCODE_A && code <= KeyCode.KEYCODE_Z) {
+      return 65 + (code - KeyCode.KEYCODE_A);
+    }
+    if (code >= KeyCode.KEYCODE_NUMPAD_0 && code <= KeyCode.KEYCODE_NUMPAD_9) {
+      return 96 + (code - KeyCode.KEYCODE_NUMPAD_0);
+    }
+    switch (code) {
+      case KeyCode.KEYCODE_DPAD_UP:
+        return 38;
+      case KeyCode.KEYCODE_DPAD_DOWN:
+        return 40;
+      case KeyCode.KEYCODE_DPAD_LEFT:
+        return 37;
+      case KeyCode.KEYCODE_DPAD_RIGHT:
+        return 39;
+      case KeyCode.KEYCODE_COMMA:
+        return 188;
+      case KeyCode.KEYCODE_PERIOD:
+        return 190;
+      case KeyCode.KEYCODE_ALT_LEFT:
+        return 164;
+      case KeyCode.KEYCODE_ALT_RIGHT:
+        return 165;
+      case KeyCode.KEYCODE_SHIFT_LEFT:
+        return 160;
+      case KeyCode.KEYCODE_SHIFT_RIGHT:
+        return 161;
+      case KeyCode.KEYCODE_TAB:
+        return 9;
+      case KeyCode.KEYCODE_SPACE:
+        return 32;
+      case KeyCode.KEYCODE_ENTER:
+        return 13;
+      case KeyCode.KEYCODE_DEL:
+        return 8;
+      case KeyCode.KEYCODE_GRAVE:
+        return 192;
+      case KeyCode.KEYCODE_MINUS:
+        return 189;
+      case KeyCode.KEYCODE_EQUALS:
+        return 187;
+      case KeyCode.KEYCODE_LEFT_BRACKET:
+        return 219;
+      case KeyCode.KEYCODE_RIGHT_BRACKET:
+        return 221;
+      case KeyCode.KEYCODE_BACKSLASH:
+        return 220;
+      case KeyCode.KEYCODE_SEMICOLON:
+        return 186;
+      case KeyCode.KEYCODE_APOSTROPHE:
+        return 222;
+      case KeyCode.KEYCODE_SLASH:
+        return 191;
+      case KeyCode.KEYCODE_PLUS:
+        return 187;
+      case KeyCode.KEYCODE_PAGE_UP:
+        return 33;
+      case KeyCode.KEYCODE_PAGE_DOWN:
+        return 34;
+      case KeyCode.KEYCODE_ESCAPE:
+        return 27;
+      case KeyCode.KEYCODE_FORWARD_DEL:
+        return 46;
+      case KeyCode.KEYCODE_CTRL_LEFT:
+        return 162;
+      case KeyCode.KEYCODE_CTRL_RIGHT:
+        return 163;
+      case KeyCode.KEYCODE_CAPS_LOCK:
+        return 20;
+      case KeyCode.KEYCODE_META_LEFT:
+        return 91;
+      case KeyCode.KEYCODE_META_RIGHT:
+        return 92;
+      case KeyCode.KEYCODE_NUMPAD_ENTER:
+        return 13;
+      case KeyCode.KEYCODE_NUMPAD_DIVIDE:
+        return 191;
+      case KeyCode.KEYCODE_NUMPAD_MULTIPLY:
+        return 42;
+      case KeyCode.KEYCODE_NUMPAD_SUBTRACT:
+        return 189;
+      case KeyCode.KEYCODE_NUMPAD_ADD:
+        return 187;
+      case KeyCode.KEYCODE_NUMPAD_DOT:
+        return 190;
+      case KeyCode.KEYCODE_NUMPAD_COMMA:
+        return 188;
+      default:
+        return 0;
+    }
+  }
+}

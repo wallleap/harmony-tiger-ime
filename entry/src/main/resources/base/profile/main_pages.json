@@ -1,0 +1,9 @@
+{
+  "src": [
+    "pages/Onboarding",
+    "pages/Settings",
+    "pages/InfoPage",
+    "pages/ImePanel"
+  ]
+}
+

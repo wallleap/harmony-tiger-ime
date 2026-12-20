@@ -1,0 +1,12 @@
+{
+  "subtypes": [
+    {
+      "icon": "$media:startIcon",
+      "id": "tiger-huma",
+      "label": "$string:subtype_huma",
+      "locale": "zh-CN",
+      "mode": "lower"
+    }
+  ]
+}
+

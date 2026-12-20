@@ -1,0 +1,156 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      stage: ${{ steps.version.outputs.stage }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read tag and generate release notes
+        id: version
+        run: |
+          set -euo pipefail
+          source bin/versioning.sh
+          if [[ $GITHUB_REF_TYPE != tag ]] || ! version_parse "$GITHUB_REF_NAME" || [[ $VERSION_TAG != "$GITHUB_REF_NAME" ]]; then
+            echo '发版需要选择已存在的 vX.Y.Z 或 vX.Y.Z-beta.N tag' >&2
+            exit 1
+          fi
+          echo "tag=$VERSION_TAG" >> "$GITHUB_OUTPUT"
+          echo "stage=$VERSION_STAGE" >> "$GITHUB_OUTPUT"
+          baseline=$(release_baseline "$VERSION_TAG" HEAD)
+          range=HEAD
+          if [[ -n $baseline ]]; then range="$baseline..HEAD"; fi
+          {
+            printf '## 虎码输入法 %s\n\n' "$VERSION_TAG"
+            printf '包内版本 `%s`（%s）\n\n' "$VERSION_APP_NAME" "$VERSION_CODE"
+            printf '### 改动日志\n\n范围 `%s` → `%s`\n\n' "${baseline:-初始提交}" "$VERSION_TAG"
+            changes=$(git log --no-merges --format='- %s (`%h`)' "$range")
+            printf '%s\n\n' "${changes:-- 本次没有新增提交}"
+            printf '### 发布包\n\n附件为发布签名的 APP 和 SHA-256 校验文件。APP 用于 AppGallery Connect 分发。\n'
+          } > release-notes.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
+  build-sign:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    container: ${{ vars.CI_IMAGE || 'ghcr.io/wallleap/harmonyos-ci:latest' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build release APP
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          OHPM_REGISTRY: ${{ vars.OHPM_REGISTRY }}
+        run: |
+          CLT=/opt/harmonyos-tools/command-line-tools
+          {
+            echo "DEVECO_SDK_HOME=$CLT/sdk"
+          } >> "$GITHUB_ENV"
+          printf '%s\n' "$CLT/bin" "$CLT/tool/node/bin" >> "$GITHUB_PATH"
+          export DEVECO_SDK_HOME="$CLT/sdk"
+          export PATH="$CLT/bin:$CLT/tool/node/bin:$PATH"
+          bash bin/ci-build release assembleApp
+      - name: Sign and verify release APP
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_P12_B64: ${{ secrets.RELEASE_P12_B64 }}
+          RELEASE_CER_B64: ${{ secrets.RELEASE_CER_B64 }}
+          RELEASE_P7B_B64: ${{ secrets.RELEASE_P7B_B64 }}
+          SIGN_KEY_ALIAS: ${{ secrets.SIGN_KEY_ALIAS }}
+          SIGN_STORE_PASSWORD: ${{ secrets.SIGN_STORE_PASSWORD }}
+          SIGN_KEY_PASSWORD: ${{ secrets.SIGN_KEY_PASSWORD }}
+        run: |
+          shopt -s nullglob
+          apps=(build/outputs/default/*-unsigned.app)
+          if (( ${#apps[@]} != 1 )); then
+            echo '预期构建产生一个 unsigned APP' >&2
+            exit 1
+          fi
+          mkdir release
+          name="tiger-ime-$RELEASE_TAG-signed.app"
+          bash bin/sign-release "${apps[0]}" "release/$name"
+          (cd release && sha256sum "$name" > "$name.sha256")
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-app
+          path: release/
+          if-no-files-found: error
+
+  upload-agc:
+    needs: [prepare, build-sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: signed-app
+          path: release
+      - name: Upload and register with AppGallery Connect
+        env:
+          AGC_APP_ID: ${{ secrets.AGC_APP_ID }}
+          AGC_CLIENT_ID: ${{ secrets.AGC_CLIENT_ID }}
+          AGC_CLIENT_SECRET: ${{ secrets.AGC_CLIENT_SECRET }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_STAGE: ${{ needs.prepare.outputs.stage }}
+        run: bash bin/upload-agc "release/tiger-ime-$RELEASE_TAG-signed.app" "$RELEASE_STAGE"
+
+  github-release:
+    needs: [prepare, build-sign]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+      - uses: actions/download-artifact@v8
+        with:
+          name: signed-app
+          path: release
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_STAGE: ${{ needs.prepare.outputs.stage }}
+        run: |
+          name="tiger-ime-$RELEASE_TAG-signed.app"
+          (cd release && zip "$name.zip" "$name")
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "release/$name.zip" "release/$name.sha256" --clobber
+            exit 0
+          fi
+          flags=(--latest=false)
+          if [[ $RELEASE_STAGE == beta ]]; then flags+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" "release/$name.zip" "release/$name.sha256" \
+            --verify-tag --title "虎码输入法 $RELEASE_TAG" --notes-file release-notes.md "${flags[@]}"

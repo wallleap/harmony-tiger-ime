@@ -1,0 +1,192 @@
+# 虎码输入法（HarmonyOS）
+
+面向 HarmonyOS 5+ 的虎码输入法，核心输入引擎移植自开源项目
+[tigirl](https://github.com/lvyww/tigirl)（上游提交
+`20ee45facd22721490a8b8c83a23e91b3c7863ee`）。项目以
+**GPL-3.0-only** 许可发布，完整许可证见 [LICENSE](LICENSE)。
+
+## 功能
+
+- **手机 / 平板**：底部软键盘，包含候选栏、翻页、编码键盘、符号与数字页、
+  空格、退格、回车、Shift 与中英文切换。
+- **默认键盘皮肤**：26 键、符号与数字页和候选栏随系统深浅色切换，功能键使用
+  统一的线性图标，按下时用底色反馈。
+- **2-in-1 设备**：物理键盘输入，在光标附近显示悬浮候选窗；候选窗内可进入
+  设置、模型管理和学习管理。
+- **虎码字词输入**：内置 `tiger.tcd`、`tiger.tcd.sentence.tcd`、
+  `tiger.tcd.supplement.tcd` 三个码表，首次启用时复制到输入法扩展沙箱。
+- **整句输入**：加载本地五阶 `TCSKNM03` Q8 模型后启用整句解码、候选切换、
+  自学习与学习记录清理；按 Tab / 方向键切换候选，空格或回车提交。
+- **模型下载**：在输入法面板的「设置 > 模型管理」中下载，支持断点续传、
+  文件大小 / 文件头 / SHA-256 校验、校验失败回滚和暂停。
+- **隐私保护**：密码、锁屏密码、数字密码、新密码与一次性验证码输入框不参与
+  学习；整句学习记录与设置仅保存在输入法扩展沙箱，不会上传。
+- **沉浸式主界面**：主窗口开启全屏布局并将状态栏、导航条设为透明；引导页初始
+  内容按避让区下移，滚动内容可延伸到状态栏下方，底部按钮仍避让导航条。
+- **启动分流与启用引导**：进入应用及从后台回到前台时都会检测「虎码输入法已启用」
+  与「已选为默认输入法」两项；任一未满足时显示引导页，页面可见期间持续刷新状态，
+  并在两项都满足后自动进入设置页。引导页顶部循环演示「输入法管理 → 开启虎码
+  输入法」操作动画；演示卡片采用底部渐隐过渡，不显示完整边框；品牌色固定为图标蓝
+  `#0056FD`，主要操作按钮使用蓝色渐变。
+- **设置页**：首屏展示应用图标与「虎码输入法」大标题，随页面上滑收起并固定在
+  左上角；下方提供输入方案、模型管理卡片，以及「使用与帮助」「隐私与数据」
+  「关于」三组入口，包含使用说明、模型下载说明、问题反馈、隐私说明、版本信息、
+  开源许可与项目主页。
+
+## 环境与构建
+
+- HarmonyOS SDK：编译 / 目标 API 26，最低兼容 API 15（HarmonyOS 5.0.3）。
+- 语言：ArkTS + C++20（N-API 桥接）。
+- 本机调试签名保留在未跟踪的 `build-profile.json5` 和 `signature/` 中。
+  CI 使用不含签名的 `build-profile.ci.json5`，发版工作流通过 GitHub Secrets
+  读取发布材料并完成签名。不要提交密码、私钥、Profile 或本地签名配置。
+
+DevEco Studio 中打开工程后执行 `entry` 模块的 `assembleHap` 即可。命令行构建：
+
+```bash
+export DEVECO_SDK_HOME=/Applications/DevEco-Studio.app/Contents/sdk
+export PATH=/Applications/DevEco-Studio.app/Contents/tools/node/bin:/Applications/DevEco-Studio.app/Contents/tools/ohpm/bin:/Applications/DevEco-Studio.app/Contents/tools/hvigor/bin:$PATH
+export JAVA_HOME=/Applications/DevEco-Studio.app/Contents/jbr/Contents/Home
+hvigorw assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon
+```
+
+构建产物位于 `entry/build/default/outputs/default/`。
+
+## CI/CD 与发版
+
+- 推送分支或提 PR 时，`Build Check` 运行 C++ 主机测试，并检查 debug、release
+  两种未签名 HAP 构建。构建不会发布版本。
+- 推送 `vX.Y.Z-beta.N` 或 `vX.Y.Z` tag 时，`Release` 构建未签名的 release APP，
+  用发布材料签名并校验证书后上传 AGC。Beta 登记到测试发布通道并标记为 GitHub
+  预发布；正式版登记到 AGC 正式版本，提审由维护者在 AGC 完成。
+- 正式版日志覆盖上一个正式版到当前正式版的提交；Beta 日志从同一版本的上一轮
+  Beta 起算，首轮 Beta 从上一个正式版起算。无历史 tag 时显示至初始提交。
+- 版本号唯一来源是 tag。Beta 的包内版本为 `X.Y.Z.N`，正式版为 `X.Y.Z`；
+  `versionCode = (X * 1000000 + Y * 1000 + Z) * 100 + 槽位`，Beta 槽位为
+  `N`（1–98），正式版为 `99`。版本规则和发版入口复用 HarkForward 的方式，
+  完整说明见 [docs/RELEASE.md](docs/RELEASE.md)。
+
+应用图标的完整预览为项目根目录的 [`app_icon.png`](app_icon.png)。`AppScope/resources/base/media/` 和 `entry/src/main/resources/base/media/` 各包含一套 1024 × 1024 px 的分层资源，由透明的 `foreground.png` 和不透明的 `background.png` 组成。
+
+页面 SVG 图标的生成提示词、技术规范、显式尺寸与颜色要求见
+[`docs/ICON_GENERATION.md`](docs/ICON_GENERATION.md)。
+
+应用内布局、间距、圆角、颜色、字体、按钮、交互反馈与动效规范见
+[`docs/UI_UX_GUIDELINES.md`](docs/UI_UX_GUIDELINES.md)。
+
+系统启动页使用由应用图标前景缩放得到的 144 × 144 px 透明图 `start_window_icon.png`。浅色和深色模式的启动页背景统一使用应用图标的蓝色 `#0056FD`。
+
+### 主机测试（C++ 核心与桥接）
+
+主机测试覆盖普通输入与候选、用户词库重排持久化、快捷键配置、整句解码与
+选择、自学习与清除、私密输入不学习、缺失模型拒绝加载、rawfile 区间复制等：
+
+```bash
+cmake -S host-tests -B /tmp/tiger-host-build
+cmake --build /tmp/tiger-host-build -j 8
+/tmp/tiger-host-build/tiger_core_tests
+```
+
+## 整句模型
+
+模型信息集中在
+[`entry/src/main/ets/inputmethod/ModelConfig.ets`](entry/src/main/ets/inputmethod/ModelConfig.ets)：
+
+| 项目 | 值 |
+| --- | --- |
+| 文件名 | `sentence-fivegram-mobile.bin` |
+| 大小 | `405663171` 字节（约 387 MiB） |
+| 文件头 | `TCSKNM03` |
+| SHA-256 | `756f6c92cf43ad6e8e3087ce66b711ac6ad0fc41e6f3fb82b3766e35ecab8681` |
+| 原始下载地址 | `https://github.com/wallleap/huma-rime-config/releases/download/LTS/sentence-fivegram-mobile.bin` |
+| 下载镜像 | `https://gh-proxy.com/…`、`https://ghproxy.net/…` |
+
+`MODEL_DOWNLOAD_URL` 保留 GitHub 原始地址；实际下载时优先使用
+`MODEL_DOWNLOAD_MIRRORS` 中的常用 GitHub 加速镜像，镜像失败、超时或数据未完成时
+自动回退到原始地址，并支持跨源 Range 续传。两个镜像均已确认支持 `Range` 与
+`Content-Range`。如替换模型文件，需同步更新 `MODEL_SIZE_BYTES`、`MODEL_SHA256`
+与下载地址，否则下载后会校验失败。
+
+下载入口只在系统授予输入法 `SecurityMode.FULL`（完全访问）时可用；基础模式下
+只使用离线字词输入，不能下载模型。模型文件不会打入 HAP，也不会上传到任何
+第三方服务。
+
+## 使用说明
+
+1. 安装并启用「虎码输入法」：进入应用后会自动检测启用状态。未启用时，点击
+   底部「第一步 启用虎码输入法」，在系统弹出的输入法设置 Sheet 中开启
+   「虎码输入法」；检测到已启用后第一步变为已完成、第二步高亮，点击
+   「第二步 选择虎码输入法」，在同一个 Sheet 的「默认输入法」中选择
+   「虎码输入法」即可。也可前往「设置 > 系统 > 输入法」手动启用和切换。
+   两项都满足后自动进入设置页；之后再次打开应用会直接进入设置页，从后台回到
+   前台时也会重新检测，若启用或默认输入法状态被取消会再次显示引导页。
+2. 在文本输入框聚焦后使用虎码输入法。手机 / 平板显示软键盘；2-in-1 设备
+   使用物理键盘，编码输入时在光标附近显示悬浮候选窗。
+3. 点击软键盘候选栏右上角齿轮，或悬浮候选窗中的「设置 / 模型 / 学习」进入
+   面板内管理页。
+4. 在「模型管理」下载整句模型；下载完成后会自动校验并加载，状态变为「已就绪」。
+5. 在「学习管理」可关闭整句自学习或清空已有学习记录（清空需二次确认）。
+
+### 试用小艺 26 键皮肤素材
+
+使用 Theme Studio Pro **批量导入用的素材 ZIP**。ZIP 根目录中的 `base/` 和
+`dark/` 分别对应系统浅色和深色模式，可只提供其中一种。Tiger IME 读取
+`26key_a_normal_background_image.png` 至 `26key_z_normal_background_image.png`
+形式的字母键背景，按下态文件名将 `normal` 替换为 `pressed`。整块键盘背景
+的 PNG 文件名通过 `--background-name` 指定。
+[华为资源文件命名规范](https://developer.huawei.com/consumer/cn/doc/content/keyboard_designguide_filesname-0000002801098965/)
+
+在工程根目录使用 Python 3.10 或更新版本运行以下命令，背景名换成 ZIP
+里的实际文件名。只导入键帽时，省略 `--background-name`。
+
+```bash
+python3 tools/import_celia_skin.py /path/to/skin.zip --background-name keyboard_background.png
+```
+
+脚本将静态 PNG 写入 `entry/src/main/resources/rawfile/keyboard_skin/`。
+重新构建并安装 HAP 后，在字母键盘查看效果。按下态缺图时沿用普通态，其他缺图
+使用当前系统模式的内置样式。更换皮肤前可先移出旧的 `keyboard_skin/` 目录，
+再运行脚本。移出该目录后重新构建可恢复内置皮肤。
+
+这一版是构建时导入，支持整块键盘背景和字母键帽。安装后的导入入口、成品主题包、
+符号页、候选栏皮肤、键位和按键动作配置属于后续范围。
+
+## 目录结构
+
+- `entry/src/main/cpp/tigirl/`：移植的 tigirl 原生核心。
+- `entry/src/main/cpp/ime_bridge.cpp`、`napi_init.cpp`：N-API 会话桥接。
+- `entry/src/main/ets/inputmethod/`：输入法扩展生命周期、控制器、模型管理、
+  设置存储、类型定义与启用/默认输入法检测（`ImeSetup.ets`）。
+- `entry/src/main/ets/pages/ImePanel.ets`：软键盘、悬浮候选窗与管理页。
+- `entry/src/main/ets/pages/Onboarding.ets`：主应用启用引导、循环演示动画与
+  沉浸式布局。
+- `entry/src/main/ets/pages/Settings.ets`：主应用设置页，包含随滚动收缩并固定在
+  左上角的图标与大标题，以及使用与帮助、隐私与数据、关于分组列表。
+- `entry/src/main/ets/pages/InfoPage.ets`：使用说明、模型下载说明、隐私说明与
+  开源许可的简单详情页。
+- `entry/src/main/resources/rawfile/`：内置虎码码表。
+- `host-tests/`：Linux / macOS 主机核心与桥接测试。
+
+## 当前限制
+
+- 未包含 `.ssf` 皮肤、共享沙箱、跨设备同步、任务栏语言栏；主应用设置页当前
+  以使用帮助、隐私与关于信息为主，键盘面板内的设置、模型与学习管理仍保留在
+  输入法面板中；
+  系统未下发的全局快捷键也不在范围内。
+- 2-in-1 悬浮候选窗在提交后自动隐藏；无系统全局快捷键时，需要先输入编码显示
+  候选窗，再进入设置 / 模型 / 学习管理。
+- 输入法面板内不使用子窗口与 `CustomDialog`，管理页以面板内页面切换实现。
+- 引导页拆分为两个独立步骤，两步均打开同一个系统输入法设置 Sheet：在 API 23+
+  手机和平板上调用 `settings.openInputMethodSettings()`；在低版本系统或
+  2-in-1 等不支持该接口的设备上回退为 `startAbility` 打开系统设置应用
+  `com.huawei.hmos.settings` / `com.huawei.hmos.settings.MainAbility`，并传入
+  `uri: 'set_input'` 跳转到系统输入法管理页。若个别设备无法自动打开，请按页面
+  提示手动进入「设置 > 系统 > 输入法」启用并切换。
+- 真机 / 模拟器上的系统输入法跳转与选择框弹出行为仍需按系统版本验证；已执行
+  主机测试与 HAP 构建验证。
+
+## 许可证与第三方说明
+
+本项目原创代码与移植代码按 GPL-3.0-only 发布。第三方代码、生成数据、码表与
+模型权重的授权情况见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+再分发安装包或模型文件前，请自行确认码表、模型权重及外部资源的许可与来源。

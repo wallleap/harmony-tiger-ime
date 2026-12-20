@@ -1,0 +1,12 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "Tiger IME entry module.",
+  "main": "",
+  "author": "",
+  "license": "GPL-3.0-only",
+  "dependencies": {
+    "libtiger_ime.so": "file:./src/main/cpp/types/libtiger_ime"
+  }
+}
+

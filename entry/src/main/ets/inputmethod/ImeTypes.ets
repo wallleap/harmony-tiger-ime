@@ -1,0 +1,203 @@
+export const STORAGE_SNAPSHOT: string = 'imeSnapshot';
+export const STORAGE_SETTINGS: string = 'imeSettings';
+export const STORAGE_MODEL: string = 'imeModel';
+export const STORAGE_STATUS: string = 'imeStatus';
+export const STORAGE_READY: string = 'imeReady';
+export const STORAGE_INIT_ERROR: string = 'imeInitError';
+export const STORAGE_SECURITY_FULL: string = 'imeSecurityFull';
+export const STORAGE_PANEL_VIEW: string = 'imePanelView';
+export const STORAGE_IS_2IN1: string = 'imeIs2in1';
+export const STORAGE_SOFT_SHIFT: string = 'imeSoftShift';
+export const STORAGE_SHIFT_LOCKED: string = 'imeShiftLocked';
+export const STORAGE_PRIVATE_INPUT: string = 'imePrivateInput';
+export const STORAGE_INPUT_PATTERN: string = 'imeInputPattern';
+export const STORAGE_ENTER_ACTION_LABEL: string = 'imeEnterActionLabel';
+export const STORAGE_CURSOR: string = 'imeCursor';
+export const STORAGE_CONTROLLER: string = 'imeController';
+export const STORAGE_CLIPBOARD_ITEMS: string = 'imeClipboardItems';
+export const STORAGE_PHRASE_ITEMS: string = 'imePhraseItems';
+export const STORAGE_CLIPBOARD_AVAILABLE: string = 'imeClipboardAvailable';
+
+export interface CandidateView {
+  display: string;
+  commit: string;
+  annotation: string;
+}
+
+export interface SnapshotView {
+  chinese: boolean;
+  mode: number;
+  raw: string;
+  surface: string;
+  page: number;
+  total: number;
+  selectedCandidate: number;
+  sentenceDecodePending: boolean;
+  candidates: CandidateView[];
+}
+
+export interface ImeSettings {
+  maxCodeLength: number;
+  pageSize: number;
+  shiftToggle: boolean;
+  englishPunctuation: boolean;
+  showComment: boolean;
+  tabClear: boolean;
+  clearOnNoCode: boolean;
+  mixedInput: boolean;
+  autoCommit: boolean;
+  selfLearning: boolean;
+}
+
+export interface ModelView {
+  state: string;
+  message: string;
+  downloaded: number;
+  total: number;
+  progress: number;
+  modelLoaded: boolean;
+  modelBytes: number;
+  canDownload: boolean;
+}
+
+export interface StatusView {
+  dictionaryLoaded: boolean;
+  sentenceLoaded: boolean;
+  modelLoaded: boolean;
+  modelBytes: number;
+  modelError: string;
+  sentenceError: string;
+  learningCount: number;
+}
+
+export interface CursorView {
+  x: number;
+  y: number;
+  height: number;
+  valid: boolean;
+}
+
+export interface ClipboardItemView {
+  id: string;
+  text: string;
+}
+
+export interface PhraseItemView {
+  id: string;
+  text: string;
+  code: string;
+}
+
+export const EMPTY_SNAPSHOT: SnapshotView = {
+  chinese: true,
+  mode: 1,
+  raw: '',
+  surface: '',
+  page: 0,
+  total: 0,
+  selectedCandidate: -1,
+  sentenceDecodePending: false,
+  candidates: []
+};
+
+export const DEFAULT_SETTINGS: ImeSettings = {
+  maxCodeLength: 4,
+  pageSize: 5,
+  shiftToggle: true,
+  englishPunctuation: false,
+  showComment: true,
+  tabClear: true,
+  clearOnNoCode: true,
+  mixedInput: false,
+  autoCommit: true,
+  selfLearning: true
+};
+
+export const DEFAULT_MODEL_VIEW: ModelView = {
+  state: 'absent',
+  message: '',
+  downloaded: 0,
+  total: 0,
+  progress: 0,
+  modelLoaded: false,
+  modelBytes: 0,
+  canDownload: false
+};
+
+export const DEFAULT_STATUS_VIEW: StatusView = {
+  dictionaryLoaded: false,
+  sentenceLoaded: false,
+  modelLoaded: false,
+  modelBytes: 0,
+  modelError: '',
+  sentenceError: '',
+  learningCount: 0
+};
+
+export const EMPTY_CURSOR: CursorView = {
+  x: 0,
+  y: 0,
+  height: 0,
+  valid: false
+};
+
+export const CLIPBOARD_HISTORY_LIMIT: number = 100;
+export const PHRASE_LIMIT: number = 500;
+
+export function cloneClipboardItems(source: ClipboardItemView[]): ClipboardItemView[] {
+  const result: ClipboardItemView[] = [];
+  for (let index = 0; index < source.length; index++) {
+    const item = source[index];
+    const copy: ClipboardItemView = { id: item.id, text: item.text };
+    result.push(copy);
+  }
+  return result;
+}
+
+export function clonePhraseItems(source: PhraseItemView[]): PhraseItemView[] {
+  const result: PhraseItemView[] = [];
+  for (let index = 0; index < source.length; index++) {
+    const item = source[index];
+    const copy: PhraseItemView = { id: item.id, text: item.text, code: item.code };
+    result.push(copy);
+  }
+  return result;
+}
+
+export function cloneSettings(source: ImeSettings): ImeSettings {
+  return {
+    maxCodeLength: source.maxCodeLength,
+    pageSize: source.pageSize,
+    shiftToggle: source.shiftToggle,
+    englishPunctuation: source.englishPunctuation,
+    showComment: source.showComment,
+    tabClear: source.tabClear,
+    clearOnNoCode: source.clearOnNoCode,
+    mixedInput: source.mixedInput,
+    autoCommit: source.autoCommit,
+    selfLearning: source.selfLearning
+  };
+}
+
+export function clampSettingNumber(value: number, fallback: number, minimum: number, maximum: number): number {
+  if (!Number.isFinite(value)) {
+    return fallback;
+  }
+  const rounded = Math.round(value);
+  return Math.max(minimum, Math.min(maximum, rounded));
+}
+
+export function normalizeSettings(input: ImeSettings): ImeSettings {
+  return {
+    maxCodeLength: clampSettingNumber(input.maxCodeLength, DEFAULT_SETTINGS.maxCodeLength, 1, 16),
+    pageSize: clampSettingNumber(input.pageSize, DEFAULT_SETTINGS.pageSize, 1, 10),
+    shiftToggle: input.shiftToggle === true,
+    englishPunctuation: input.englishPunctuation === true,
+    showComment: input.showComment === true,
+    tabClear: input.tabClear === true,
+    clearOnNoCode: input.clearOnNoCode === true,
+    mixedInput: input.mixedInput === true,
+    autoCommit: input.autoCommit === true,
+    selfLearning: input.selfLearning === true
+  };
+}

@@ -1,0 +1,722 @@
+#include "ime_bridge.h"
+
+#include "tigirl/Dictionary.h"
+#include "tigirl/Engine.h"
+#include "tigirl/Lexicon.h"
+#include "tigirl/MappedSentenceSupplement.h"
+#include "tigirl/SentenceCharacterRanks.h"
+#include "tigirl/SentenceDecoder.h"
+#include "tigirl/SentenceFivegram.h"
+#include "tigirl/SentenceLearning.h"
+#include "tigirl/SentenceLearningStore.h"
+#include "tigirl/SentenceLexicalPrior.h"
+#include "tigirl/SentenceLexicon.h"
+#include "tigirl/SentenceSettings.h"
+#include "tigirl/UserStore.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string_view>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace tigerime {
+namespace {
+
+struct Session {
+    std::mutex mutex;
+    std::mutex decodeMutex;
+
+    std::shared_ptr<const tiger::Dictionary> dictionary;
+    std::shared_ptr<const tiger::Lexicon> lexicon;
+    std::unique_ptr<tiger::UserStore> userStore;
+    std::unique_ptr<tiger::SentenceLearningStore> learningStore;
+
+    std::shared_ptr<const tiger::SentenceLexicon> sentenceLexicon;
+    std::shared_ptr<const tiger::SentenceLanguageModel> model;
+    std::shared_ptr<const tiger::SentenceLexicalPrior> lexicalPrior;
+    std::shared_ptr<const tiger::MappedSentenceSupplement> supplement;
+
+    std::unique_ptr<tiger::Engine> engine;
+    std::unique_ptr<tiger::SentenceDecoder> queryDecoder;
+    std::shared_ptr<tiger::SentenceDecoder> decoder;
+
+    std::uint64_t sentenceResources = 1;
+    std::uint64_t decoderResources = 0;
+    bool autoCommit = true;
+    bool selfLearningEnabled = true;
+    bool privateInput = false;
+
+    std::u16string modelError;
+    std::u16string sentenceError;
+};
+
+std::mutex sessionsMutex;
+std::map<std::intptr_t, std::shared_ptr<Session>> sessions;
+std::intptr_t nextHandle = 1;
+
+std::u16string utf8ToUtf16(std::string_view value) {
+    std::u16string utf16;
+    utf16.reserve(value.size());
+    for (std::size_t i = 0; i < value.size();) {
+        const auto first = static_cast<unsigned char>(value[i]);
+        if (first < 0x80) {
+            utf16.push_back(static_cast<char16_t>(first));
+            ++i;
+            continue;
+        }
+        std::uint32_t code = 0xfffd;
+        std::size_t width = 1;
+        if ((first & 0xe0) == 0xc0 && i + 1 < value.size()) {
+            code = ((first & 0x1f) << 6) | (static_cast<unsigned char>(value[i + 1]) & 0x3f);
+            width = 2;
+        } else if ((first & 0xf0) == 0xe0 && i + 2 < value.size()) {
+            code = ((first & 0x0f) << 12) |
+                ((static_cast<unsigned char>(value[i + 1]) & 0x3f) << 6) |
+                (static_cast<unsigned char>(value[i + 2]) & 0x3f);
+            width = 3;
+        } else if ((first & 0xf8) == 0xf0 && i + 3 < value.size()) {
+            code = ((first & 0x07) << 18) |
+                ((static_cast<unsigned char>(value[i + 1]) & 0x3f) << 12) |
+                ((static_cast<unsigned char>(value[i + 2]) & 0x3f) << 6) |
+                (static_cast<unsigned char>(value[i + 3]) & 0x3f);
+            width = 4;
+        }
+        if ((width == 2 && code < 0x80) || (width == 3 && code < 0x800) ||
+            (width == 4 && (code < 0x10000 || code > 0x10ffff))) {
+            code = 0xfffd;
+        }
+        i += width;
+        if (code <= 0xffff) {
+            utf16.push_back(static_cast<char16_t>(code));
+        } else {
+            code -= 0x10000;
+            utf16.push_back(static_cast<char16_t>(0xd800 + (code >> 10)));
+            utf16.push_back(static_cast<char16_t>(0xdc00 + (code & 0x3ff)));
+        }
+    }
+    return utf16;
+}
+
+std::filesystem::path pathFromUtf8(const std::string& value) {
+    return std::filesystem::path(utf8ToUtf16(value));
+}
+
+std::filesystem::path sidecarPath(
+    const std::filesystem::path& ordinary,
+    const std::filesystem::path& suffix) {
+    auto path = ordinary;
+    path += suffix;
+    return path;
+}
+
+std::shared_ptr<Session> findSession(std::intptr_t handle) {
+    std::lock_guard<std::mutex> lock(sessionsMutex);
+    const auto found = sessions.find(handle);
+    if (found == sessions.end()) {
+        throw std::runtime_error("IME session is not available");
+    }
+    return found->second;
+}
+
+tiger::SentenceDecoderOptions sentenceDecoderOptions() {
+    tiger::SentenceDecoderOptions options;
+    options.emittedCharacterReward = 2;
+    options.wholeInputSingleCharacterReward = 5;
+    options.canonicalCodeReward = 0;
+    options.canonicalIsolationFactor = 0;
+    options.canonicalIsolationMinCodeLength = 4;
+    options.lexicalPriorWeight = 0.1;
+    options.lexicalCandidateLimit = 5;
+    options.autoSelectMinCodeLength = 3;
+    options.preserveTruncatedEarlyCommitEvidence = true;
+    return options;
+}
+
+std::u16string sentenceLearningMode() {
+    return u"sentence-v2|tiger-ime|single=1|common=1500";
+}
+
+std::shared_ptr<tiger::SentenceDecoder> makeDecoder(
+    const std::shared_ptr<const tiger::SentenceLexicon>& lexicon,
+    const std::shared_ptr<const tiger::SentenceLanguageModel>& model,
+    const std::shared_ptr<const tiger::SentenceLexicalPrior>& lexicalPrior,
+    const std::shared_ptr<const tiger::MappedSentenceSupplement>& supplement) {
+    if (!lexicon) {
+        return {};
+    }
+    return std::make_shared<tiger::SentenceDecoder>(
+        lexicon,
+        model,
+        sentenceDecoderOptions(),
+        supplement,
+        lexicalPrior);
+}
+
+tiger::SentencePathQueries makeQueries(tiger::SentenceDecoder* decoder) {
+    tiger::SentencePathQueries queries;
+    if (!decoder) {
+        return queries;
+    }
+    queries.complete = [decoder](
+        std::u16string_view raw,
+        std::u16string_view prefix,
+        std::optional<std::u16string_view> excluded,
+        bool grouped,
+        const tiger::SentenceLockedPrefix* locked) {
+        return decoder->hasCompleteCandidate(raw, prefix, excluded, grouped, locked);
+    };
+    queries.properPrefix = [decoder](std::u16string_view raw) {
+        return decoder->isProperCodePrefix(raw);
+    };
+    queries.competingBoundaryEnd = [decoder](
+        std::u16string_view raw, int start, int end, int minimumLength) {
+        return decoder->competingBoundaryEnd(raw, start, end, minimumLength);
+    };
+    return queries;
+}
+
+KeyOutcome outcomeFromResult(const tiger::KeyResult& result) {
+    KeyOutcome output;
+    output.handled = result.handled;
+    output.cancelComposition = result.cancelComposition;
+    output.awaitSentenceDecode = result.awaitSentenceDecode;
+    output.openAddWord = result.openAddWord;
+    output.commit = result.commit;
+    return output;
+}
+
+void commitUserChanges(Session& session) {
+    if (!session.engine) {
+        return;
+    }
+    const auto changes = session.engine->takeUserChanges();
+    if (changes.empty()) {
+        return;
+    }
+    if (!session.privateInput && session.userStore) {
+        try {
+            session.lexicon = session.userStore->commit(changes);
+            session.engine->setLexicon(session.lexicon);
+            return;
+        } catch (...) {
+            // A failed journal write must not leave unpersisted ranking changes
+            // visible. Reload the last durable view before continuing.
+        }
+    }
+    if (session.userStore) {
+        try {
+            session.lexicon = session.userStore->refresh();
+        } catch (...) {
+        }
+    }
+    session.engine->setLexicon(session.lexicon);
+}
+
+void commitSentenceLearning(Session& session, const tiger::KeyResult& result) {
+    if (result.learning.empty() || !session.learningStore ||
+        session.privateInput || !session.selfLearningEnabled) {
+        return;
+    }
+    auto events = result.learning;
+    tiger::filterSentenceLearningForMode(events, sentenceLearningMode());
+    for (auto& event : events) {
+        event.time = tiger::learningNow();
+    }
+    if (events.empty()) {
+        return;
+    }
+    try {
+        session.learningStore->confirm(events);
+    } catch (...) {
+        // Learning persistence is best-effort; ordinary input stays available.
+    }
+}
+
+std::shared_ptr<const tiger::SentenceLanguageModel> loadModelFile(
+    const std::filesystem::path& path,
+    std::u16string& error) {
+    error.clear();
+    if (path.empty() || !std::filesystem::is_regular_file(path)) {
+        error = u"模型文件不存在";
+        return {};
+    }
+    try {
+        return tiger::SentenceFivegram::Open(path);
+    } catch (const std::exception& exception) {
+        error = utf8ToUtf16(exception.what());
+        return {};
+    } catch (...) {
+        error = u"模型文件无效";
+        return {};
+    }
+}
+
+std::shared_ptr<const tiger::SentenceLexicalPrior> loadLexicalPrior(
+    const std::filesystem::path& modelPath) {
+    if (modelPath.empty()) {
+        return {};
+    }
+    const auto priorPath = modelPath.parent_path() / "sentence-lexical-v1.bin";
+    if (!std::filesystem::is_regular_file(priorPath)) {
+        return {};
+    }
+    try {
+        return tiger::SentenceLexicalPrior::Open(priorPath);
+    } catch (...) {
+        return {};
+    }
+}
+
+void resetDecoder(Session& session) {
+    std::lock_guard<std::mutex> lock(session.decodeMutex);
+    session.decoder.reset();
+    session.decoderResources = 0;
+}
+
+void rebuildSentenceResources(Session& session) {
+    if (session.engine && session.sentenceLexicon) {
+        session.engine->enableSentenceInput(
+            true, session.sentenceResources, session.autoCommit, 0);
+    }
+}
+
+} // namespace
+
+std::intptr_t createSession(
+    const std::string& dictionaryPath,
+    const std::string& sentenceDictionaryPath,
+    const std::string& modelPath,
+    const std::string& userJournalPath,
+    const std::string& learningJournalPath) {
+    if (dictionaryPath.empty()) {
+        throw std::runtime_error("Dictionary path is required");
+    }
+    auto session = std::make_shared<Session>();
+    const auto dictionaryFile = pathFromUtf8(dictionaryPath);
+    session->dictionary = tiger::Dictionary::Open(dictionaryFile);
+    session->lexicon = std::make_shared<tiger::Lexicon>(session->dictionary);
+
+    if (!userJournalPath.empty()) {
+        try {
+            session->userStore = std::make_unique<tiger::UserStore>(
+                session->dictionary, pathFromUtf8(userJournalPath));
+            session->lexicon = session->userStore->refresh();
+        } catch (...) {
+            session->userStore.reset();
+            session->lexicon = std::make_shared<tiger::Lexicon>(session->dictionary);
+        }
+    }
+
+    tiger::SentenceSettings sentenceSettings;
+    if (!sentenceDictionaryPath.empty()) {
+        try {
+            const auto sentencePath = pathFromUtf8(sentenceDictionaryPath);
+            auto sentenceDictionary = tiger::Dictionary::Open(sentencePath);
+            session->sentenceLexicon = std::make_shared<tiger::SentenceLexicon>(
+                sentenceDictionary,
+                tiger::sentenceTopCharacters(sentenceSettings.commonCharacterLimit),
+                sentenceSettings.whitelist());
+            const auto supplementPath = sidecarPath(dictionaryFile, ".supplement.tcd");
+            if (std::filesystem::is_regular_file(supplementPath)) {
+                try {
+                    session->supplement = std::make_shared<tiger::MappedSentenceSupplement>(
+                        tiger::Dictionary::Open(supplementPath));
+                } catch (...) {
+                    session->supplement.reset();
+                }
+            }
+        } catch (const std::exception& exception) {
+            session->sentenceError = utf8ToUtf16(exception.what());
+            session->sentenceLexicon.reset();
+            session->supplement.reset();
+        } catch (...) {
+            session->sentenceError = u"整句字库加载失败";
+            session->sentenceLexicon.reset();
+            session->supplement.reset();
+        }
+    }
+
+    if (!learningJournalPath.empty()) {
+        try {
+            session->learningStore = std::make_unique<tiger::SentenceLearningStore>(
+                pathFromUtf8(learningJournalPath));
+            try {
+                session->learningStore->refresh();
+            } catch (...) {
+                // Corrupt learning data must not disable ordinary input.
+            }
+        } catch (...) {
+            session->learningStore.reset();
+        }
+    }
+
+    if (!modelPath.empty()) {
+        const auto path = pathFromUtf8(modelPath);
+        session->model = loadModelFile(path, session->modelError);
+        if (session->model) {
+            session->lexicalPrior = loadLexicalPrior(path);
+        }
+    }
+
+    session->autoCommit = sentenceSettings.autoCommit;
+    session->selfLearningEnabled = sentenceSettings.selfLearning;
+
+    session->engine = std::make_unique<tiger::Engine>(session->lexicon, tiger::Config{});
+    if (session->sentenceLexicon) {
+        session->engine->enableSentenceInput(
+            true,
+            session->sentenceResources,
+            session->autoCommit,
+            sentenceSettings.minimumRetainedRaw);
+        session->queryDecoder = std::make_unique<tiger::SentenceDecoder>(
+            session->sentenceLexicon,
+            nullptr,
+            sentenceDecoderOptions(),
+            session->supplement,
+            session->lexicalPrior);
+    }
+
+    std::lock_guard<std::mutex> lock(sessionsMutex);
+    const auto handle = nextHandle++;
+    sessions.emplace(handle, std::move(session));
+    return handle;
+}
+
+void destroySession(std::intptr_t handle) {
+    std::lock_guard<std::mutex> lock(sessionsMutex);
+    sessions.erase(handle);
+}
+
+KeyOutcome processKey(std::intptr_t handle, const KeyInput& input) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->engine) {
+        throw std::runtime_error("IME engine is not initialized");
+    }
+    tiger::KeyEvent event;
+    event.vk = input.vk;
+    event.scan = input.scan;
+    event.down = input.down;
+    event.shift = input.shift;
+    event.ctrl = input.ctrl;
+    event.alt = input.alt;
+    event.win = input.win;
+    event.caps = input.caps;
+    event.num = input.num;
+    event.extended = input.extended;
+
+    const auto queries = makeQueries(session->queryDecoder.get());
+    const auto result = session->engine->process(event, queries);
+    commitUserChanges(*session);
+    commitSentenceLearning(*session, result);
+    return outcomeFromResult(result);
+}
+
+KeyOutcome selectCandidate(std::intptr_t handle, std::uint32_t index) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->engine) {
+        throw std::runtime_error("IME engine is not initialized");
+    }
+    const auto selected = session->engine->selectCandidate(index);
+    if (!selected) {
+        return {};
+    }
+    commitUserChanges(*session);
+    commitSentenceLearning(*session, *selected);
+    return outcomeFromResult(*selected);
+}
+
+KeyOutcome setChinese(std::intptr_t handle, bool chinese) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->engine) {
+        throw std::runtime_error("IME engine is not initialized");
+    }
+    const auto result = session->engine->setChinese(chinese);
+    commitUserChanges(*session);
+    commitSentenceLearning(*session, result);
+    return outcomeFromResult(result);
+}
+
+bool decodeSentence(std::intptr_t handle) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> decodeLock(session->decodeMutex);
+
+    std::shared_ptr<tiger::SentenceDecoder> decoder;
+    tiger::SentenceDecodeTicket ticket;
+    bool autoCommit = false;
+    {
+        std::lock_guard<std::mutex> lock(session->mutex);
+        if (!session->engine || !session->sentenceLexicon) {
+            return false;
+        }
+        const auto request = session->engine->sentenceRequest();
+        if (!request) {
+            return false;
+        }
+        ticket = *request;
+        autoCommit = session->autoCommit;
+        if (!session->decoder || session->decoderResources != session->sentenceResources) {
+            session->decoder = makeDecoder(
+                session->sentenceLexicon,
+                session->model,
+                session->lexicalPrior,
+                session->supplement);
+            session->decoderResources = session->sentenceResources;
+        }
+        decoder = session->decoder;
+    }
+    if (!decoder) {
+        return false;
+    }
+
+    if (session->learningStore) {
+        try {
+            session->learningStore->refresh();
+        } catch (...) {
+        }
+    }
+    const auto learning = session->learningStore
+        ? session->learningStore->snapshot()
+        : std::shared_ptr<const tiger::SentenceLearningSnapshot>{};
+    decoder->setLearning(learning, sentenceLearningMode());
+
+    tiger::SentenceDecodeResult result;
+    try {
+        result = decoder->decode(
+            ticket.raw,
+            20,
+            autoCommit,
+            ticket.requiredPrefix,
+            ticket.lockedPrefix);
+        decoder->retainCommittedHistory(ticket.raw, ticket.committedRaw);
+    } catch (...) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->engine) {
+        return false;
+    }
+    return session->engine->applySentenceResult(ticket, std::move(result));
+}
+
+SnapshotData snapshot(std::intptr_t handle) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->engine) {
+        throw std::runtime_error("IME engine is not initialized");
+    }
+    const auto source = session->engine->snapshot();
+    SnapshotData data;
+    data.chinese = source.chinese;
+    data.mode = static_cast<int>(source.mode);
+    data.raw = source.raw;
+    data.surface = source.surface;
+    data.page = source.page;
+    data.total = source.total;
+    data.selectedCandidate = source.selectedCandidate;
+    data.sentenceDecodePending = session->engine->sentenceDecodePending();
+    data.candidates.reserve(source.candidates.size());
+    for (const auto& candidate : source.candidates) {
+        data.candidates.push_back({candidate.display, candidate.commit, candidate.annotation});
+    }
+    return data;
+}
+
+void cancel(std::intptr_t handle) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (session->engine) {
+        session->engine->cancel();
+    }
+}
+
+void focusChanged(std::intptr_t handle) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (session->engine) {
+        session->engine->focusChanged();
+    }
+}
+
+bool loadModel(std::intptr_t handle, const std::string& modelPath, std::u16string& error) {
+    auto session = findSession(handle);
+    const auto path = pathFromUtf8(modelPath);
+    auto model = loadModelFile(path, error);
+    if (!model) {
+        return false;
+    }
+    auto prior = loadLexicalPrior(path);
+    {
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->model = std::move(model);
+        session->lexicalPrior = std::move(prior);
+        session->modelError.clear();
+        ++session->sentenceResources;
+        rebuildSentenceResources(*session);
+    }
+    resetDecoder(*session);
+    return true;
+}
+
+void unloadModel(std::intptr_t handle) {
+    auto session = findSession(handle);
+    {
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->model.reset();
+        session->lexicalPrior.reset();
+        session->modelError.clear();
+        ++session->sentenceResources;
+        rebuildSentenceResources(*session);
+    }
+    resetDecoder(*session);
+}
+
+SessionStatus status(std::intptr_t handle) {
+    auto session = findSession(handle);
+    std::size_t learning = 0;
+    if (session->learningStore) {
+        try {
+            learning = session->learningStore->entries().size();
+        } catch (...) {
+        }
+    }
+    std::lock_guard<std::mutex> lock(session->mutex);
+    SessionStatus result;
+    result.dictionaryLoaded = static_cast<bool>(session->dictionary);
+    result.sentenceLoaded = static_cast<bool>(session->sentenceLexicon);
+    result.modelLoaded = static_cast<bool>(session->model);
+    result.modelBytes = session->model ? session->model->mappedBytes() : 0;
+    result.modelError = session->modelError;
+    result.sentenceError = session->sentenceError;
+    result.learningCount = learning;
+    return result;
+}
+
+bool configureShortcut(
+    std::intptr_t handle,
+    int maxCodeLength,
+    int pageSize,
+    bool shiftToggle,
+    bool englishPunctuation,
+    bool showComment,
+    bool tabClear,
+    bool clearOnNoCode,
+    bool mixedInput,
+    bool autoCommit,
+    bool selfLearning) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->engine) {
+        return false;
+    }
+    const auto current = session->engine->snapshot();
+    tiger::Config config;
+    config.defaultChinese = current.chinese;
+    config.maxCodeLength = std::clamp(maxCodeLength, 1, 16);
+    config.pageSize = std::clamp(pageSize, 1, 10);
+    config.shiftToggle = shiftToggle;
+    config.englishPunctuation = englishPunctuation;
+    config.showComment = showComment;
+    config.tabClear = tabClear;
+    config.clearOnNoCode = clearOnNoCode;
+    config.mixedInput = mixedInput;
+    session->autoCommit = autoCommit;
+    session->selfLearningEnabled = selfLearning;
+    session->engine->refreshConfiguration(config);
+    rebuildSentenceResources(*session);
+    return true;
+}
+
+void setPrivateInput(std::intptr_t handle, bool privateInput) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    session->privateInput = privateInput;
+}
+
+bool clearLearning(std::intptr_t handle) {
+    auto session = findSession(handle);
+    if (!session->learningStore) {
+        return false;
+    }
+    try {
+        session->learningStore->clear();
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::size_t learningCount(std::intptr_t handle) {
+    auto session = findSession(handle);
+    if (!session->learningStore) {
+        return 0;
+    }
+    try {
+        return session->learningStore->entries().size();
+    } catch (...) {
+        return 0;
+    }
+}
+
+bool copyRawFile(
+    int sourceFd,
+    std::uint64_t offset,
+    std::uint64_t length,
+    const std::string& destination) {
+    if (sourceFd < 0) {
+        return false;
+    }
+    const auto target = pathFromUtf8(destination);
+    std::error_code error;
+    if (target.has_parent_path()) {
+        std::filesystem::create_directories(target.parent_path(), error);
+    }
+    const int output = ::open(target.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (output < 0) {
+        return false;
+    }
+    std::uint64_t copied = 0;
+    char buffer[64 * 1024];
+    bool ok = true;
+    while (copied < length) {
+        const auto chunk = static_cast<std::size_t>(
+            std::min<std::uint64_t>(sizeof(buffer), length - copied));
+        const auto count = ::pread(
+            sourceFd, buffer, chunk, static_cast<off_t>(offset + copied));
+        if (count <= 0) {
+            ok = false;
+            break;
+        }
+        std::size_t written = 0;
+        while (written < static_cast<std::size_t>(count)) {
+            const auto result = ::write(
+                output,
+                buffer + written,
+                static_cast<std::size_t>(count) - written);
+            if (result <= 0) {
+                ok = false;
+                break;
+            }
+            written += static_cast<std::size_t>(result);
+        }
+        if (!ok) {
+            break;
+        }
+        copied += static_cast<std::uint64_t>(count);
+    }
+    ::close(output);
+    return ok && copied == length;
+}
+
+} // namespace tigerime
