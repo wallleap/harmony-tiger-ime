@@ -628,6 +628,8 @@ bool configureShortcut(
     config.shiftToggle = shiftToggle;
     config.englishPunctuation = englishPunctuation;
     config.showComment = showComment;
+    // The UI exposes one annotation switch. Schemes without split data emit no split text.
+    config.showSplit = showComment;
     config.tabClear = tabClear;
     config.clearOnNoCode = clearOnNoCode;
     config.mixedInput = mixedInput;

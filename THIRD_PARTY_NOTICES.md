@@ -20,12 +20,24 @@
 自 Windows ICU Unicode 15.1.0，运行时不依赖 ICU。再分发时请保留生成表来源说明，
 并核对 Unicode / ICU 的许可声明。
 
-## 码表与整句模型
+## 内置码表
 
-- 内置码表 `entry/src/main/resources/rawfile/tiger.tcd`、
-  `tiger.tcd.sentence.tcd`、`tiger.tcd.supplement.tcd` 来自 tigirl 项目数据。
-  码表所含词典数据的原始来源与再分发条件需单独确认，GPL-3.0-only 不自动覆盖
-  外部取得的数据或模型权重。
+- `entry/src/main/resources/rawfile/schemes/` 下的五套方案为五笔86、五笔86整句、
+  虎码单字、虎码字词、虎码整句。码表所含词典数据的原始来源与再分发条件需单独
+  确认，GPL-3.0-only 不自动覆盖外部取得的数据或模型权重。
+- 五笔86、五笔86整句、虎码字词、虎码整句的源码表，以及单字拼音、Unicode 分区
+  注释和虎码拆分数据来自上述 tigirl 基准提交的 `resources/DefaultData/`。
+  其中五笔86与五笔86整句按当前产品要求未包含拆分数据。
+- 虎码单字表来自 [`zhhmn/huma-rime`](https://github.com/zhhmn/huma-rime) 的
+  `tiger.dict.yaml`（提交 `fafb978e739fe41d91e02f35290f81c42b5f6162`）。
+  该仓库未附带独立的 LICENSE 文件，README 说明文件取自虎码网盘安装包；使用与
+  再分发前需确认原始数据许可。
+- 词组拼音注释参考同一 `huma-rime` 提交中的 `opencc/PYPhrases.txt`，清洗后仅保留
+  各方案词表命中的词条，随对应 TCD 一并分发。使用与再分发前同样需确认该文件和
+  上游 OpenCC 数据的许可与归属。
+
+## 整句模型
+
 - 整句模型 `sentence-fivegram-mobile.bin`（`TCSKNM03`，约 387 MiB）不随 HAP
   打包，而是在用户授权后从 `ModelConfig.ets` 中配置的地址下载：原始地址为
   <https://github.com/wallleap/huma-rime-config/releases/download/LTS/sentence-fivegram-mobile.bin>，

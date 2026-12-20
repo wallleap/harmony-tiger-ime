@@ -45,6 +45,7 @@ export class ModelManager {
   private readonly backupPath: string;
   private readonly onUpdate: (view: ModelView) => void;
   private engineHandle: number = 0;
+  private sentenceSupported: boolean = false;
   private fullAccess: boolean = false;
   private state: string = 'absent';
   private message: string = '';
@@ -55,6 +56,8 @@ export class ModelManager {
   private request: http.HttpRequest | null = null;
   private generation: number = 0;
   private busy: boolean = false;
+  private lastDiskSignature: string = '';
+  private lastModelSignature: string = '';
 
   constructor(filesDirectory: string, onUpdate: (view: ModelView) => void) {
     this.modelsDirectory = `${filesDirectory}/models`;
@@ -66,9 +69,24 @@ export class ModelManager {
     this.publish();
   }
 
-  setEngineHandle(handle: number): void {
+  setEngineHandle(handle: number, sentenceSupported: boolean): void {
     this.engineHandle = handle;
+    this.sentenceSupported = sentenceSupported;
     this.refreshNativeStatus();
+    if (sentenceSupported && handle > 0 && !this.modelLoaded &&
+      this.hasInstalledModel() && this.markerMatches()) {
+      const loadError = this.loadIntoEngine(this.modelPath);
+      if (loadError.length === 0) {
+        this.state = 'ready';
+        this.message = '';
+        this.downloaded = MODEL_SIZE_BYTES;
+        this.readyInstalled = true;
+      } else {
+        this.state = 'corrupt';
+        this.message = loadError;
+        this.readyInstalled = false;
+      }
+    }
     this.publish();
   }
 
@@ -90,6 +108,33 @@ export class ModelManager {
 
   hasInstalledModel(): boolean {
     return fs.accessSync(this.modelPath);
+  }
+
+  syncFromDisk(): void {
+    if (this.busy || this.state === 'downloading' || this.state === 'verifying') {
+      return;
+    }
+    const diskSignature = this.diskSignature();
+    if (diskSignature === this.lastDiskSignature) {
+      return;
+    }
+    const modelSignature = this.modelSignature();
+    const modelChanged = modelSignature !== this.lastModelSignature;
+    this.lastDiskSignature = diskSignature;
+    this.lastModelSignature = modelSignature;
+    if (modelChanged && this.modelLoaded && this.engineHandle > 0) {
+      try {
+        tigerNative.unloadModel(this.engineHandle);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'sync unload model failed: %{public}s', errorText(error as Error));
+      }
+      this.modelLoaded = false;
+      this.modelBytes = 0;
+      this.readyInstalled = false;
+    }
+    this.initialize().catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'sync model state failed: %{public}s', errorText(error));
+    });
   }
 
   async initialize(): Promise<void> {
@@ -572,9 +617,6 @@ export class ModelManager {
       if (digest.toLowerCase() !== MODEL_SHA256.toLowerCase()) {
         throw new Error('下载文件 SHA-256 校验失败');
       }
-      if (this.engineHandle <= 0) {
-        throw new Error('输入法引擎尚未就绪');
-      }
       const partLoadError = this.loadIntoEngine(this.partPath);
       if (job !== this.generation) {
         return;
@@ -630,14 +672,29 @@ export class ModelManager {
 
   private loadIntoEngine(path: string): string {
     if (this.engineHandle <= 0) {
-      return '输入法引擎尚未就绪';
+      this.modelLoaded = false;
+      this.modelBytes = 0;
+      return '';
     }
-    const result = tigerNative.loadModel(this.engineHandle, path);
-    if (result.ok) {
+    if (!this.sentenceSupported) {
+      this.modelLoaded = false;
+      this.modelBytes = 0;
+      return '';
+    }
+    let ok = false;
+    let error = '';
+    try {
+      const result = tigerNative.loadModel(this.engineHandle, path);
+      ok = result.ok;
+      error = result.error;
+    } catch (error) {
+      return errorText(error as Error);
+    }
+    if (ok) {
       this.refreshNativeStatus();
       return '';
     }
-    return result.error.length > 0 ? result.error : '模型加载失败';
+    return error.length > 0 ? error : '模型加载失败';
   }
 
   private refreshNativeStatus(): void {
@@ -657,6 +714,7 @@ export class ModelManager {
   }
 
   private publish(): void {
+    this.rememberDiskSignature();
     const progress = MODEL_SIZE_BYTES > 0
       ? Math.max(0, Math.min(100, Math.round((this.downloaded / MODEL_SIZE_BYTES) * 100)))
       : 0;
@@ -671,6 +729,40 @@ export class ModelManager {
       canDownload: this.fullAccess
     };
     this.onUpdate(view);
+  }
+
+  private rememberDiskSignature(): void {
+    this.lastDiskSignature = this.diskSignature();
+    this.lastModelSignature = this.modelSignature();
+  }
+
+  private modelSignature(): string {
+    if (!fs.accessSync(this.modelPath)) {
+      return `0:${fs.accessSync(this.markerPath) ? 1 : 0}`;
+    }
+    try {
+      const stat = fs.statSync(this.modelPath);
+      return `1:${stat.size}:${stat.mtime}:${fs.accessSync(this.markerPath) ? 1 : 0}`;
+    } catch (error) {
+      return 'error';
+    }
+  }
+
+  private diskSignature(): string {
+    let partExists = false;
+    let partSize = 0;
+    let partMtime = 0;
+    try {
+      if (fs.accessSync(this.partPath)) {
+        const stat = fs.statSync(this.partPath);
+        partExists = true;
+        partSize = stat.size;
+        partMtime = stat.mtime;
+      }
+    } catch (error) {
+      partExists = false;
+    }
+    return `${this.modelSignature()}|${partExists ? 1 : 0}:${partSize}:${partMtime}:${fs.accessSync(this.backupPath) ? 1 : 0}`;
   }
 
   private progressToFull(): void {

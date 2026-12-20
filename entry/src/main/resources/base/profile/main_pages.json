@@ -2,6 +2,8 @@
   "src": [
     "pages/Onboarding",
     "pages/Settings",
+    "pages/SchemeSettings",
+    "pages/ModelSettings",
     "pages/InfoPage",
     "pages/PrivacyPolicy",
     "pages/ImePanel"

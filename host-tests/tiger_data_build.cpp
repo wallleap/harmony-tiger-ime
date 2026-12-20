@@ -118,7 +118,7 @@ int main(int argc, char** argv) {
         std::filesystem::create_directories(output);
 
         const auto imported = importLexiconDirectory(schema, pinyin, "zh-CN");
-        writeBytes(output / "tiger.tcd", serializeImportedLexicon(imported));
+        writeBytes(output / "main.tcd", serializeImportedLexicon(imported));
 
         auto entries = imported.main;
         for (auto& entry : entries) {
@@ -127,14 +127,14 @@ int main(int argc, char** argv) {
                 if (split != value.npos) value = value.substr(split + 1);
             }
         }
-        writeBytes(output / "tiger.tcd.sentence.tcd",
+        writeBytes(output / "main.tcd.sentence.tcd",
             serializeImportedLexicon(prepareSentenceLexicon(entries)));
 
         const auto supplementPath = schema / std::filesystem::path(u"补充语料.txt");
         const auto supplementText = std::filesystem::is_regular_file(supplementPath)
             ? readUnicodeFile(supplementPath) : std::u16string{};
         const auto graph = SentenceSupplementMatcher(parseSupplements(supplementText)).serializeGraph();
-        writeBytes(output / "tiger.tcd.supplement.tcd", serializeImportedLexicon(graph));
+        writeBytes(output / "main.tcd.supplement.tcd", serializeImportedLexicon(graph));
 
         std::cout << "dictionary=" << imported.main.size()
                   << " sentence=" << entries.size()

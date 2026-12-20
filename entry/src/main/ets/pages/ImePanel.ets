@@ -9,11 +9,13 @@ import {
 } from '../inputmethod/ImeController';
 import { SYMBOL_PANEL_CATEGORIES, SymbolPanelCategory } from '../inputmethod/SymbolPanelData';
 import { EMOJI_CATEGORIES, EMOJI_HISTORY_LIMIT, EmojiCategory, KAOMOJI_CATEGORIES } from '../inputmethod/EmojiPanelData';
+import { IME_SCHEMES, ImeScheme } from '../inputmethod/SchemeCatalog';
 import {
   CandidateView,
   ClipboardItemView,
   CLIPBOARD_HISTORY_LIMIT,
   cloneSettings,
+  DEFAULT_SCHEME_NAME,
   DEFAULT_MODEL_VIEW,
   DEFAULT_SETTINGS,
   DEFAULT_STATUS_VIEW,
@@ -857,6 +859,7 @@ struct ImePanel {
   @StorageLink('imeInitError') initError: string = '';
   @StorageLink('imeSecurityFull') securityFull: boolean = false;
   @StorageLink('imePanelView') panelView: string = 'keyboard';
+  @StorageProp('imeSchemeName') schemeName: string = DEFAULT_SCHEME_NAME;
   @StorageLink('imeIs2in1') is2in1: boolean = false;
   @StorageLink('imeSoftShift') softShift: boolean = false;
   @StorageLink('imeShiftLocked') shiftLocked: boolean = false;
@@ -893,6 +896,7 @@ struct ImePanel {
   @State phraseEditorField: string = '';
   @State phraseEditorError: string = '';
   @State panelNotice: string = '';
+  @State schemeSwitchNotice: string = '';
   @State confirmRemove: boolean = false;
   @State confirmClearLearning: boolean = false;
   @State learningNotice: string = '';
@@ -1035,6 +1039,17 @@ struct ImePanel {
   private keyboardEdgeFadeWidth(): number {
     const shortcutEdgeInset = TOOLBAR_EDGE_WIDTH + (this.toolbarSlotWidth() - TOOLBAR_ICON_SIZE) / 2;
     return Math.max(TOOLBAR_LEFT_FADE_START + 1, shortcutEdgeInset - TOOLBAR_FADE_ICON_GAP);
+  }
+
+  private selectScheme(id: string): void {
+    const controller = this.controller();
+    if (controller === null) {
+      this.schemeSwitchNotice = '输入法尚未就绪，请稍后重试';
+      return;
+    }
+    this.schemeSwitchNotice = controller.switchScheme(id)
+      ? ''
+      : '切换输入方案失败，请重试';
   }
 
   private runKeyboardShortcut(id: string): void {
@@ -1444,6 +1459,15 @@ struct ImePanel {
       default:
         return '未下载';
     }
+  }
+
+  private currentSchemeSupportsSentence(): boolean {
+    for (let index = 0; index < IME_SCHEMES.length; index++) {
+      if (IME_SCHEMES[index].id === this.settings.schemeId) {
+        return IME_SCHEMES[index].hasSentence;
+      }
+    }
+    return false;
   }
 
   private formatMiB(bytes: number): string {
@@ -1877,7 +1901,7 @@ struct ImePanel {
   @Builder
   LoadingView() {
     Column({ space: 16 }) {
-      Text('正在准备虎码码表…')
+      Text(`正在准备${this.schemeName}码表…`)
         .fontSize(16)
         .lineHeight(24)
         .fontColor($r('app.color.text_secondary'))
@@ -4152,12 +4176,14 @@ struct ImePanel {
   CandidateWindow() {
     Column() {
       Row({ space: 8 }) {
-        Text('虎码')
+        Text(this.schemeName)
           .fontSize(16)
           .lineHeight(24)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.brand_primary'))
-        Text(this.snapshot.raw.length > 0 ? this.composeText() : '输入虎码开始输入')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.snapshot.raw.length > 0 ? this.composeText() : `输入${this.schemeName}开始输入`)
           .fontSize(14)
           .lineHeight(21)
           .fontColor(this.snapshot.raw.length > 0
@@ -4262,7 +4288,9 @@ struct ImePanel {
         .layoutWeight(1)
       } else {
         Column({ space: 8 }) {
-          Text(this.snapshot.raw.length > 0 ? '暂无候选，继续输入或按空格确认' : '输入虎码开始输入')
+          Text(this.snapshot.raw.length > 0
+            ? '暂无候选，继续输入或按空格确认'
+            : `输入${this.schemeName}开始输入`)
             .fontSize(14)
             .lineHeight(21)
             .fontColor($r('app.color.text_secondary'))
@@ -4404,6 +4432,72 @@ struct ImePanel {
     Scroll() {
       Column({ space: 16 }) {
         Column({ space: 8 }) {
+          Text('输入方案')
+            .fontSize(14)
+            .lineHeight(21)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+            .padding({ left: 16, right: 16 })
+
+          Column() {
+            ForEach(IME_SCHEMES, (scheme: ImeScheme, index: number) => {
+              Row({ space: 12 }) {
+                Column({ space: 4 }) {
+                  Text(scheme.name)
+                    .fontSize(16)
+                    .lineHeight(24)
+                    .fontColor($r('app.color.text_primary'))
+                  Text(scheme.description)
+                    .fontSize(12)
+                    .lineHeight(18)
+                    .fontColor($r('app.color.text_secondary'))
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                if (this.settings.schemeId === scheme.id) {
+                  KeyboardIcon({
+                    icon: $r('app.media.ic_check_line'),
+                    tint: $r('app.color.brand_primary'),
+                    iconSize: 20
+                  })
+                }
+              }
+              .width('100%')
+              .constraintSize({ minHeight: 56 })
+              .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+              .accessibilityText(`切换到${scheme.name}`)
+              .onClick(() => {
+                this.selectScheme(scheme.id);
+              })
+
+              if (index < IME_SCHEMES.length - 1) {
+                Divider()
+                  .color($r('app.color.divider'))
+                  .strokeWidth(1)
+                  .margin({ left: 16, right: 16 })
+              }
+            }, (scheme: ImeScheme) => scheme.id)
+          }
+          .width('100%')
+          .backgroundColor($r('app.color.bg_surface'))
+          .borderRadius(16)
+
+          if (this.schemeSwitchNotice.length > 0) {
+            Text(this.schemeSwitchNotice)
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor($r('app.color.text_danger'))
+              .width('100%')
+              .padding({ left: 16, right: 16 })
+          }
+        }
+        .width('100%')
+
+        Column({ space: 8 }) {
           Text('输入与候选')
             .fontSize(14)
             .lineHeight(21)
@@ -4419,7 +4513,7 @@ struct ImePanel {
                   .fontSize(16)
                   .lineHeight(24)
                   .fontColor($r('app.color.text_primary'))
-                Text('虎码编码达到该长度后参与整句输入')
+                Text('编码达到该长度后参与整句输入')
                   .fontSize(12)
                   .lineHeight(18)
                   .fontColor($r('app.color.text_secondary'))
@@ -4805,6 +4899,14 @@ struct ImePanel {
             .fontColor($r('app.color.text_secondary'))
             .width('100%')
 
+          if (!this.currentSchemeSupportsSentence()) {
+            Text(`当前为${this.schemeName}，不使用整句模型；切换到整句方案后会自动加载已下载模型。`)
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor($r('app.color.text_secondary'))
+              .width('100%')
+          }
+
           if (this.model.state === 'downloading' || this.model.state === 'verifying' ||
             this.model.state === 'paused') {
             Progress({ value: this.model.progress, total: 100, type: ProgressType.Linear })
@@ -4855,7 +4957,7 @@ struct ImePanel {
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.text_secondary'))
             .width('100%')
-          Text(`虎码码表：${this.status.dictionaryLoaded ? '已加载' : '未加载'}`)
+          Text(`${this.schemeName}码表：${this.status.dictionaryLoaded ? '已加载' : '未加载'}`)
             .fontSize(14)
             .lineHeight(21)
             .fontColor($r('app.color.text_primary'))

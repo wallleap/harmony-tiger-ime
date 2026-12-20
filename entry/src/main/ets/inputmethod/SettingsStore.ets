@@ -11,17 +11,27 @@ const DOMAIN: number = 0x0001;
 const TAG: string = 'TigerSettings';
 
 export class SettingsStore {
+  private readonly directory: string;
   private readonly path: string;
   private readonly temporaryPath: string;
 
   constructor(configDirectory: string) {
+    this.directory = configDirectory;
     this.path = `${configDirectory}/settings.json`;
     this.temporaryPath = `${configDirectory}/settings.json.tmp`;
   }
 
   load(): ImeSettings {
+    const loaded = this.loadIfExists();
+    if (loaded !== null) {
+      return loaded;
+    }
+    return cloneSettings(DEFAULT_SETTINGS);
+  }
+
+  loadIfExists(): ImeSettings | null {
     if (!fs.accessSync(this.path)) {
-      return cloneSettings(DEFAULT_SETTINGS);
+      return null;
     }
     try {
       const text = fs.readTextSync(this.path);
@@ -29,11 +39,14 @@ export class SettingsStore {
       return normalizeSettings(parsed);
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'Failed to read settings: %{public}s', JSON.stringify(error));
-      return cloneSettings(DEFAULT_SETTINGS);
+      return null;
     }
   }
 
   save(settings: ImeSettings): void {
+    if (!fs.accessSync(this.directory)) {
+      fs.mkdirSync(this.directory, true);
+    }
     const file = fs.openSync(
       this.temporaryPath,
       fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY

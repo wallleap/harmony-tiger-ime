@@ -1,6 +1,9 @@
 import { abilityAccessCtrl, bundleManager, common, Permissions } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { redirectToOnboardingIfNeeded } from '../inputmethod/ImeSetup';
+import { schemeName } from '../inputmethod/SchemeCatalog';
+import { SettingsStore } from '../inputmethod/SettingsStore';
+import { DEFAULT_SCHEME_NAME } from '../inputmethod/ImeTypes';
 
 const READ_PASTEBOARD_PERMISSION: Permissions = 'ohos.permission.READ_PASTEBOARD';
 const HEADER_EXPANDED_HEIGHT: number = 152;
@@ -117,9 +120,11 @@ struct Settings {
   @State collapseProgress: number = 0;
   @State pasteboardGranted: boolean = false;
   @State pasteboardChecked: boolean = false;
+  @State schemeSubtitle: string = `当前：${DEFAULT_SCHEME_NAME}`;
 
   private mainWindow: window.Window | undefined = undefined;
   private scroller: Scroller = new Scroller();
+  private store: SettingsStore | undefined = undefined;
   private checkingSetup: boolean = false;
   private leavingForOnboarding: boolean = false;
   private requestingPasteboard: boolean = false;
@@ -136,6 +141,7 @@ struct Settings {
   onPageShow(): void {
     this.ensureImeSetup();
     this.refreshPasteboardPermission();
+    this.refreshSchemeSubtitle();
   }
 
   aboutToDisappear(): void {
@@ -181,6 +187,21 @@ struct Settings {
       return '用于记录剪贴板历史并提供快捷粘贴';
     }
     return this.pasteboardGranted ? '已授权，可自动记录复制的文字' : '未授权，点击开启剪贴板读取权限';
+  }
+
+  private settingsStore(): SettingsStore {
+    if (this.store === undefined) {
+      this.store = new SettingsStore(`${this.uiContext().filesDir}/config`);
+    }
+    return this.store;
+  }
+
+  private refreshSchemeSubtitle(): void {
+    try {
+      this.schemeSubtitle = `当前：${schemeName(this.settingsStore().load().schemeId)}`;
+    } catch (_error) {
+      this.schemeSubtitle = `当前：${DEFAULT_SCHEME_NAME}`;
+    }
   }
 
   private async onPasteboardPermissionTap(): Promise<void> {
@@ -314,6 +335,22 @@ struct Settings {
       });
   }
 
+  private openSchemeSettings(): void {
+    this.getUIContext().getRouter()
+      .pushUrl({ url: 'pages/SchemeSettings' })
+      .catch(() => {
+        this.showToast('无法打开输入方案');
+      });
+  }
+
+  private openModelSettings(): void {
+    this.getUIContext().getRouter()
+      .pushUrl({ url: 'pages/ModelSettings' })
+      .catch(() => {
+        this.showToast('无法打开模型管理');
+      });
+  }
+
   private openPrivacyPolicy(): void {
     this.getUIContext().getRouter()
       .pushUrl({ url: 'pages/PrivacyPolicy' })
@@ -368,9 +405,9 @@ struct Settings {
               Column() {
                 SettingsLinkRow({
                   title: '输入方案',
-                  subtitle: '虎码',
+                  subtitle: this.schemeSubtitle,
                   onTap: () => {
-                    this.openInfo('scheme');
+                    this.openSchemeSettings();
                   }
                 })
               }
@@ -384,7 +421,7 @@ struct Settings {
                   title: '模型管理',
                   subtitle: '整句模型下载与管理',
                   onTap: () => {
-                    this.openInfo('modelManage');
+                    this.openModelSettings();
                   }
                 })
               }

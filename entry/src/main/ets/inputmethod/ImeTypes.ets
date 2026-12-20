@@ -1,3 +1,5 @@
+import { DEFAULT_SCHEME_ID, normalizeSchemeId, schemeName } from './SchemeCatalog';
+
 export const STORAGE_SNAPSHOT: string = 'imeSnapshot';
 export const STORAGE_SETTINGS: string = 'imeSettings';
 export const STORAGE_MODEL: string = 'imeModel';
@@ -6,6 +8,7 @@ export const STORAGE_READY: string = 'imeReady';
 export const STORAGE_INIT_ERROR: string = 'imeInitError';
 export const STORAGE_SECURITY_FULL: string = 'imeSecurityFull';
 export const STORAGE_PANEL_VIEW: string = 'imePanelView';
+export const STORAGE_SCHEME_NAME: string = 'imeSchemeName';
 export const STORAGE_IS_2IN1: string = 'imeIs2in1';
 export const STORAGE_SOFT_SHIFT: string = 'imeSoftShift';
 export const STORAGE_SHIFT_LOCKED: string = 'imeShiftLocked';
@@ -37,6 +40,7 @@ export interface SnapshotView {
 }
 
 export interface ImeSettings {
+  schemeId: string;
   maxCodeLength: number;
   pageSize: number;
   shiftToggle: boolean;
@@ -101,6 +105,7 @@ export const EMPTY_SNAPSHOT: SnapshotView = {
 };
 
 export const DEFAULT_SETTINGS: ImeSettings = {
+  schemeId: DEFAULT_SCHEME_ID,
   maxCodeLength: 4,
   pageSize: 5,
   shiftToggle: true,
@@ -141,6 +146,7 @@ export const EMPTY_CURSOR: CursorView = {
   valid: false
 };
 
+export const DEFAULT_SCHEME_NAME: string = schemeName(DEFAULT_SCHEME_ID);
 export const CLIPBOARD_HISTORY_LIMIT: number = 100;
 export const PHRASE_LIMIT: number = 500;
 
@@ -166,6 +172,7 @@ export function clonePhraseItems(source: PhraseItemView[]): PhraseItemView[] {
 
 export function cloneSettings(source: ImeSettings): ImeSettings {
   return {
+    schemeId: source.schemeId,
     maxCodeLength: source.maxCodeLength,
     pageSize: source.pageSize,
     shiftToggle: source.shiftToggle,
@@ -189,6 +196,7 @@ export function clampSettingNumber(value: number, fallback: number, minimum: num
 
 export function normalizeSettings(input: ImeSettings): ImeSettings {
   return {
+    schemeId: normalizeSchemeId(input.schemeId),
     maxCodeLength: clampSettingNumber(input.maxCodeLength, DEFAULT_SETTINGS.maxCodeLength, 1, 16),
     pageSize: clampSettingNumber(input.pageSize, DEFAULT_SETTINGS.pageSize, 1, 10),
     shiftToggle: input.shiftToggle === true,

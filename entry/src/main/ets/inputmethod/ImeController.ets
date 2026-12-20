@@ -61,6 +61,7 @@ import {
   STORAGE_PHRASE_ITEMS,
   STORAGE_PRIVATE_INPUT,
   STORAGE_READY,
+  STORAGE_SCHEME_NAME,
   STORAGE_SECURITY_FULL,
   STORAGE_SETTINGS,
   STORAGE_SHIFT_LOCKED,
@@ -70,6 +71,7 @@ import {
 } from './ImeTypes';
 import { ClipboardStore } from './ClipboardStore';
 import { ModelManager } from './ModelManager';
+import { DEFAULT_SCHEME_ID, findScheme, ImeScheme, normalizeSchemeId, schemeName } from './SchemeCatalog';
 import { SettingsStore } from './SettingsStore';
 
 const DOMAIN: number = 0x0001;
@@ -260,6 +262,7 @@ export class ImeController {
       this.previewSupported = false;
     }
     this.applySystemPanelAppearance();
+    this.syncSharedState();
     if (this.handle > 0) {
       try {
         focusChanged(this.handle);
@@ -354,6 +357,7 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_SECURITY_FULL, false);
     AppStorage.setOrCreate(STORAGE_IS_2IN1, this.is2in1);
     AppStorage.setOrCreate(STORAGE_PANEL_VIEW, this.panelView);
+    AppStorage.setOrCreate(STORAGE_SCHEME_NAME, schemeName(this.settings.schemeId));
     AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, EMPTY_KEYBOARD_INSETS);
     AppStorage.setOrCreate(STORAGE_SOFT_SHIFT, false);
     AppStorage.setOrCreate(STORAGE_SHIFT_LOCKED, false);
@@ -866,6 +870,80 @@ export class ImeController {
     this.applySettings(next);
   }
 
+  switchScheme(id: string): boolean {
+    if (!this.ready || this.handle <= 0) {
+      return false;
+    }
+    const target = findScheme(normalizeSchemeId(id));
+    if (target.id === this.settings.schemeId) {
+      return true;
+    }
+    let newHandle = 0;
+    try {
+      const wasChinese = this.snapshot.chinese;
+      this.ensureCoreResources(target);
+      const dictionaryPath = `${this.schemeDirectory(target)}/main.tcd`;
+      const sentencePath = target.hasSentence
+        ? `${this.schemeDirectory(target)}/main.tcd.sentence.tcd`
+        : '';
+      const userJournalPath = this.userJournalPathFor(target);
+      const learningPath = this.learningPathFor(target);
+      newHandle = createEngine(
+        dictionaryPath,
+        sentencePath,
+        '',
+        userJournalPath,
+        learningPath
+      );
+      if (newHandle <= 0) {
+        throw new Error('创建输入方案引擎失败');
+      }
+      if (!wasChinese) {
+        nativeSetChinese(newHandle, false);
+      }
+      this.cancelComposition();
+      const previousHandle = this.handle;
+      const next = cloneSettings(this.settings);
+      next.schemeId = target.id;
+      this.handle = newHandle;
+      newHandle = 0;
+      this.settings = normalizeSettings(next);
+      this.applyNativeSettings();
+      this.modelManager.setEngineHandle(this.handle, target.hasSentence);
+      this.undoDeleteHistory = [];
+      this.activeDeleteRunText = '';
+      this.deleteRunActive = false;
+      if (previousHandle > 0) {
+        try {
+          destroyEngine(previousHandle);
+        } catch (error) {
+          hilog.warn(DOMAIN, TAG, 'destroy previous scheme failed: %{public}s', errorText(error as Error));
+        }
+      }
+      try {
+        this.settingsStore.save(this.settings);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'save scheme setting failed: %{public}s', errorText(error as Error));
+      }
+      this.publishSettings();
+      AppStorage.setOrCreate(STORAGE_SCHEME_NAME, target.name);
+      const view = this.readSnapshotView();
+      this.publishSnapshot(view);
+      this.refreshStatus();
+      return true;
+    } catch (error) {
+      if (newHandle > 0) {
+        try {
+          destroyEngine(newHandle);
+        } catch (_error) {
+          // The new handle was never adopted.
+        }
+      }
+      hilog.warn(DOMAIN, TAG, 'switch scheme failed: %{public}s', errorText(error as Error));
+      return false;
+    }
+  }
+
   clearLearning(): boolean {
     if (!this.ready || this.handle <= 0) {
       return false;
@@ -1160,6 +1238,19 @@ export class ImeController {
     }
   }
 
+  private syncSharedState(): void {
+    try {
+      const stored = this.settingsStore.loadIfExists();
+      if (stored !== null && this.handle > 0 &&
+        normalizeSchemeId(stored.schemeId) !== this.settings.schemeId) {
+        this.switchScheme(stored.schemeId);
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'sync shared settings failed: %{public}s', errorText(error as Error));
+    }
+    this.modelManager.syncFromDisk();
+  }
+
   private publishSettings(): void {
     AppStorage.setOrCreate(STORAGE_SETTINGS, cloneSettings(this.settings));
   }
@@ -1189,16 +1280,19 @@ export class ImeController {
 
   private initializeEngine(): void {
     try {
-      this.ensureCoreResources();
       this.settings = this.settingsStore.load();
+      const scheme = findScheme(this.settings.schemeId);
+      this.ensureCoreResources(scheme);
       this.publishSettings();
-      const installedModel = this.modelManager.hasInstalledModel()
+      const installedModel = scheme.hasSentence && this.modelManager.hasInstalledModel()
         ? this.modelManager.getModelPath()
         : '';
-      const dictionaryPath = `${this.coreDirectory}/tiger.tcd`;
-      const sentencePath = `${this.coreDirectory}/tiger.tcd.sentence.tcd`;
-      const userJournalPath = `${this.configDirectory}/user-journal.txt`;
-      const learningPath = `${this.learningDirectory}/sentence-learning.tsv`;
+      const dictionaryPath = `${this.schemeDirectory(scheme)}/main.tcd`;
+      const sentencePath = scheme.hasSentence
+        ? `${this.schemeDirectory(scheme)}/main.tcd.sentence.tcd`
+        : '';
+      const userJournalPath = this.userJournalPathFor(scheme);
+      const learningPath = this.learningPathFor(scheme);
       this.handle = createEngine(
         dictionaryPath,
         sentencePath,
@@ -1207,10 +1301,11 @@ export class ImeController {
         learningPath
       );
       this.ready = true;
-      this.modelManager.setEngineHandle(this.handle);
+      this.modelManager.setEngineHandle(this.handle, scheme.hasSentence);
       this.applyNativeSettings();
       AppStorage.setOrCreate(STORAGE_READY, true);
       AppStorage.setOrCreate(STORAGE_INIT_ERROR, '');
+      AppStorage.setOrCreate(STORAGE_SCHEME_NAME, scheme.name);
       const view = this.readSnapshotView();
       this.publishSnapshot(view);
       this.refreshStatus();
@@ -1245,16 +1340,42 @@ export class ImeController {
     }
   }
 
-  private ensureCoreResources(): void {
-    const resources: string[] = [
-      'tiger.tcd',
-      'tiger.tcd.sentence.tcd',
-      'tiger.tcd.supplement.tcd'
-    ];
-    for (let index = 0; index < resources.length; index++) {
-      const name = resources[index];
-      const destination = `${this.coreDirectory}/${name}`;
-      const raw = this.context.resourceManager.getRawFdSync(name);
+  private schemeDirectory(scheme: ImeScheme): string {
+    return `${this.coreDirectory}/schemes/${scheme.id}`;
+  }
+
+  private userJournalPathFor(scheme: ImeScheme): string {
+    if (scheme.id === DEFAULT_SCHEME_ID) {
+      return `${this.configDirectory}/user-journal.txt`;
+    }
+    const directory = `${this.configDirectory}/schemes/${scheme.id}`;
+    if (!fs.accessSync(directory)) {
+      fs.mkdirSync(directory, true);
+    }
+    return `${directory}/user-journal.txt`;
+  }
+
+  private learningPathFor(scheme: ImeScheme): string {
+    if (scheme.id === DEFAULT_SCHEME_ID) {
+      return `${this.learningDirectory}/sentence-learning.tsv`;
+    }
+    const directory = `${this.learningDirectory}/schemes/${scheme.id}`;
+    if (!fs.accessSync(directory)) {
+      fs.mkdirSync(directory, true);
+    }
+    return `${directory}/sentence-learning.tsv`;
+  }
+
+  private ensureCoreResources(scheme: ImeScheme): void {
+    const schemeDirectory = this.schemeDirectory(scheme);
+    if (!fs.accessSync(schemeDirectory)) {
+      fs.mkdirSync(schemeDirectory, true);
+    }
+    for (let index = 0; index < scheme.resources.length; index++) {
+      const name = scheme.resources[index];
+      const rawName = `schemes/${scheme.id}/${name}`;
+      const destination = `${schemeDirectory}/${name}`;
+      const raw = this.context.resourceManager.getRawFdSync(rawName);
       try {
         let needsCopy = !fs.accessSync(destination);
         if (!needsCopy) {
@@ -1265,10 +1386,10 @@ export class ImeController {
           }
         }
         if (needsCopy) {
-          const temporary = `${this.tmpDirectory}/${name}.copy`;
+          const temporary = `${this.tmpDirectory}/${scheme.id}-${name}.copy`;
           const copied = copyRawFile(raw.fd, raw.offset, raw.length, temporary);
           if (!copied) {
-            throw new Error(`复制内置码表失败：${name}`);
+            throw new Error(`复制内置码表失败：${scheme.name}/${name}`);
           }
           if (fs.accessSync(destination)) {
             fs.unlinkSync(destination);
@@ -1277,7 +1398,7 @@ export class ImeController {
         }
       } finally {
         try {
-          this.context.resourceManager.closeRawFdSync(name);
+          this.context.resourceManager.closeRawFdSync(rawName);
         } catch (error) {
           hilog.warn(DOMAIN, TAG, 'closeRawFdSync failed: %{public}s', errorText(error as Error));
         }
