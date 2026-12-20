@@ -27,6 +27,9 @@ export const STORAGE_FLOATING_TOOL_REQUEST: string = 'imeFloatingToolRequest';
 export const FLOATING_TOOLBAR_HEIGHT: number = 48;
 export const FLOATING_TOOLBAR_WIDTH: number = 261;
 export const FLOATING_TOOLBAR_WINDOW_WIDTH: number = 285;
+// 2-in-1 隐藏符号与软键盘入口，工具条保留：设置、中英文、表情、剪贴板。
+export const FLOATING_TOOLBAR_PC_WIDTH: number = 177;
+export const FLOATING_TOOLBAR_PC_WINDOW_WIDTH: number = 201;
 export const FLOATING_TOOLBAR_WINDOW_HEIGHT: number = 72;
 export const FLOATING_CANDIDATE_BAR_HEIGHT: number = 64;
 export const FLOATING_CANDIDATE_EXPANDED_HEIGHT: number = 252;

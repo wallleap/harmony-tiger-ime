@@ -120,6 +120,25 @@ struct Onboarding {
     return this.stepOneViewportWidth > 0 ? this.stepOneViewportWidth : 280;
   }
 
+  private isPcDevice(): boolean {
+    return deviceInfo.deviceType === '2in1';
+  }
+
+  private contentMaxWidth(): number {
+    return this.isPcDevice() ? 760 : 10000;
+  }
+
+  private demoCardMaxWidth(): number {
+    return this.isPcDevice() ? 640 : 340;
+  }
+
+  private demoContentWidth(): number {
+    if (this.stepOneViewportWidth > 0) {
+      return Math.max(220, this.stepOneViewportWidth - 32);
+    }
+    return this.isPcDevice() ? 592 : 292;
+  }
+
   private isCompactGuide(): boolean {
     if (this.scrollViewportHeight <= 0) {
       return false;
@@ -146,10 +165,11 @@ struct Onboarding {
   private guideCardHeight(): number {
     const nonCard = this.isCompactGuide() ? this.compactNonCardHeight() : this.standardNonCardHeight();
     const available = Math.max(0, this.scrollViewportHeight - nonCard);
+    const maxHeight = this.isPcDevice() ? 400 : 480;
     if (!this.isCompactGuide()) {
-      return Math.min(480, Math.max(340, available));
+      return Math.min(maxHeight, Math.max(this.isPcDevice() ? 300 : 340, available));
     }
-    return Math.min(480, Math.max(316, available));
+    return Math.min(maxHeight, Math.max(this.isPcDevice() ? 300 : 316, available));
   }
 
   private guideFadeHeight(): number {
@@ -296,7 +316,7 @@ struct Onboarding {
       const want: Want = {
         bundleName: 'com.huawei.hmos.settings',
         abilityName: 'com.huawei.hmos.settings.MainAbility',
-        uri: 'set_input'
+        uri: this.isPcDevice() ? 'pc_keyboard' : 'set_input'
       };
       await this.uiContext().startAbility(want);
       return true;
@@ -315,13 +335,17 @@ struct Onboarding {
     try {
       const opened = await this.openSystemInputMethodSettings();
       if (!opened) {
-        this.showNotice('系统未打开输入法设置，请前往“设置 > 系统 > 输入法”中启用并选择“虎码输入法”。', true);
+        this.showNotice(`系统未打开输入法设置，请前往“${this.inputMethodSettingPath()}”中启用并选择“虎码输入法”。`, true);
       }
     } catch (_error) {
-      this.showNotice('无法自动打开输入法设置，请前往“设置 > 系统 > 输入法”中启用并选择“虎码输入法”。', true);
+      this.showNotice(`无法自动打开输入法设置，请前往“${this.inputMethodSettingPath()}”中启用并选择“虎码输入法”。`, true);
     } finally {
       this.opening = false;
     }
+  }
+
+  private inputMethodSettingPath(): string {
+    return this.isPcDevice() ? '设置 > 键盘 > 输入法' : '设置 > 系统 > 输入法';
   }
 
   private chooseInputMethod(): void {
@@ -512,7 +536,7 @@ struct Onboarding {
       Image($r('app.media.guide_hand'))
         .width(28)
         .height(28)
-        .position({ x: 128, y: 242 })
+        .position({ x: Math.round(this.demoContentWidth() * 0.44), y: 242 })
         .opacity(this.demoPhase <= 1 ? 1 : 0)
         .scale({ x: this.demoPhase === 1 ? 0.92 : 1, y: this.demoPhase === 1 ? 0.92 : 1 })
         .animation({ duration: 280, curve: Curve.EaseInOut })
@@ -586,14 +610,14 @@ struct Onboarding {
           x: this.demoPhase === 3 || this.demoPhase === 5 ? 1.12 : 0.7,
           y: this.demoPhase === 3 || this.demoPhase === 5 ? 1.12 : 0.7
         })
-        .position({ x: 221, y: this.demoPhase >= 4 ? 127 : 78 })
+        .position({ x: Math.max(0, this.demoContentWidth() - 71), y: this.demoPhase >= 4 ? 127 : 78 })
         .animation({ duration: 300, curve: Curve.EaseInOut })
         .hitTestBehavior(HitTestMode.None)
 
       Image($r('app.media.guide_hand'))
         .width(28)
         .height(28)
-        .position({ x: 226, y: this.demoPhase >= 4 ? 142 : 93 })
+        .position({ x: Math.max(0, this.demoContentWidth() - 66), y: this.demoPhase >= 4 ? 142 : 93 })
         .opacity(this.demoPhase >= 2 ? 1 : 0)
         .scale({
           x: this.demoPhase === 3 || this.demoPhase === 5 ? 0.92 : 1,
@@ -858,7 +882,7 @@ struct Onboarding {
         .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
-    .constraintSize({ maxWidth: 340 })
+    .constraintSize({ maxWidth: this.demoCardMaxWidth() })
     .height(this.guideCardHeight())
     .hitTestBehavior(HitTestMode.None)
   }
@@ -876,7 +900,9 @@ struct Onboarding {
                 .textAlign(TextAlign.Center)
                 .width('100%')
             } else {
-              Text('点击下方按钮，\n在「输入法」中找到虎码输入法启用')
+              Text(this.isPcDevice()
+                ? '点击下方按钮，\n在「键盘 > 输入法」中找到虎码输入法启用'
+                : '点击下方按钮，\n在「输入法」中找到虎码输入法启用')
                 .fontSize(16)
                 .lineHeight(24)
                 .fontColor($r('app.color.text_primary'))
@@ -916,6 +942,7 @@ struct Onboarding {
           }
           .width('100%')
           .padding({ left: 16, right: 16 })
+          .justifyContent(FlexAlign.Center)
 
           if (this.notice.length > 0) {
             Text(this.notice)
@@ -935,6 +962,7 @@ struct Onboarding {
         .animation({ duration: 420, curve: Curve.EaseOut })
       }
       .width('100%')
+      .constraintSize({ maxWidth: this.contentMaxWidth() })
       .layoutWeight(1)
       .scrollable(ScrollDirection.Vertical)
       .scrollBar(BarState.Off)
@@ -1026,8 +1054,18 @@ struct Onboarding {
             this.chooseInputMethod();
           }
         })
+
+        if (this.isPcDevice()) {
+          Text('如启用或切换后未生效，请重启电脑')
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor($r('app.color.text_secondary'))
+            .textAlign(TextAlign.Center)
+            .width('100%')
+        }
       }
       .width('100%')
+      .constraintSize({ maxWidth: this.contentMaxWidth() })
       .padding({ left: 16, right: 16, top: 8, bottom: 16 + this.navigationInset() })
     }
     .width('100%')

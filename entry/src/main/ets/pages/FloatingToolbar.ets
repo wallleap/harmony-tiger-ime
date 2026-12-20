@@ -6,8 +6,10 @@ import { getImeController, ImeController } from '../inputmethod/ImeController';
 import {
   EMPTY_SNAPSHOT,
   FLOATING_TOOLBAR_HEIGHT,
+  FLOATING_TOOLBAR_PC_WIDTH,
   FLOATING_TOOLBAR_WIDTH,
-  SnapshotView
+  SnapshotView,
+  STORAGE_IS_2IN1
 } from '../inputmethod/ImeTypes';
 
 const FLOATING_TOOLBAR_ITEM_WIDTH = 42;
@@ -83,6 +85,7 @@ struct ToolbarIcon {
 @Component
 struct FloatingToolbar {
   @StorageLink('imeSnapshot') snapshot: SnapshotView = EMPTY_SNAPSHOT;
+  @StorageProp(STORAGE_IS_2IN1) is2in1: boolean = false;
   @State darkSkin: boolean = false;
   private activeTouchId: number = -1;
   private darkModeListener?: mediaquery.MediaQueryListener;
@@ -250,20 +253,24 @@ struct FloatingToolbar {
           this.toggleChinese();
         })
 
-        this.ToolbarAction($r('app.media.ic_symbols_line'), '符号', () => {
-          this.openSymbols();
-        })
+        if (!this.is2in1) {
+          this.ToolbarAction($r('app.media.ic_symbols_line'), '符号', () => {
+            this.openSymbols();
+          })
+        }
         this.ToolbarAction($r('app.media.ic_emoji_line'), '表情', () => {
           this.openEmoji();
         })
         this.ToolbarAction($r('app.media.ic_clipboard_line'), '剪贴板', () => {
           this.openClipboard();
         })
-        this.ToolbarAction($r('app.media.ic_keyboard_line'), '显示软键盘', () => {
-          this.showSoftKeyboard();
-        })
+        if (!this.is2in1) {
+          this.ToolbarAction($r('app.media.ic_keyboard_line'), '显示软键盘', () => {
+            this.showSoftKeyboard();
+          })
+        }
       }
-      .width(FLOATING_TOOLBAR_WIDTH)
+      .width(this.is2in1 ? FLOATING_TOOLBAR_PC_WIDTH : FLOATING_TOOLBAR_WIDTH)
       .height(FLOATING_TOOLBAR_HEIGHT)
       .padding({ left: FLOATING_TOOLBAR_SIDE_PADDING, right: FLOATING_TOOLBAR_SIDE_PADDING })
       .alignItems(VerticalAlign.Center)

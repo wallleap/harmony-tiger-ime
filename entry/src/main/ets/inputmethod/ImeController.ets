@@ -44,6 +44,7 @@ import {
   EMPTY_SNAPSHOT,
   FLOATING_CANDIDATE_BAR_HEIGHT,
   FLOATING_CANDIDATE_EXPANDED_HEIGHT,
+  FLOATING_TOOLBAR_PC_WINDOW_WIDTH,
   FLOATING_TOOLBAR_WINDOW_HEIGHT,
   FLOATING_TOOLBAR_WINDOW_WIDTH,
   FloatingToolRequest,
@@ -1105,7 +1106,7 @@ export class ImeController {
   private updateFloatingToolbarPosition(pointerXVp: number, pointerYVp: number): void {
     const screen = display.getDefaultDisplaySync();
     const density = screen.densityPixels > 0 ? screen.densityPixels : 1;
-    const width = Math.min(Math.round(FLOATING_TOOLBAR_WINDOW_WIDTH * density), screen.width);
+    const width = Math.min(Math.round(this.floatingToolbarWindowWidth() * density), screen.width);
     const height = Math.min(Math.round(FLOATING_TOOLBAR_WINDOW_HEIGHT * density),
       Math.floor(screen.height * 0.7));
     const rawX = this.toolbarDragOriginX +
@@ -1131,6 +1132,10 @@ export class ImeController {
       }
     }
     this.toolbarMoving = false;
+  }
+
+  private floatingToolbarWindowWidth(): number {
+    return this.is2in1 ? FLOATING_TOOLBAR_PC_WINDOW_WIDTH : FLOATING_TOOLBAR_WINDOW_WIDTH;
   }
 
   setCandidatePanelExpanded(expanded: boolean): void {
@@ -2692,7 +2697,7 @@ export class ImeController {
     }
     const screen = display.getDefaultDisplaySync();
     const density = screen.densityPixels > 0 ? screen.densityPixels : 1;
-    const width = Math.min(Math.round(FLOATING_TOOLBAR_WINDOW_WIDTH * density), screen.width);
+    const width = Math.min(Math.round(this.floatingToolbarWindowWidth() * density), screen.width);
     const height = Math.min(Math.round(FLOATING_TOOLBAR_WINDOW_HEIGHT * density),
       Math.floor(screen.height * 0.7));
     const defaultX = Math.round((screen.width - width) / 2);
@@ -2701,7 +2706,7 @@ export class ImeController {
     const rawY = this.toolbarPositionY < 0 ? defaultY : this.toolbarPositionY;
     const position = this.clampFloatingToolbarPosition(screen, width, height,
       rawX, rawY);
-    const layoutKey = `${screen.width}:${screen.height}:${screen.rotation}:${density}`;
+    const layoutKey = `${screen.width}:${screen.height}:${screen.rotation}:${density}:${width}`;
     const needsLayout = this.toolbarLayoutKey !== layoutKey;
     if (needsLayout) {
       try {
