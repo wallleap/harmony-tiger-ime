@@ -4,6 +4,8 @@ import { redirectToOnboardingIfNeeded } from '../inputmethod/ImeSetup';
 import { schemeName } from '../inputmethod/SchemeCatalog';
 import { SettingsStore } from '../inputmethod/SettingsStore';
 import { DEFAULT_SCHEME_NAME } from '../inputmethod/ImeTypes';
+import { VoiceSettingsStore } from '../inputmethod/VoiceSettingsStore';
+import { requestMicrophonePermissionWithGuide } from '../inputmethod/VoicePermission';
 
 const READ_PASTEBOARD_PERMISSION: Permissions = 'ohos.permission.READ_PASTEBOARD';
 const HEADER_EXPANDED_HEIGHT: number = 152;
@@ -121,13 +123,22 @@ struct Settings {
   @State pasteboardGranted: boolean = false;
   @State pasteboardChecked: boolean = false;
   @State schemeSubtitle: string = `当前：${DEFAULT_SCHEME_NAME}`;
+  @State voiceKeyDraft: string = '';
+  @State voiceKeySaved: boolean = false;
+  @State voiceLiveOutput: boolean = false;
+  @State voiceMessage: string = '';
+  @State voiceHotwordsDraft: string = '';
+  @State voiceHotwordsMessage: string = '';
+  @State voiceHotwordsSaving: boolean = false;
 
   private mainWindow: window.Window | undefined = undefined;
   private scroller: Scroller = new Scroller();
   private store: SettingsStore | undefined = undefined;
+  private voiceStore: VoiceSettingsStore | undefined = undefined;
   private checkingSetup: boolean = false;
   private leavingForOnboarding: boolean = false;
   private requestingPasteboard: boolean = false;
+  private requestingMicrophone: boolean = false;
   private pasteboardDeniedOnce: boolean = false;
 
   private uiContext(): common.UIAbilityContext {
@@ -142,6 +153,13 @@ struct Settings {
     this.ensureImeSetup();
     this.refreshPasteboardPermission();
     this.refreshSchemeSubtitle();
+    this.voiceKeySaved = this.voiceSettingsStore().hasSavedKey();
+    this.voiceLiveOutput = this.settingsStore().load().voiceLiveOutput;
+    this.voiceSettingsStore().loadHotwords().then((words: string[]) => {
+      this.voiceHotwordsDraft = words.join('，');
+    }).catch(() => {
+      this.voiceHotwordsMessage = '语音热词读取失败';
+    });
   }
 
   aboutToDisappear(): void {
@@ -194,6 +212,89 @@ struct Settings {
       this.store = new SettingsStore(`${this.uiContext().filesDir}/config`);
     }
     return this.store;
+  }
+
+  private voiceSettingsStore(): VoiceSettingsStore {
+    if (this.voiceStore === undefined) {
+      // 共享 data-group-id 获批后，将这里改为共享配置目录即可同时共享 Key 与语音热词。
+      this.voiceStore = new VoiceSettingsStore(this.uiContext().filesDir);
+    }
+    return this.voiceStore;
+  }
+
+  private async saveVoiceHotwords(): Promise<void> {
+    if (this.voiceHotwordsSaving) {
+      return;
+    }
+    this.voiceHotwordsSaving = true;
+    this.voiceHotwordsMessage = '正在保存…';
+    try {
+      const words = await this.voiceSettingsStore().saveHotwords(this.voiceHotwordsDraft);
+      this.voiceHotwordsDraft = words.join('，');
+      this.voiceHotwordsMessage = words.length > 0
+        ? `已保存 ${words.length} 个热词（键盘当前以输入法面板为准）`
+        : '已清空热词（键盘当前以输入法面板为准）';
+    } catch (error) {
+      const detail = (error as Error).message;
+      this.voiceHotwordsMessage = typeof detail === 'string' && detail.length > 0
+        ? detail : '语音热词保存失败';
+    } finally {
+      this.voiceHotwordsSaving = false;
+    }
+  }
+
+  private async clearVoiceHotwords(): Promise<void> {
+    if (this.voiceHotwordsSaving) {
+      return;
+    }
+    this.voiceHotwordsSaving = true;
+    try {
+      await this.voiceSettingsStore().saveHotwords('');
+      this.voiceHotwordsDraft = '';
+      this.voiceHotwordsMessage = '已清空热词（键盘当前以输入法面板为准）';
+    } catch (error) {
+      const detail = (error as Error).message;
+      this.voiceHotwordsMessage = typeof detail === 'string' && detail.length > 0
+        ? detail : '语音热词清除失败';
+    } finally {
+      this.voiceHotwordsSaving = false;
+    }
+  }
+
+  private updateVoiceOutput(value: boolean): void {
+    try {
+      const next = this.settingsStore().load();
+      next.voiceLiveOutput = value;
+      this.settingsStore().save(next);
+      this.voiceLiveOutput = value;
+    } catch (_error) {
+      this.showToast('语音输出设置保存失败');
+    }
+  }
+
+  private async requestMicrophone(): Promise<void> {
+    if (this.requestingMicrophone) {
+      return;
+    }
+    this.requestingMicrophone = true;
+    try {
+      const result = await requestMicrophonePermissionWithGuide(this.uiContext());
+      if (result.granted) {
+        this.showToast('已允许使用麦克风');
+      } else if (result.failed) {
+        this.showToast('无法打开麦克风授权引导，请在系统设置中开启');
+      } else if (result.settingsGuideUsed) {
+        this.showToast('未授予麦克风权限，请按系统引导或到系统设置中开启');
+      } else if (!result.dialogShown) {
+        this.showToast('当前无法弹出麦克风授权，请到系统设置中开启');
+      } else {
+        this.showToast('尚未允许，可再次点击“授权麦克风”继续开启');
+      }
+    } catch (_error) {
+      this.showToast('无法申请麦克风权限，请在系统设置中开启');
+    } finally {
+      this.requestingMicrophone = false;
+    }
   }
 
   private refreshSchemeSubtitle(): void {
@@ -433,6 +534,100 @@ struct Settings {
             .width('100%')
 
             Column({ space: 8 }) {
+              this.GroupTitle('语音输入')
+              Column({ space: 12 }) {
+                Text('主应用与输入法暂未获得共享沙箱。当前以输入法面板中的 API Key、输出模式和语音热词为准；这里保存的配置暂不在键盘生效。')
+                  .fontSize(12)
+                  .fontColor($r('app.color.text_secondary'))
+                Text('如何获取火山引擎 API Key ›')
+                  .fontSize(14)
+                  .fontColor($r('app.color.brand_primary'))
+                  .onClick(() => this.openInfo('voiceKey'))
+                TextInput({ placeholder: this.voiceKeySaved ? '已保存，输入新 API Key 以替换' : '火山引擎 API Key',
+                  text: this.voiceKeyDraft })
+                  .type(InputType.Password)
+                  .onChange((value: string) => { this.voiceKeyDraft = value; })
+                Row({ space: 16 }) {
+                  Column({ space: 2 }) {
+                    Text('实时输出')
+                      .fontSize(14)
+                      .fontColor($r('app.color.text_primary'))
+                    Text('开启后软键盘边说边写入编辑框；外接键盘在悬浮胶囊内实时预览，松手后上屏')
+                      .fontSize(12)
+                      .fontColor($r('app.color.text_secondary'))
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+                  Toggle({ type: ToggleType.Switch, isOn: this.voiceLiveOutput })
+                    .selectedColor($r('app.color.brand_primary'))
+                    .onChange((value: boolean) => this.updateVoiceOutput(value))
+                }
+                Row({ space: 20 }) {
+                  Text('保存')
+                    .fontColor($r('app.color.brand_primary'))
+                    .onClick(() => {
+                      if (this.voiceKeyDraft.trim().length === 0) {
+                        return;
+                      }
+                      this.voiceSettingsStore().save(this.voiceKeyDraft.trim()).then(() => {
+                        this.voiceKeyDraft = '';
+                        this.voiceKeySaved = true;
+                        this.voiceMessage = '已加密保存，需在输入法面板配置才会生效';
+                      }).catch(() => { this.voiceMessage = '保存失败'; });
+                    })
+                  Text('清除')
+                    .fontColor($r('app.color.text_danger'))
+                    .onClick(() => {
+                      this.voiceSettingsStore().save('').then(() => {
+                        this.voiceKeyDraft = '';
+                        this.voiceKeySaved = false;
+                        this.voiceMessage = '已清除';
+                      }).catch(() => { this.voiceMessage = '清除失败'; });
+                    })
+                  Text('授权麦克风')
+                    .fontColor($r('app.color.brand_primary'))
+                    .onClick(() => { this.requestMicrophone(); })
+                }
+                Text(this.voiceMessage)
+                  .fontSize(12)
+                  .fontColor($r('app.color.text_secondary'))
+                Divider()
+                  .color($r('app.color.divider'))
+                  .strokeWidth(1)
+                Text('语音热词（可选）')
+                  .fontSize(14)
+                  .fontColor($r('app.color.text_primary'))
+                Text('用于改善人名、品牌和专业术语的近音误识别；多个词可用逗号、顿号或换行分隔。')
+                  .fontSize(12)
+                  .fontColor($r('app.color.text_secondary'))
+                TextArea({
+                  placeholder: '例如：接入、虎码、专有名词',
+                  text: this.voiceHotwordsDraft
+                })
+                  .height(80)
+                  .onChange((value: string) => { this.voiceHotwordsDraft = value; })
+                Row({ space: 20 }) {
+                  Text(this.voiceHotwordsSaving ? '保存中' : '保存热词')
+                    .fontColor($r('app.color.brand_primary'))
+                    .opacity(this.voiceHotwordsSaving ? 0.4 : 1)
+                    .onClick(() => { this.saveVoiceHotwords(); })
+                  Text('清除热词')
+                    .fontColor($r('app.color.text_danger'))
+                    .opacity(this.voiceHotwordsSaving ? 0.4 : 1)
+                    .onClick(() => { this.clearVoiceHotwords(); })
+                }
+                Text(this.voiceHotwordsMessage)
+                  .fontSize(12)
+                  .fontColor($r('app.color.text_secondary'))
+              }
+              .width('100%')
+              .padding(16)
+              .backgroundColor($r('app.color.bg_surface'))
+              .borderRadius(16)
+            }
+            .width('100%')
+
+            Column({ space: 8 }) {
               this.GroupTitle('使用与帮助')
               Column() {
                 SettingsLinkRow({
@@ -475,7 +670,7 @@ struct Settings {
               Column() {
                 SettingsLinkRow({
                   title: '隐私说明',
-                  subtitle: '输入与学习记录仅保存在本机，不会上传',
+                  subtitle: '本地输入不上传；云语音会发送录音至火山引擎',
                   padBottom: 8,
                   onTap: () => {
                     this.openInfo('privacy');

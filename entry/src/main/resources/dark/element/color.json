@@ -1,8 +1,8 @@
 {
   "color": [
-    { "name": "keyboard_deck", "value": "#121820" },
-    { "name": "keyboard_bottom_edge", "value": "#2B2B2B" },
-    { "name": "keyboard_deck_transparent", "value": "#00121820" },
+    { "name": "keyboard_deck", "value": "#0F1218" },
+    { "name": "keyboard_bottom_edge", "value": "#0F1218" },
+    { "name": "keyboard_deck_transparent", "value": "#000F1218" },
     { "name": "keyboard_toolbar_preview", "value": "#203B33" },
     { "name": "keyboard_toolbar_preview_transparent", "value": "#00203B33" },
     { "name": "keyboard_candidate_preview", "value": "#3E3020" },
@@ -11,9 +11,16 @@
     { "name": "keyboard_key_edge", "value": "#3A4759" },
     { "name": "keyboard_function", "value": "#303C4D" },
     { "name": "keyboard_function_pressed", "value": "#465873" },
+    { "name": "keyboard_key_shadow", "value": "#66000000" },
     { "name": "keyboard_action_label", "value": "#101B31" },
     { "name": "keyboard_gesture_danger", "value": "#A33A32" },
     { "name": "keyboard_gesture_label", "value": "#FFFFFF" },
+    { "name": "voice_glow_center", "value": "#C24C8DFF" },
+    { "name": "voice_glow_transparent", "value": "#004C8DFF" },
+    { "name": "voice_pill_fill", "value": "#2A6C88B5" },
+    { "name": "voice_cancel_accent", "value": "#FF817D" },
+    { "name": "voice_hint_text", "value": "#98A3B3" },
+    { "name": "voice_footer_text", "value": "#98A3B3" },
     {
       "name": "start_window_background",
       "value": "#0056FD"

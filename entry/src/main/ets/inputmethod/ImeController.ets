@@ -7,6 +7,7 @@ import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { Action as InputAction, inputDevice, KeyCode, KeyEvent as InputKeyEvent } from '@kit.InputKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { bundleManager, Want } from '@kit.AbilityKit';
 import {
   cancel as nativeCancel,
   clearLearning as nativeClearLearning,
@@ -79,12 +80,22 @@ import {
   STORAGE_SNAPSHOT,
   STORAGE_SOFT_SHIFT,
   STORAGE_STATUS,
-  STORAGE_TEMPORARY_SOFT_KEYBOARD
+  STORAGE_TEMPORARY_SOFT_KEYBOARD,
+  STORAGE_VOICE_TEXT,
+  STORAGE_VOICE_STATE,
+  STORAGE_VOICE_KEY_SAVED,
+  STORAGE_VOICE_OPEN_KEY_ENTRY,
+  STORAGE_VOICE_HOTWORDS,
+  STORAGE_VOICE_LEVEL,
+  VOICE_STATE_PERMISSION_DENIED
 } from './ImeTypes';
 import { ClipboardStore } from './ClipboardStore';
 import { ModelManager } from './ModelManager';
 import { findScheme, ImeScheme, normalizeSchemeId, schemeName } from './SchemeCatalog';
 import { SettingsStore } from './SettingsStore';
+import { VoiceAsr } from './VoiceAsr';
+import { hasMicrophonePermission } from './VoicePermission';
+import { VoiceSettingsStore } from './VoiceSettingsStore';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'TigerController';
@@ -278,11 +289,33 @@ export class ImeController {
   private entrySequence: number = 0;
   private localTarget: LocalTextTarget | null = null;
   private localLiteralMode: boolean = false;
+  private voice: VoiceAsr | null = null;
+  private voiceText: string = '';
+  private voiceSequence: number = 0;
+  private voiceExpectedCursor: number = -1;
+  private voicePreviewLength: number = 0;
+  private voicePreviewMaxLength: number = 0;
+  private voicePreviewInEditor: boolean = false;
+  private voicePhysicalTrigger: boolean = false;
+  private voiceHoldActive: boolean = false;
+  private voicePreflight: boolean = false;
+  private voiceNewlinePending: boolean = false;
+  private voicePermissionTimer: number = -1;
+  private voicePermissionDeadline: number = 0;
+  private voicePermissionAwaitingResult: boolean = false;
+  private voiceKeyEntryPending: boolean = false;
+  private readonly voiceKeyStore: VoiceSettingsStore;
+  private savedVoiceKey: string = '';
+  private pastedVoiceKey: string = '';
+  private voiceKeyClipboardReady: boolean = false;
+  private altVoiceTimer: number = -1;
+  private altDown: boolean = false;
 
   private readonly onInputStartCallback = (
     keyboardController: inputMethodEngine.KeyboardController,
     inputClient: inputMethodEngine.InputClient
   ): void => {
+    this.cancelVoice();
     hilog.info(DOMAIN, TAG, 'inputStart');
     this.focusReconcileSequence++;
     this.keyboardController = keyboardController;
@@ -318,6 +351,18 @@ export class ImeController {
     }
     this.refreshStatus();
     this.ensureFloatingToolbarVisible();
+    if (this.voicePermissionAwaitingResult) {
+      try {
+        if (!this.completeVoicePermissionIfGranted()) {
+          this.finishVoicePermissionWait(VOICE_STATE_PERMISSION_DENIED);
+        }
+      } catch (_error) {
+        this.finishVoicePermissionWait(VOICE_STATE_PERMISSION_DENIED);
+      }
+    }
+    if (this.voiceKeyEntryPending) {
+      this.openVoiceKeyEntry();
+    }
   };
 
   private readonly onInputStopCallback = (): void => {
@@ -326,6 +371,7 @@ export class ImeController {
   };
 
   private finishInputSession(): void {
+    this.cancelVoice();
     this.focusReconcileSequence++;
     this.localTarget = null;
     this.localLiteralMode = false;
@@ -461,6 +507,9 @@ export class ImeController {
   };
 
   private readonly onCursorContextChanged = (x: number, y: number, height: number): void => {
+    if (this.voice !== null && !this.voiceEditorCursorUnchanged()) {
+      this.cancelVoiceAfterEditorChange();
+    }
     this.cursor = { x: x, y: y, height: height, valid: true };
     AppStorage.setOrCreate(STORAGE_CURSOR, this.cursor);
     if (this.hasActiveCandidatePanel() && this.panelView === 'candidate') {
@@ -479,6 +528,8 @@ export class ImeController {
     this.coreDirectory = `${context.filesDir}/core`;
     this.modelsDirectory = `${context.filesDir}/models`;
     this.configDirectory = `${context.filesDir}/config`;
+    // 共享 data-group-id 获批后，将这里改为共享配置目录即可同时共享 Key 与语音热词。
+    this.voiceKeyStore = new VoiceSettingsStore(this.configDirectory);
     this.learningDirectory = `${context.filesDir}/learning`;
     this.tmpDirectory = `${context.filesDir}/tmp`;
     this.settingsStore = new SettingsStore(this.configDirectory);
@@ -517,6 +568,13 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_INPUT_PATTERN, 0);
     AppStorage.setOrCreate(STORAGE_ENTER_ACTION_LABEL, '');
     AppStorage.setOrCreate(STORAGE_CURSOR, EMPTY_CURSOR);
+    AppStorage.setOrCreate(STORAGE_VOICE_TEXT, '');
+    AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
+    AppStorage.setOrCreate(STORAGE_VOICE_KEY_SAVED, this.voiceKeyStore.hasSavedKey());
+    AppStorage.setOrCreate(STORAGE_VOICE_OPEN_KEY_ENTRY, 0);
+    AppStorage.setOrCreate(STORAGE_VOICE_HOTWORDS, []);
+    AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
+    this.loadSavedVoiceHotwords();
     registerImeController(this);
     this.registerListeners();
     this.startClipboardMonitor();
@@ -530,8 +588,27 @@ export class ImeController {
     this.refreshSecurityMode();
   }
 
+  private async loadSavedVoiceHotwords(): Promise<void> {
+    try {
+      const hotwords = await this.voiceKeyStore.loadHotwords();
+      if (!this.destroyed) {
+        AppStorage.setOrCreate(STORAGE_VOICE_HOTWORDS, hotwords);
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'load voice hotwords failed: %{public}s', errorText(error as Error));
+    }
+  }
+
   onDestroy(): void {
+    this.cancelVoice();
     this.destroyed = true;
+    this.savedVoiceKey = '';
+    this.pastedVoiceKey = '';
+    this.voicePermissionAwaitingResult = false;
+    if (this.voicePermissionTimer >= 0) {
+      clearTimeout(this.voicePermissionTimer);
+      this.voicePermissionTimer = -1;
+    }
     this.focusReconcileSequence++;
     this.stopClipboardMonitor();
     this.unregisterListeners();
@@ -1190,6 +1267,9 @@ export class ImeController {
   }
 
   setSettingBoolean(name: string, value: boolean): void {
+    if (name === 'voiceLiveOutput' && this.voice !== null) {
+      this.cancelVoice();
+    }
     const next = cloneSettings(this.settings);
     if (name === 'shiftToggle') {
       next.shiftToggle = value;
@@ -1199,6 +1279,8 @@ export class ImeController {
       next.showComment = value;
     } else if (name === 'embedCode') {
       next.embedCode = value;
+    } else if (name === 'voiceLiveOutput') {
+      next.voiceLiveOutput = value;
     } else if (name === 'tabClear') {
       next.tabClear = value;
     } else if (name === 'clearOnNoCode') {
@@ -1446,7 +1528,23 @@ export class ImeController {
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'clipboard monitor unavailable: %{public}s', errorText(error as Error));
     }
-    this.syncSystemClipboard();
+    this.voiceKeyStore.load().then((key: string) => {
+      if (this.destroyed) {
+        return;
+      }
+      this.savedVoiceKey = key;
+      this.voiceKeyClipboardReady = true;
+      if (key.length > 0) {
+        this.scrubVoiceKeyFromClipboardHistory(key);
+      }
+      this.syncSystemClipboard();
+    }).catch(() => {
+      if (this.destroyed) {
+        return;
+      }
+      this.voiceKeyClipboardReady = true;
+      this.syncSystemClipboard();
+    });
   }
 
   private stopClipboardMonitor(): void {
@@ -1463,7 +1561,7 @@ export class ImeController {
   }
 
   private syncSystemClipboard(): void {
-    if (this.destroyed) {
+    if (this.destroyed || !this.voiceKeyClipboardReady) {
       return;
     }
     try {
@@ -1471,7 +1569,8 @@ export class ImeController {
       const data = board.getDataSync();
       this.setClipboardAvailable(true);
       const text = data.getPrimaryText();
-      if (typeof text === 'string' && text.trim().length > 0 && text.length <= CLIPBOARD_ENTRY_MAX_CHARS) {
+      if (typeof text === 'string' && text.trim().length > 0 && text.length <= CLIPBOARD_ENTRY_MAX_CHARS &&
+        text.trim() !== this.savedVoiceKey && text !== this.pastedVoiceKey) {
         this.recordClipboardText(text);
       }
     } catch (error) {
@@ -1852,11 +1951,17 @@ export class ImeController {
     const fullAccess = mode === inputMethodEngine.SecurityMode.FULL;
     AppStorage.setOrCreate(STORAGE_SECURITY_FULL, fullAccess);
     this.modelManager.setFullAccess(fullAccess);
+    if (!fullAccess) {
+      this.cancelVoice();
+    }
   }
 
   private applyEditorAttribute(attribute: inputMethodEngine.EditorAttribute): void {
     this.editorAttribute = attribute;
     const privateInput = this.isPrivatePattern(attribute.inputPattern);
+    if (privateInput && !this.privateInput && this.voice !== null) {
+      this.cancelVoiceWithoutEditor();
+    }
     if (privateInput !== this.privateInput) {
       this.privateInput = privateInput;
       if (this.handle > 0) {
@@ -1894,7 +1999,478 @@ export class ImeController {
     return false;
   }
 
+  async saveVoiceApiKey(key: string): Promise<void> {
+    const value = key.trim();
+    try {
+      await this.voiceKeyStore.save(value);
+    } catch (error) {
+      const detail = errorText(error as Error);
+      hilog.warn(DOMAIN, TAG, 'saveVoiceApiKey failed: %{public}s', detail);
+      throw new Error(detail);
+    }
+    this.savedVoiceKey = value;
+    if (value.length > 0) {
+      this.scrubVoiceKeyFromClipboardHistory(value);
+    }
+    AppStorage.setOrCreate(STORAGE_VOICE_KEY_SAVED, this.voiceKeyStore.hasSavedKey());
+  }
+
+  async saveVoiceHotwords(input: string): Promise<string[]> {
+    let words: string[];
+    try {
+      words = await this.voiceKeyStore.saveHotwords(input);
+    } catch (error) {
+      const detail = errorText(error as Error);
+      hilog.warn(DOMAIN, TAG, 'saveVoiceHotwords failed: %{public}s', detail);
+      throw new Error(detail);
+    }
+    if (this.voice !== null) {
+      this.cancelVoice();
+    }
+    AppStorage.setOrCreate(STORAGE_VOICE_HOTWORDS, words);
+    return words;
+  }
+
+  pasteVoiceApiKey(): string {
+    const text = pasteboard.getSystemPasteboard().getDataSync().getPrimaryText();
+    if (typeof text !== 'string') {
+      return '';
+    }
+    const key = text.trim();
+    if (key.length > 0) {
+      this.pastedVoiceKey = text;
+      this.scrubVoiceKeyFromClipboardHistory(text);
+    }
+    return key;
+  }
+
+  private scrubVoiceKeyFromClipboardHistory(key: string): void {
+    const remaining = this.clipboardItems.filter((item: ClipboardItemView) => item.text.trim() !== key.trim());
+    if (remaining.length !== this.clipboardItems.length) {
+      this.clipboardItems = remaining;
+      this.saveClipboardItems();
+    }
+  }
+
+  private openVoiceKeyEntry(): void {
+    if (this.inputClient === null || this.privateInput) {
+      this.voiceKeyEntryPending = true;
+      return;
+    }
+    this.voiceKeyEntryPending = false;
+    this.setPanelView('settings');
+    const request = AppStorage.get<number>(STORAGE_VOICE_OPEN_KEY_ENTRY) ?? 0;
+    AppStorage.setOrCreate(STORAGE_VOICE_OPEN_KEY_ENTRY, request + 1);
+  }
+
+  private async checkVoiceKey(sequence: number, afterPermission: boolean = false): Promise<void> {
+    try {
+      const key = await this.voiceKeyStore.load();
+      let hotwords: string[] = [];
+      try {
+        hotwords = await this.voiceKeyStore.loadHotwords();
+      } catch (_error) {
+        hotwords = [];
+      }
+      if (sequence !== this.voiceSequence) {
+        if (afterPermission && !this.destroyed) {
+          this.checkVoiceKey(this.voiceSequence, true);
+        }
+        return;
+      }
+      this.voicePreflight = false;
+      if (key.length === 0) {
+        AppStorage.setOrCreate(STORAGE_VOICE_KEY_SAVED, false);
+        AppStorage.setOrCreate(STORAGE_VOICE_STATE, '请配置语音 API Key');
+        this.openVoiceKeyEntry();
+        return;
+      }
+      if (!this.voiceHoldActive || this.inputClient === null) {
+        AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
+        AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
+        return;
+      }
+      this.connectVoice(key, hotwords, sequence);
+    } catch (_error) {
+      if (sequence === this.voiceSequence) {
+        this.voicePreflight = false;
+        AppStorage.setOrCreate(STORAGE_VOICE_STATE, '语音凭证读取失败');
+      }
+    }
+  }
+
+  private waitForMicrophonePermission(): void {
+    if (this.voicePermissionTimer >= 0) {
+      clearTimeout(this.voicePermissionTimer);
+    }
+    this.voicePermissionDeadline = Date.now() + 30000;
+    this.voicePermissionAwaitingResult = true;
+    const poll = (): void => {
+      try {
+        if (this.completeVoicePermissionIfGranted()) {
+          return;
+        }
+      } catch (_error) {
+        // Keep polling while the permission dialog is active.
+      }
+      if (Date.now() >= this.voicePermissionDeadline || this.destroyed) {
+        if (this.destroyed) {
+          this.voicePermissionAwaitingResult = false;
+          this.voicePermissionTimer = -1;
+          return;
+        }
+        this.finishVoicePermissionWait(VOICE_STATE_PERMISSION_DENIED);
+        return;
+      }
+      this.voicePermissionTimer = setTimeout(poll, 500);
+    };
+    this.voicePermissionTimer = setTimeout(poll, 500);
+  }
+
+  private completeVoicePermissionIfGranted(): boolean {
+    if (!this.voicePermissionAwaitingResult || !hasMicrophonePermission()) {
+      return false;
+    }
+    this.voicePermissionAwaitingResult = false;
+    if (this.voicePermissionTimer >= 0) {
+      clearTimeout(this.voicePermissionTimer);
+      this.voicePermissionTimer = -1;
+    }
+    this.voicePreflight = true;
+    this.voiceHoldActive = false;
+    this.checkVoiceKey(this.voiceSequence, true);
+    return true;
+  }
+
+  private finishVoicePermissionWait(state: string): void {
+    this.voicePermissionAwaitingResult = false;
+    this.voicePreflight = false;
+    if (this.voicePermissionTimer >= 0) {
+      clearTimeout(this.voicePermissionTimer);
+      this.voicePermissionTimer = -1;
+    }
+    if (!this.destroyed) {
+      AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
+      AppStorage.setOrCreate(STORAGE_VOICE_STATE, state);
+    }
+  }
+
+  private launchMicrophonePermissionRequest(): void {
+    AppStorage.setOrCreate(STORAGE_VOICE_STATE, '正在请求麦克风权限');
+    const want: Want = {
+      bundleName: bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).name,
+      abilityName: 'EntryAbility',
+      parameters: { voiceMicrophoneRequest: true }
+    };
+    this.waitForMicrophonePermission();
+    this.context.startAbility(want).catch(() => {
+      this.finishVoicePermissionWait('无法打开麦克风授权页');
+    });
+  }
+
+  requestVoicePermissionAgain(): void {
+    if (this.destroyed || this.voicePermissionTimer >= 0) {
+      return;
+    }
+    if (this.inputClient === null || this.privateInput || this.localTarget !== null ||
+      AppStorage.get<boolean>(STORAGE_SECURITY_FULL) !== true) {
+      AppStorage.setOrCreate(STORAGE_VOICE_STATE, '当前输入框无法使用语音');
+      return;
+    }
+    this.voiceSequence++;
+    this.voicePreflight = false;
+    this.voiceHoldActive = false;
+    try {
+      this.launchMicrophonePermissionRequest();
+    } catch (_error) {
+      this.finishVoicePermissionWait('麦克风权限检查失败');
+    }
+  }
+
+  dismissVoice(): void {
+    if (this.voicePermissionAwaitingResult || this.voicePermissionTimer >= 0) {
+      this.finishVoicePermissionWait('idle');
+    }
+    this.cancelVoice();
+  }
+
+  startVoice(physicalKeyboard: boolean = false): void {
+    AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
+    if (this.voicePreflight) {
+      this.voiceHoldActive = true;
+      return;
+    }
+    if (this.voicePermissionTimer >= 0) {
+      AppStorage.setOrCreate(STORAGE_VOICE_STATE, '正在等待麦克风授权');
+      return;
+    }
+    if (this.voice !== null || this.inputClient === null || this.privateInput ||
+      this.localTarget !== null ||
+      AppStorage.get<boolean>(STORAGE_SECURITY_FULL) !== true) {
+      AppStorage.setOrCreate(STORAGE_VOICE_STATE, '当前输入框无法使用语音');
+      return;
+    }
+    this.voiceHoldActive = true;
+    this.voicePhysicalTrigger = physicalKeyboard;
+    const sequence = ++this.voiceSequence;
+    try {
+      if (!hasMicrophonePermission()) {
+        this.voiceHoldActive = false;
+        this.voicePreflight = false;
+        this.launchMicrophonePermissionRequest();
+        return;
+      }
+    } catch (_error) {
+      this.voiceHoldActive = false;
+      AppStorage.setOrCreate(STORAGE_VOICE_STATE, '麦克风权限检查失败');
+      return;
+    }
+    this.voicePreflight = true;
+    this.checkVoiceKey(sequence);
+  }
+
+  private connectVoice(key: string, hotwords: string[], sequence: number): void {
+    this.voiceText = '';
+    this.voiceExpectedCursor = -1;
+    this.voicePreviewLength = 0;
+    this.voicePreviewMaxLength = 0;
+    this.voicePreviewInEditor = this.settings.voiceLiveOutput && !this.voicePhysicalTrigger;
+    this.voiceNewlinePending = false;
+    AppStorage.setOrCreate(STORAGE_VOICE_TEXT, '');
+    AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
+    AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'connecting');
+    const voice = new VoiceAsr(
+      (text: string) => {
+        if (sequence !== this.voiceSequence || this.voice !== voice) {
+          return;
+        }
+        if (this.voicePreviewInEditor && !this.voiceEditorCursorUnchanged()) {
+          this.cancelVoiceAfterEditorChange();
+          return;
+        }
+        this.voiceText = text;
+        AppStorage.setOrCreate(STORAGE_VOICE_TEXT, text);
+        if (AppStorage.get<string>(STORAGE_VOICE_STATE) !== 'finishing') {
+          AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'recording');
+        }
+        if (this.voicePreviewInEditor) {
+          this.updateEditorPreview('', text);
+          this.voicePreviewLength = text.length;
+          this.voicePreviewMaxLength = Math.max(this.voicePreviewMaxLength, text.length);
+        }
+      },
+      (text: string) => {
+        if (sequence !== this.voiceSequence || this.voice !== voice) {
+          return;
+        }
+        if (this.voicePreviewInEditor && !this.voiceEditorCursorUnchanged()) {
+          this.cancelVoiceAfterEditorChange();
+          return;
+        }
+        this.voiceText = text;
+        this.updateEditorPreview(text, '');
+        this.voice = null;
+        this.voicePreviewInEditor = false;
+        this.voicePhysicalTrigger = false;
+        this.voicePreviewLength = 0;
+        this.voicePreviewMaxLength = 0;
+        this.voiceExpectedCursor = -1;
+        const newline = this.voiceNewlinePending;
+        this.voiceNewlinePending = false;
+        AppStorage.setOrCreate(STORAGE_VOICE_TEXT, '');
+        AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
+        AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
+        if (newline) {
+          this.enterNewline();
+        }
+      },
+      (message: string) => {
+        if (sequence !== this.voiceSequence || this.voice !== voice) {
+          return;
+        }
+        this.cancelVoice();
+        AppStorage.setOrCreate(STORAGE_VOICE_STATE, message);
+      },
+      (level: number) => {
+        if (sequence !== this.voiceSequence || this.voice !== voice) {
+          return;
+        }
+        const state = AppStorage.get<string>(STORAGE_VOICE_STATE);
+        if (state === 'finishing' || state === 'idle') {
+          AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
+          return;
+        }
+        AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, level);
+        if (state !== 'recording') {
+          AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'recording');
+        }
+      }
+    );
+    this.voice = voice;
+    if (this.snapshot.raw.length > 0) {
+      this.space();
+    }
+    try {
+      this.voiceExpectedCursor = this.inputClient?.getTextIndexAtCursorSync() ?? -1;
+    } catch (_error) {
+      this.voiceExpectedCursor = -1;
+    }
+    voice.start(key, hotwords).catch(() => {
+      if (sequence !== this.voiceSequence) {
+        return;
+      }
+      this.cancelVoice();
+      AppStorage.setOrCreate(STORAGE_VOICE_STATE, '语音识别连接失败');
+    });
+  }
+
+  private voiceEditorCursorUnchanged(): boolean {
+    if (!this.voicePreviewInEditor || this.voiceExpectedCursor < 0 || this.inputClient === null) {
+      return true;
+    }
+    let cursor = -1;
+    try {
+      cursor = this.inputClient.getTextIndexAtCursorSync();
+    } catch (_error) {
+      // 某些编辑框在预览文本更新期间无法读取光标，停止校验以免误取消语音。
+      this.voiceExpectedCursor = -1;
+      return true;
+    }
+    if (cursor < 0) {
+      return true;
+    }
+    const lower = this.voiceExpectedCursor;
+    const upper = lower + Math.max(this.voicePreviewLength, this.voicePreviewMaxLength);
+    return cursor >= lower && cursor <= upper;
+  }
+
+  stopVoice(newline: boolean = false): void {
+    this.voiceHoldActive = false;
+    AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
+    if (this.voice === null) {
+      this.voiceNewlinePending = false;
+      return;
+    }
+    this.voiceNewlinePending = newline;
+    AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'finishing');
+    this.voice.stop().catch(() => {
+      this.cancelVoice();
+      AppStorage.setOrCreate(STORAGE_VOICE_STATE, '语音识别结束失败');
+    });
+  }
+
+  cancelVoice(retainText: boolean = true): void {
+    this.voiceSequence++;
+    this.voiceHoldActive = false;
+    this.voicePreflight = false;
+    this.voiceNewlinePending = false;
+    if (this.altVoiceTimer >= 0) {
+      clearTimeout(this.altVoiceTimer);
+      this.altVoiceTimer = -1;
+    }
+    this.altDown = false;
+    const voice = this.voice;
+    this.voice = null;
+    if (voice !== null) {
+      voice.cancel();
+      if (this.voicePreviewInEditor && this.voiceText.length > 0) {
+        this.updateEditorPreview(retainText ? this.voiceText : '', '');
+      }
+    }
+    this.voiceText = '';
+    this.voiceExpectedCursor = -1;
+    this.voicePreviewLength = 0;
+    this.voicePreviewMaxLength = 0;
+    this.voicePreviewInEditor = false;
+    this.voicePhysicalTrigger = false;
+    AppStorage.setOrCreate(STORAGE_VOICE_TEXT, '');
+    AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
+    AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
+  }
+
+  private cancelVoiceAfterEditorChange(): void {
+    this.voiceSequence++;
+    this.voiceNewlinePending = false;
+    const voice = this.voice;
+    this.voice = null;
+    voice?.cancel();
+    if (this.previewActive && this.inputClient !== null) {
+      try {
+        this.inputClient.finishTextPreviewSync();
+      } catch (_error) {
+        // Preserve whatever the editor currently contains.
+      }
+    }
+    this.previewActive = false;
+    this.fallbackPreviewLength = 0;
+    this.voiceText = '';
+    this.voiceExpectedCursor = -1;
+    this.voicePreviewLength = 0;
+    this.voicePreviewMaxLength = 0;
+    this.voicePreviewInEditor = false;
+    this.voicePhysicalTrigger = false;
+    AppStorage.setOrCreate(STORAGE_VOICE_TEXT, '');
+    AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
+    AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
+  }
+
+  private cancelVoiceWithoutEditor(): void {
+    this.voiceSequence++;
+    this.voiceNewlinePending = false;
+    const voice = this.voice;
+    this.voice = null;
+    voice?.cancel();
+    this.previewActive = false;
+    this.fallbackPreviewLength = 0;
+    this.voiceText = '';
+    this.voiceExpectedCursor = -1;
+    this.voicePreviewLength = 0;
+    this.voicePreviewMaxLength = 0;
+    this.voicePreviewInEditor = false;
+    this.voicePhysicalTrigger = false;
+    AppStorage.setOrCreate(STORAGE_VOICE_TEXT, '');
+    AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
+    AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
+  }
+
   private handlePhysicalKey(event: InputKeyEvent): boolean {
+    if (event.key.code === KeyCode.KEYCODE_ALT_LEFT) {
+      if (event.action === InputAction.DOWN && this.altDown) {
+        // 长按时系统会持续发送 Alt 重复按下事件，不能让这些事件进入编辑框或打断语音。
+        return true;
+      }
+      if (event.action === InputAction.DOWN && !this.altDown && !event.ctrlKey &&
+        !event.shiftKey && !event.logoKey) {
+        this.altDown = true;
+        this.altVoiceTimer = setTimeout(() => {
+          this.altVoiceTimer = -1;
+          if (this.altDown) {
+            this.startVoice(true);
+          }
+        }, 350);
+      } else if (event.action === InputAction.UP || event.action === InputAction.CANCEL) {
+        const wasHeld = this.altDown;
+        this.altDown = false;
+        if (this.altVoiceTimer >= 0) {
+          clearTimeout(this.altVoiceTimer);
+          this.altVoiceTimer = -1;
+        } else if (wasHeld && event.action === InputAction.UP) {
+          this.stopVoice();
+          return true;
+        } else if (wasHeld) {
+          this.cancelVoice();
+          return true;
+        }
+      }
+    } else if (event.action === InputAction.DOWN && this.altDown) {
+      this.altDown = false;
+      if (this.altVoiceTimer >= 0) {
+        clearTimeout(this.altVoiceTimer);
+        this.altVoiceTimer = -1;
+      }
+      this.cancelVoice();
+    }
     if (!this.ready || this.handle <= 0 || this.inputClient === null) {
       return false;
     }

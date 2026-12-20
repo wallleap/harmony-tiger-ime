@@ -20,6 +20,14 @@
         "name": "ohos.permission.VIBRATE"
       },
       {
+        "name": "ohos.permission.MICROPHONE",
+        "reason": "$string:reason_microphone",
+        "usedScene": {
+          "abilities": ["EntryAbility", "InputMethodService"],
+          "when": "inuse"
+        }
+      },
+      {
         "name": "ohos.permission.READ_PASTEBOARD",
         "reason": "$string:reason_read_pasteboard",
         "usedScene": {

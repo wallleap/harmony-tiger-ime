@@ -1,14 +1,40 @@
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { checkImeSetup } from '../inputmethod/ImeSetup';
+import { requestMicrophonePermissionWithGuide } from '../inputmethod/VoicePermission';
 
 export default class EntryAbility extends UIAbility {
-  onCreate(_want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+  private voicePermissionRequestPending: boolean = false;
+  private voicePermissionRequesting: boolean = false;
+
+  onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    this.voicePermissionRequestPending = want.parameters?.voiceMicrophoneRequest === true;
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
     this.enableImmersiveWindow(windowStage);
     this.loadEntryPage(windowStage);
+  }
+
+  onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    if (want.parameters?.voiceMicrophoneRequest === true) {
+      this.voicePermissionRequestPending = false;
+      this.requestVoiceMicrophonePermission();
+    }
+  }
+
+  private async requestVoiceMicrophonePermission(): Promise<void> {
+    if (this.voicePermissionRequesting) {
+      return;
+    }
+    this.voicePermissionRequesting = true;
+    try {
+      await requestMicrophonePermissionWithGuide(this.context);
+    } catch (_error) {
+      // The keyboard checks the resulting permission and reports a failure if it remains denied.
+    } finally {
+      this.voicePermissionRequesting = false;
+    }
   }
 
   private async loadEntryPage(windowStage: window.WindowStage): Promise<void> {
@@ -22,6 +48,10 @@ export default class EntryAbility extends UIAbility {
       // Fall back to the onboarding guide if the system state cannot be read.
     }
     windowStage.loadContent(page);
+    if (this.voicePermissionRequestPending) {
+      this.voicePermissionRequestPending = false;
+      this.requestVoiceMicrophonePermission();
+    }
   }
 
   private async enableImmersiveWindow(windowStage: window.WindowStage): Promise<void> {

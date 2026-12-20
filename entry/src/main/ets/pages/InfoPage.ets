@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { redirectToOnboardingIfNeeded } from '../inputmethod/ImeSetup';
+import { VOICE_KEY_GUIDE_INTRO, VOICE_KEY_GUIDE_SECTIONS } from '../inputmethod/VoiceKeyGuideData';
 
 const HEADER_CONTENT_HEIGHT: number = 56;
 const HEADER_CONTROL_SIZE: number = 44;
@@ -149,7 +150,7 @@ function modelManageContent(): InfoContent {
 function privacyContent(): InfoContent {
   return {
     title: '隐私说明',
-    intro: '虎码输入法不收集、不上传你的输入内容。',
+    intro: '键盘编码与整句学习在本机处理；使用云语音输入时，录制的音频会发送至火山引擎识别。',
     sections: [
       {
         heading: '本地处理',
@@ -162,10 +163,20 @@ function privacyContent(): InfoContent {
       {
         heading: '网络访问',
         lines: [
-          '下载整句模型时会访问 GitHub 原始地址或常用加速镜像，请求仅涉及模型文件，不包含输入内容。'
+          '下载整句模型时会访问 GitHub 原始地址或常用加速镜像，请求仅涉及模型文件，不包含输入内容。',
+          '长按空格键或左 Alt 使用语音输入时，麦克风音频会实时发送至火山引擎进行转写；此功能使用你自行配置的 API Key，可能产生服务费用。',
+          '云语音需要麦克风授权及输入法完整体验模式；首次拒绝后可按输入法提示再次打开系统权限引导，连续拒绝后需到系统设置中开启。密码类输入框不启用语音。'
         ]
       }
     ]
+  };
+}
+
+function voiceKeyContent(): InfoContent {
+  return {
+    title: '获取语音 API Key',
+    intro: VOICE_KEY_GUIDE_INTRO,
+    sections: VOICE_KEY_GUIDE_SECTIONS
   };
 }
 
@@ -221,6 +232,9 @@ function resolveInfoContent(type: string | undefined): InfoContent {
   }
   if (type === 'privacy') {
     return privacyContent();
+  }
+  if (type === 'voiceKey') {
+    return voiceKeyContent();
   }
   if (type === 'license') {
     return licenseContent();

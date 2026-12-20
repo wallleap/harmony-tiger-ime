@@ -10,6 +10,7 @@ import {
 import { SYMBOL_PANEL_CATEGORIES, SymbolPanelCategory } from '../inputmethod/SymbolPanelData';
 import { EMOJI_CATEGORIES, EMOJI_HISTORY_LIMIT, EmojiCategory, KAOMOJI_CATEGORIES } from '../inputmethod/EmojiPanelData';
 import { IME_SCHEMES, ImeScheme } from '../inputmethod/SchemeCatalog';
+import { VOICE_KEY_GUIDE_INTRO, VOICE_KEY_GUIDE_SECTIONS, VoiceKeyGuideSection } from '../inputmethod/VoiceKeyGuideData';
 import {
   CandidateView,
   ClipboardItemView,
@@ -36,7 +37,14 @@ import {
   STORAGE_FLOATING_TOOL_REQUEST,
   STORAGE_HAS_PHYSICAL_KEYBOARD,
   STORAGE_PHRASE_ITEMS,
-  STORAGE_TEMPORARY_SOFT_KEYBOARD
+  STORAGE_TEMPORARY_SOFT_KEYBOARD,
+  STORAGE_VOICE_TEXT,
+  STORAGE_VOICE_STATE,
+  STORAGE_VOICE_KEY_SAVED,
+  STORAGE_VOICE_OPEN_KEY_ENTRY,
+  STORAGE_VOICE_HOTWORDS,
+  STORAGE_VOICE_LEVEL,
+  VOICE_STATE_PERMISSION_DENIED
 } from '../inputmethod/ImeTypes';
 
 const LETTER_TOP: string[] = ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'];
@@ -101,6 +109,32 @@ const SYMBOL_PANEL_CATEGORY_HEIGHT = 38;
 const SYMBOL_PANEL_ITEM_HEIGHT = 44;
 const SYMBOL_PANEL_ITEM_SLOTS = 4;
 const SYMBOL_PANEL_SCROLL_TOLERANCE = 0.5;
+const VOICE_WAVE_COMPACT_INDICES: number[] = [0, 1, 2, 3, 4];
+const VOICE_WAVE_FULL_INDICES: number[] = [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
+];
+const VOICE_WAVE_SPECTRUM: string[] = [
+  '#15B9D2', '#18B6D4', '#1BB4D6', '#1DB1D8', '#20AFD9',
+  '#23ACDB', '#26AADD', '#29A7DF', '#2BA4E1', '#2EA2E3',
+  '#319FE4', '#349DE6', '#369AE8', '#3997EA', '#3C95EC',
+  '#3F92EE', '#4290EF', '#448DF1', '#478BF3', '#4A88F5'
+];
+const VOICE_ACTION_NONE = 'none';
+const VOICE_ACTION_CANCEL = 'cancel';
+const VOICE_ACTION_NEWLINE = 'newline';
+const VOICE_PILL_LENGTH_RATIO: number = 0.365;
+const VOICE_PILL_HEIGHT_RATIO: number = 0.181;
+const VOICE_PILL_MIN_HEIGHT: number = 44;
+const VOICE_PILL_MAX_HEIGHT: number = 68;
+const VOICE_PILL_GAP_RATIO: number = 0.09;
+const VOICE_PILL_MAX_GAP: number = 38;
+const VOICE_PILL_BASE_ANGLE: number = 9.5;
+const VOICE_PILL_ACTIVE_ANGLE: number = 9.5;
+const VOICE_PILL_ACTIVE_SCALE: number = 1.14;
+const VOICE_PILL_HIT_PADDING: number = 10;
+const VOICE_HINT_WIDTH: number = 110;
+const VOICE_HINT_HEIGHT: number = 18;
+const VOICE_FOOTER_HEIGHT: number = 18;
 
 interface KeyTouchSample {
   y: number;
@@ -233,6 +267,7 @@ struct KeyboardIcon {
       .width(this.iconSize)
       .height(this.iconSize)
       .objectFit(ImageFit.Contain)
+      .draggable(false)
       .colorFilter(this.colorFilter(this.darkMode))
       .accessibilityLevel('no')
   }
@@ -278,6 +313,7 @@ struct KeyCap {
   @Prop swipeUpPreviewIcon: Resource | undefined = undefined;
   @Prop swipeDownPreviewIcon: Resource | undefined = undefined;
   @Prop repeatEnabled: boolean = false;
+  @Prop longPressActionEnabled: boolean = false;
   @Prop longPressPreviewEnabled: boolean = false;
   @Prop longPressPreview: string = '';
   @Prop icon: Resource | undefined = undefined;
@@ -302,6 +338,8 @@ struct KeyCap {
   private activeSwipeDirection: string = '';
   private previewMode: string = '';
   private touchSamples: KeyTouchSample[] = [];
+  private lastWindowX: number = 0;
+  private lastWindowY: number = 0;
   private longPressTimer: number = -1;
   private repeatTimer: number = -1;
   onTap: () => void = () => {};
@@ -310,6 +348,10 @@ struct KeyCap {
   onRepeatStart: () => void = () => {};
   onRepeat: () => void = () => {};
   onRepeatEnd: () => void = () => {};
+  onLongPressStart: () => void = () => {};
+  onLongPressMove: (windowX: number, windowY: number) => void = () => {};
+  onLongPressEnd: (windowX: number, windowY: number) => void = () => {};
+  onLongPressCancel: () => void = () => {};
 
   private capTextColor(): Resource {
     if (!this.isEnabled) {
@@ -351,6 +393,14 @@ struct KeyCap {
     return path.length > 0 ? $rawfile(path) : undefined;
   }
 
+  private keyShadowRadius(): number {
+    return this.getUIContext().vp2px(1.5);
+  }
+
+  private keyShadowOffsetY(): number {
+    return this.getUIContext().vp2px(1.25);
+  }
+
   private cancelRepeatTimers(): void {
     if (this.longPressTimer >= 0) {
       clearTimeout(this.longPressTimer);
@@ -364,6 +414,17 @@ struct KeyCap {
 
   private startLongPressAction(): void {
     this.cancelRepeatTimers();
+    if (this.longPressActionEnabled) {
+      this.longPressTimer = setTimeout(() => {
+        this.longPressTimer = -1;
+        if (!this.pressed) {
+          return;
+        }
+        this.repeatTriggered = true;
+        this.onLongPressStart();
+      }, 350);
+      return;
+    }
     if (this.repeatEnabled) {
       this.longPressTimer = setTimeout(() => {
         this.longPressTimer = -1;
@@ -481,7 +542,11 @@ struct KeyCap {
 
   aboutToDisappear(): void {
     if (this.repeatTriggered) {
-      this.onRepeatEnd();
+      if (this.longPressActionEnabled) {
+        this.onLongPressCancel();
+      } else {
+        this.onRepeatEnd();
+      }
     }
     this.cancelRepeatTimers();
     this.hideGestureBubble();
@@ -536,6 +601,12 @@ struct KeyCap {
       .backgroundImageSize({ width: '100%', height: '100%' })
       .borderRadius(this.sharedSurface ? 0 : KEY_RADIUS)
       .clip(true)
+      .shadow({
+        radius: this.sharedSurface ? 0 : this.keyShadowRadius(),
+        color: this.sharedSurface ? Color.Transparent : $r('app.color.keyboard_key_shadow'),
+        offsetX: 0,
+        offsetY: this.sharedSurface ? 0 : this.keyShadowOffsetY()
+      })
       .enabled(this.isEnabled)
       .accessibilityText(this.secondaryLabel.length > 0 ? `${this.secondaryLabel} ${this.label}` : this.label)
       .onTouch((event: TouchEvent) => {
@@ -543,6 +614,8 @@ struct KeyCap {
           this.pressed = true;
           this.touchStartX = event.touches[0].x;
           this.touchStartY = event.touches[0].y;
+          this.lastWindowX = event.touches[0].windowX;
+          this.lastWindowY = event.touches[0].windowY;
           this.touchArea = event.target.area;
           this.touchSamples = [];
           this.recordTouchSample(this.touchStartY, Date.now());
@@ -553,6 +626,12 @@ struct KeyCap {
           triggerKeyHaptic();
           this.startLongPressAction();
         } else if (event.type === TouchType.Move && event.touches.length > 0) {
+          this.lastWindowX = event.touches[0].windowX;
+          this.lastWindowY = event.touches[0].windowY;
+          if (this.repeatTriggered && this.longPressActionEnabled) {
+            this.onLongPressMove(this.lastWindowX, this.lastWindowY);
+            return;
+          }
           if (!this.pressed || this.gestureHandled || this.repeatTriggered) {
             return;
           }
@@ -599,7 +678,14 @@ struct KeyCap {
           this.activeSwipeDirection = '';
           this.hideGestureBubble();
           if (this.repeatTriggered) {
-            this.onRepeatEnd();
+            if (this.longPressActionEnabled) {
+              const lifted = event.changedTouches.length > 0 ? event.changedTouches[0] : undefined;
+              const liftX = lifted !== undefined ? lifted.windowX : this.lastWindowX;
+              const liftY = lifted !== undefined ? lifted.windowY : this.lastWindowY;
+              this.onLongPressEnd(liftX, liftY);
+            } else {
+              this.onRepeatEnd();
+            }
           } else if (swipeDirection.length > 0) {
             this.gestureHandled = true;
             this.runSwipe(swipeDirection);
@@ -615,7 +701,11 @@ struct KeyCap {
           this.cancelRepeatTimers();
           this.hideGestureBubble();
           if (this.repeatTriggered) {
-            this.onRepeatEnd();
+            if (this.longPressActionEnabled) {
+              this.onLongPressCancel();
+            } else {
+              this.onRepeatEnd();
+            }
           }
         }
       })
@@ -856,6 +946,73 @@ struct ActionButton {
   }
 }
 
+@Component
+struct VoiceWaveBars {
+  @Prop level: number = 0;
+  @Prop phase: number = 0;
+  @Prop active: boolean = false;
+  @Prop compact: boolean = false;
+
+  private normalizedLevel(): number {
+    return Math.max(0, Math.min(1, this.level));
+  }
+
+  private barHeight(index: number): number {
+    const minimum = this.compact ? 4 : 6;
+    if (!this.active || this.normalizedLevel() < 0.015) {
+      return minimum;
+    }
+    const count = this.compact ? VOICE_WAVE_COMPACT_INDICES.length : VOICE_WAVE_FULL_INDICES.length;
+    const center = (count - 1) / 2;
+    const distance = Math.abs(index - center) / Math.max(1, center);
+    const centerWeight = 1 - distance * 0.52;
+    const waveA = 0.5 + 0.5 * Math.sin(this.phase + index * 0.78);
+    const waveB = 0.5 + 0.5 * Math.sin(this.phase * 0.63 - index * 0.41 + 1.15);
+    const movement = 0.28 + 0.72 * (waveA * 0.64 + waveB * 0.36);
+    const energy = Math.max(0, Math.min(1,
+      Math.sqrt(this.normalizedLevel()) * centerWeight * movement));
+    const maximum = this.compact ? 18 : 24;
+    return minimum + (maximum - minimum) * energy;
+  }
+
+  private barOpacity(): number {
+    if (!this.compact) {
+      return 0.96;
+    }
+    if (!this.active) {
+      return 0.36;
+    }
+    return 0.52 + 0.48 * Math.min(1, this.normalizedLevel() * 2.6);
+  }
+
+  private barColor(index: number): string {
+    return VOICE_WAVE_SPECTRUM[Math.min(Math.max(index, 0), VOICE_WAVE_SPECTRUM.length - 1)];
+  }
+
+  build() {
+    Row({ space: this.compact ? 3 : 2.9 }) {
+      ForEach(this.compact ? VOICE_WAVE_COMPACT_INDICES : VOICE_WAVE_FULL_INDICES,
+        (index: number) => {
+          Row()
+            .width(3)
+            .height(this.barHeight(index))
+            .borderRadius(1.5)
+            .linearGradient({
+              direction: GradientDirection.Bottom,
+              colors: this.compact
+                ? [['#2968FF', 0], ['#0056FD', 1]]
+                : [[this.barColor(index), 0], [this.barColor(index), 1]]
+            })
+            .opacity(this.barOpacity())
+            .animation({ duration: 70, curve: Curve.EaseOut })
+        }, (index: number) => index.toString())
+    }
+    .height(this.compact ? 24 : 28)
+    .alignItems(VerticalAlign.Center)
+    .justifyContent(FlexAlign.Center)
+  }
+}
+
 @Entry
 @Component
 struct ImePanel {
@@ -879,6 +1036,12 @@ struct ImePanel {
   @StorageLink(STORAGE_PHRASE_ITEMS) phraseItems: PhraseItemView[] = [];
   @StorageLink(STORAGE_CLIPBOARD_AVAILABLE) clipboardAvailable: boolean = true;
   @StorageLink(STORAGE_INPUT_SESSION) @Watch('onInputSessionChanged') inputSession: number = 0;
+  @StorageLink(STORAGE_VOICE_TEXT) voiceText: string = '';
+  @StorageLink(STORAGE_VOICE_STATE) @Watch('onVoiceStateChanged') voiceState: string = 'idle';
+  @StorageLink(STORAGE_VOICE_LEVEL) voiceLevel: number = 0;
+  @StorageLink(STORAGE_VOICE_KEY_SAVED) voiceKeySaved: boolean = false;
+  @StorageLink(STORAGE_VOICE_HOTWORDS) voiceHotwords: string[] = [];
+  @StorageLink(STORAGE_VOICE_OPEN_KEY_ENTRY) @Watch('onVoiceKeyEntryRequested') voiceKeyEntryRequest: number = 0;
   @StorageLink(STORAGE_FLOATING_CANDIDATES_EXPANDED) floatingCandidatesExpanded: boolean = false;
   @StorageLink(STORAGE_FLOATING_TOOL_REQUEST) @Watch('onFloatingToolRequestChanged')
     floatingToolRequest: FloatingToolRequest = EMPTY_FLOATING_TOOL_REQUEST;
@@ -913,6 +1076,17 @@ struct ImePanel {
   @State confirmClearLearning: boolean = false;
   @State learningNotice: string = '';
   @State keyboardArea: Area | null = null;
+  @State voiceKeyDraft: string = '';
+  @State voiceKeyMessage: string = '';
+  @State voiceKeyEditing: boolean = false;
+  @State voiceKeySaving: boolean = false;
+  @State voiceKeyGuideVisible: boolean = false;
+  @State voiceHotwordsDraft: string = '';
+  @State voiceHotwordsMessage: string = '';
+  @State voiceHotwordsEditing: boolean = false;
+  @State voiceHotwordsSaving: boolean = false;
+  @State voiceWavePhase: number = 0;
+  @State voiceGestureAction: string = VOICE_ACTION_NONE;
   @Provide('keyboardGestureBubble') gestureBubble: KeyGestureBubble | null = null;
   @Provide('keyboardDarkMode') darkSkin: boolean = false;
   private readonly candidateScroller: Scroller = new Scroller();
@@ -932,6 +1106,7 @@ struct ImePanel {
   private candidateSwipeStart?: CandidateSwipeStart;
   private candidatePageGestureHandled: boolean = false;
   private panelNoticeTimer: number = -1;
+  private voiceWaveTimer: number = -1;
   private skinFiles: Set<string> = new Set<string>();
   private darkModeListener?: mediaquery.MediaQueryListener;
   private readonly onDarkModeChanged = (result: mediaquery.MediaQueryResult): void => {
@@ -945,6 +1120,9 @@ struct ImePanel {
     this.controller()?.updateKeyboardColorMode(this.darkSkin);
     listener.on('change', this.onDarkModeChanged);
     this.darkModeListener = listener;
+    if (this.voiceState === 'recording') {
+      this.startVoiceWaveTimer();
+    }
 
     const context = this.getUIContext().getHostContext();
     if (context === undefined) {
@@ -967,9 +1145,328 @@ struct ImePanel {
       clearTimeout(this.panelNoticeTimer);
       this.panelNoticeTimer = -1;
     }
+    this.stopVoiceWaveTimer();
+  }
+
+  onVoiceStateChanged(): void {
+    if (this.voiceState === 'recording') {
+      this.startVoiceWaveTimer();
+    } else {
+      this.stopVoiceWaveTimer();
+      this.voiceWavePhase = 0;
+      if (this.voiceState !== 'connecting') {
+        this.voiceGestureAction = VOICE_ACTION_NONE;
+      }
+    }
+  }
+
+  private startVoiceWaveTimer(): void {
+    if (this.voiceWaveTimer >= 0) {
+      return;
+    }
+    this.voiceWaveTimer = setInterval(() => {
+      if (this.voiceState !== 'recording') {
+        this.stopVoiceWaveTimer();
+        return;
+      }
+      const next = this.voiceWavePhase + 0.38;
+      this.voiceWavePhase = next >= 6.2831853 ? next - 6.2831853 : next;
+    }, 55);
+  }
+
+  private stopVoiceWaveTimer(): void {
+    if (this.voiceWaveTimer >= 0) {
+      clearInterval(this.voiceWaveTimer);
+      this.voiceWaveTimer = -1;
+    }
+  }
+
+  private isVoiceCaptureState(): boolean {
+    return this.voiceState === 'connecting' || this.voiceState === 'recording' ||
+      this.voiceState === 'finishing';
+  }
+
+  private voiceOverlayHeight(): number {
+    const height = Number(this.keyboardArea?.height ?? 0);
+    return Math.max(0, height);
+  }
+
+  private voicePanelWidth(): number {
+    return Math.max(0, Number(this.keyboardArea?.width ?? 0));
+  }
+
+  private voicePanelHeight(): number {
+    return Math.max(0, Number(this.keyboardArea?.height ?? 0));
+  }
+
+  private voicePillGap(): number {
+    return Math.min(this.voicePanelWidth() * VOICE_PILL_GAP_RATIO, VOICE_PILL_MAX_GAP);
+  }
+
+  private voicePillLength(): number {
+    return Math.round(this.voicePanelWidth() * VOICE_PILL_LENGTH_RATIO);
+  }
+
+  private voicePillHeight(): number {
+    const height = this.voicePanelHeight();
+    if (height <= 0) {
+      return VOICE_PILL_MIN_HEIGHT;
+    }
+    return Math.max(VOICE_PILL_MIN_HEIGHT,
+      Math.min(VOICE_PILL_MAX_HEIGHT, Math.round(height * VOICE_PILL_HEIGHT_RATIO)));
+  }
+
+  private voicePillActiveHeight(action: string): number {
+    const height = this.voicePillHeight();
+    return this.voiceGestureAction === action
+      ? Math.round(height * VOICE_PILL_ACTIVE_SCALE) : height;
+  }
+
+  private voicePillWidth(action: string): number {
+    const baseWidth = this.voicePillBaseWidth();
+    if (this.voiceGestureAction !== action) {
+      return Math.round(baseWidth);
+    }
+    return Math.round(baseWidth + this.voicePillActiveHeight(action) - this.voicePillHeight());
+  }
+
+  private voicePillBaseWidth(): number {
+    const halfSpan = (this.voicePanelWidth() - this.voicePillGap()) / 2;
+    const edgeWidth = halfSpan + this.voicePillHeight() * 0.4;
+    return Math.max(this.voicePillLength() + this.voicePillHeight(), edgeWidth);
+  }
+
+  private voicePillCenterX(isRight: boolean): number {
+    const offset = this.voicePillGap() / 2 + this.voicePillBaseWidth() / 2;
+    return this.voicePanelWidth() / 2 + (isRight ? offset : -offset);
+  }
+
+  private voicePillCenterY(): number {
+    return this.voicePanelHeight() * 0.557;
+  }
+
+  private voicePillLeft(isRight: boolean, action: string): number {
+    return Math.round(this.voicePillCenterX(isRight) - this.voicePillWidth(action) / 2);
+  }
+
+  private voicePillTop(action: string): number {
+    return Math.round(this.voicePillCenterY() - this.voicePillActiveHeight(action) / 2);
+  }
+
+  private voicePillAngle(action: string, isRight: boolean): number {
+    const magnitude: number = this.voiceGestureAction === action
+      ? VOICE_PILL_ACTIVE_ANGLE : VOICE_PILL_BASE_ANGLE;
+    const tilt = this.voicePillTilt(magnitude);
+    return isRight ? tilt : -tilt;
+  }
+
+  private voicePillTilt(magnitude: number): number {
+    const width = this.voicePanelWidth();
+    const height = this.voicePanelHeight();
+    if (width <= 0 || height <= 0) {
+      return magnitude;
+    }
+    const referenceRatio = 0.84;
+    const aspect = Math.min(1, (height / width) / referenceRatio);
+    const tangent = Math.tan(magnitude * Math.PI / 180) * aspect;
+    return Math.atan(tangent) * 180 / Math.PI;
+  }
+
+  private voiceWaveTop(): number {
+    return Math.round(this.voicePanelHeight() * 0.229 - 14);
+  }
+
+  private voiceGlowDiameter(): number {
+    return Math.round(this.voicePanelWidth() * 0.72);
+  }
+
+  private voiceGlowScaleX(): number {
+    return 1.36;
+  }
+
+  private voiceGlowScaleY(): number {
+    const width = this.voicePanelWidth();
+    if (width <= 0) {
+      return 0.74;
+    }
+    return Math.max(0.08, Math.min(1, 0.86 * this.voicePanelHeight() / width));
+  }
+
+  private voiceGlowLeft(): number {
+    return Math.round((this.voicePanelWidth() - this.voiceGlowDiameter()) / 2);
+  }
+
+  private voiceGlowTop(): number {
+    return Math.round(this.voicePanelHeight() * 0.55 - this.voiceGlowDiameter() / 2);
+  }
+
+  private voiceDomeTop(): number {
+    return Math.round(this.voicePanelHeight() * 0.691);
+  }
+
+  private voiceDomeHeight(): number {
+    return Math.max(1, Math.round(this.voicePanelHeight() - this.voiceDomeTop()));
+  }
+
+  private voiceDomePath(): string {
+    const ui = this.getUIContext();
+    const widthPx = ui.vp2px(this.voicePanelWidth());
+    const heightPx = ui.vp2px(this.voiceDomeHeight());
+    const sagPx = ui.vp2px(Math.max(1, Math.round(this.voicePanelHeight() * 0.019)));
+    return `M0,${sagPx.toFixed(1)} Q${(widthPx / 2).toFixed(1)},0 ${widthPx.toFixed(1)},${sagPx.toFixed(1)} ` +
+      `L${widthPx.toFixed(1)},${heightPx.toFixed(1)} L0,${heightPx.toFixed(1)} Z`;
+  }
+
+  private voiceFooterTop(): number {
+    return Math.round(this.voicePanelHeight() * 0.774 - VOICE_FOOTER_HEIGHT / 2);
+  }
+
+  private voiceTranscriptTop(): number {
+    return Math.round(this.voicePanelHeight() * 0.34 - 10);
+  }
+
+  private voiceFooterText(): string {
+    if (this.voiceState === 'connecting') {
+      return '正在连接…';
+    }
+    if (this.voiceState === 'finishing') {
+      return '正在完成识别…';
+    }
+    return '松手结束';
+  }
+
+  private voiceGestureIsRight(): boolean {
+    return this.voiceGestureAction === VOICE_ACTION_NEWLINE;
+  }
+
+  private voiceHintAngle(): number {
+    return this.voicePillAngle(this.voiceGestureAction, this.voiceGestureIsRight());
+  }
+
+  private voiceHintOffsetY(): number {
+    return -(this.voicePillHeight() * VOICE_PILL_ACTIVE_SCALE / 2 + 8);
+  }
+
+  private voiceHintLeft(): number {
+    const angle = this.voiceHintAngle() * Math.PI / 180;
+    const dy = this.voiceHintOffsetY();
+    const centerX = this.voicePillCenterX(this.voiceGestureIsRight()) - dy * Math.sin(angle);
+    return Math.round(centerX - VOICE_HINT_WIDTH / 2);
+  }
+
+  private voiceHintTop(): number {
+    const angle = this.voiceHintAngle() * Math.PI / 180;
+    const dy = this.voiceHintOffsetY();
+    const centerY = this.voicePillCenterY() + dy * Math.cos(angle);
+    return Math.round(centerY - VOICE_HINT_HEIGHT / 2);
+  }
+
+  private voiceHintText(): string {
+    return this.voiceGestureAction === VOICE_ACTION_CANCEL ? '松手 撤回' : '松手 一键换行';
+  }
+
+  private voiceHintColor(): Resource {
+    return this.voiceGestureAction === VOICE_ACTION_CANCEL
+      ? $r('app.color.voice_cancel_accent') : $r('app.color.voice_hint_text');
+  }
+
+  private voicePillTextColor(action: string): Resource {
+    if (this.voiceGestureAction !== action) {
+      return $r('app.color.text_primary');
+    }
+    return action === VOICE_ACTION_CANCEL
+      ? $r('app.color.voice_cancel_accent') : $r('app.color.text_primary');
+  }
+
+  private voiceActionHitAt(relX: number, relY: number, isRight: boolean): boolean {
+    const tilt = this.voicePillTilt(VOICE_PILL_BASE_ANGLE);
+    const angle = (isRight ? tilt : -tilt) * Math.PI / 180;
+    const dx = relX - this.voicePillCenterX(isRight);
+    const dy = relY - this.voicePillCenterY();
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const localX = dx * cos + dy * sin;
+    const localY = -dx * sin + dy * cos;
+    const halfWidth = this.voicePillBaseWidth() / 2 + VOICE_PILL_HIT_PADDING;
+    const halfHeight = this.voicePillHeight() / 2 + VOICE_PILL_HIT_PADDING;
+    return Math.abs(localX) <= halfWidth && Math.abs(localY) <= halfHeight;
+  }
+
+  private voiceGestureActionAt(windowX: number, windowY: number): string {
+    const area = this.keyboardArea;
+    if (area === null ||
+      (this.voiceState !== 'connecting' && this.voiceState !== 'recording')) {
+      return VOICE_ACTION_NONE;
+    }
+    const width = Number(area.width);
+    const height = Number(area.height);
+    if (width <= 0 || height <= 0) {
+      return VOICE_ACTION_NONE;
+    }
+    const relX = windowX - Number(area.globalPosition.x);
+    const relY = windowY - Number(area.globalPosition.y);
+    if (relX < 0 || relX > width || relY < 0 || relY > height) {
+      return VOICE_ACTION_NONE;
+    }
+    if (this.voiceActionHitAt(relX, relY, false)) {
+      return VOICE_ACTION_CANCEL;
+    }
+    if (this.voiceActionHitAt(relX, relY, true)) {
+      return VOICE_ACTION_NEWLINE;
+    }
+    return VOICE_ACTION_NONE;
+  }
+
+  private beginVoiceGesture(): void {
+    this.voiceGestureAction = VOICE_ACTION_NONE;
+    this.controller()?.startVoice();
+  }
+
+  private updateVoiceGesture(windowX: number, windowY: number): void {
+    const action = this.voiceGestureActionAt(windowX, windowY);
+    if (action === this.voiceGestureAction) {
+      return;
+    }
+    this.voiceGestureAction = action;
+    if (action !== VOICE_ACTION_NONE) {
+      triggerKeyHaptic();
+    }
+  }
+
+  private finishVoiceGesture(windowX: number, windowY: number): void {
+    const action = this.voiceGestureActionAt(windowX, windowY);
+    this.voiceGestureAction = VOICE_ACTION_NONE;
+    const controller = this.controller();
+    if (controller === null) {
+      return;
+    }
+    if (action === VOICE_ACTION_CANCEL) {
+      controller.cancelVoice(false);
+    } else if (action === VOICE_ACTION_NEWLINE) {
+      controller.stopVoice(true);
+    } else {
+      controller.stopVoice();
+    }
+  }
+
+  private cancelVoiceGesture(): void {
+    this.voiceGestureAction = VOICE_ACTION_NONE;
+    this.controller()?.cancelVoice();
   }
 
   onBackPress(): boolean {
+    if (this.voiceKeyGuideVisible) {
+      this.voiceKeyGuideVisible = false;
+      return true;
+    }
+    if (this.voiceKeyEditing) {
+      this.goBack();
+      return true;
+    }
+    if (this.voiceHotwordsEditing) {
+      this.goBack();
+      return true;
+    }
     if (this.isManagementView()) {
       return this.controller()?.backPanelView() ?? false;
     }
@@ -993,10 +1490,21 @@ struct ImePanel {
   }
 
   onInputSessionChanged(): void {
+    this.voiceKeyEditing = false;
+    this.voiceKeyGuideVisible = false;
+    this.voiceHotwordsEditing = false;
+    this.voiceHotwordsDraft = '';
+    this.voiceHotwordsMessage = '';
     this.setFloatingCandidatesExpanded(false);
     this.emojiPanelVisible = false;
     if (this.phraseEditorVisible || this.phraseEditorField.length > 0) {
       this.resetPhraseEditor();
+    }
+  }
+
+  onVoiceKeyEntryRequested(): void {
+    if (!this.voiceKeyEditing && !this.voiceKeySaving && !this.voiceHotwordsEditing) {
+      this.beginVoiceKeyEntry();
     }
   }
 
@@ -1838,6 +2346,30 @@ struct ImePanel {
   }
 
   private goBack(): void {
+    if (this.voiceKeyGuideVisible) {
+      this.voiceKeyGuideVisible = false;
+      return;
+    }
+    if (this.voiceKeyEditing) {
+      if (this.voiceKeySaving) {
+        return;
+      }
+      this.controller()?.setLocalTextTarget(null);
+      this.voiceKeyEditing = false;
+      this.voiceKeyDraft = '';
+      this.voiceKeyMessage = '';
+      return;
+    }
+    if (this.voiceHotwordsEditing) {
+      if (this.voiceHotwordsSaving) {
+        return;
+      }
+      this.controller()?.setLocalTextTarget(null);
+      this.voiceHotwordsEditing = false;
+      this.voiceHotwordsDraft = '';
+      this.voiceHotwordsMessage = '';
+      return;
+    }
     const controller = this.controller();
     if (controller !== null) {
       controller.backPanelView();
@@ -1849,6 +2381,167 @@ struct ImePanel {
     if (controller !== null) {
       controller.setSettingBoolean(name, value);
     }
+  }
+
+  private beginVoiceKeyEntry(): void {
+    this.voiceKeyEditing = true;
+    this.voiceKeySaving = false;
+    this.voiceKeyDraft = '';
+    this.voiceKeyMessage = '';
+    const target = new PhraseTextTarget(
+      (text: string): void => {
+        if (!this.voiceKeySaving) {
+          this.voiceKeyDraft += text;
+        }
+      },
+      (count: number): void => {
+        if (!this.voiceKeySaving) {
+          this.voiceKeyDraft = this.dropLastCharacters(this.voiceKeyDraft, count);
+        }
+      },
+      (): void => { this.saveVoiceKeyEntry(); }
+    );
+    this.controller()?.setLocalTextTarget(target, true);
+  }
+
+  private saveVoiceKeyEntry(): void {
+    this.saveVoiceKeyValue(this.voiceKeyDraft);
+  }
+
+  private async saveVoiceKeyValue(value: string): Promise<void> {
+    if (this.voiceKeySaving) {
+      return;
+    }
+    const key = value.trim();
+    if (key.length === 0) {
+      this.voiceKeyMessage = '请先粘贴或输入 API Key';
+      return;
+    }
+    const controller = this.controller();
+    if (controller === null) {
+      this.voiceKeyMessage = '输入法尚未就绪，请稍后重试';
+      return;
+    }
+    this.voiceKeySaving = true;
+    this.voiceKeyMessage = '正在加密保存…';
+    try {
+      await controller.saveVoiceApiKey(key);
+      controller.setLocalTextTarget(null);
+      this.voiceKeyDraft = '';
+      this.voiceKeyMessage = '已加密保存在输入法沙箱';
+      this.voiceKeyEditing = false;
+    } catch (error) {
+      const detail = (error as Error).message;
+      this.voiceKeyMessage = typeof detail === 'string' && detail.length > 0 ? detail : '保存失败，请重试';
+    } finally {
+      this.voiceKeySaving = false;
+    }
+  }
+
+  private pasteVoiceKey(result: PasteButtonOnClickResult): void {
+    if (this.voiceKeySaving) {
+      return;
+    }
+    if (result !== PasteButtonOnClickResult.SUCCESS) {
+      this.voiceKeyMessage = '无法读取剪贴板';
+      return;
+    }
+    try {
+      const key = this.controller()?.pasteVoiceApiKey() ?? '';
+      if (key.length > 0) {
+        this.voiceKeyDraft = key;
+        this.voiceKeyMessage = '';
+        this.saveVoiceKeyValue(key);
+      } else {
+        this.voiceKeyMessage = '剪贴板中没有文字';
+      }
+    } catch (_error) {
+      this.voiceKeyMessage = '无法读取剪贴板';
+    }
+  }
+
+  private beginVoiceHotwordsEntry(): void {
+    this.voiceHotwordsEditing = true;
+    this.voiceHotwordsSaving = false;
+    this.voiceHotwordsDraft = this.voiceHotwords.join('，');
+    this.voiceHotwordsMessage = '';
+    const target = new PhraseTextTarget(
+      (text: string): void => {
+        if (!this.voiceHotwordsSaving) {
+          this.voiceHotwordsMessage = '';
+          this.voiceHotwordsDraft += text;
+        }
+      },
+      (count: number): void => {
+        if (!this.voiceHotwordsSaving) {
+          this.voiceHotwordsMessage = '';
+          this.voiceHotwordsDraft = this.dropLastCharacters(this.voiceHotwordsDraft, count);
+        }
+      },
+      (): void => { this.saveVoiceHotwordsEntry(); }
+    );
+    this.controller()?.setLocalTextTarget(target, false);
+  }
+
+  private async saveVoiceHotwordsEntry(): Promise<void> {
+    if (this.voiceHotwordsSaving) {
+      return;
+    }
+    const controller = this.controller();
+    if (controller === null) {
+      this.voiceHotwordsMessage = '输入法尚未就绪，请稍后重试';
+      return;
+    }
+    this.voiceHotwordsSaving = true;
+    this.voiceHotwordsMessage = '正在保存…';
+    try {
+      const words = await controller.saveVoiceHotwords(this.voiceHotwordsDraft);
+      controller.setLocalTextTarget(null);
+      this.voiceHotwordsDraft = words.join('，');
+      this.voiceHotwordsMessage = words.length > 0
+        ? `已保存 ${words.length} 个语音热词`
+        : '已清空语音热词';
+      this.voiceHotwordsEditing = false;
+    } catch (error) {
+      const detail = (error as Error).message;
+      this.voiceHotwordsMessage = typeof detail === 'string' && detail.length > 0
+        ? detail : '语音热词保存失败，请重试';
+    } finally {
+      this.voiceHotwordsSaving = false;
+    }
+  }
+
+  private async clearVoiceHotwords(): Promise<void> {
+    if (this.voiceHotwordsSaving) {
+      return;
+    }
+    const controller = this.controller();
+    if (controller === null) {
+      this.voiceHotwordsMessage = '输入法尚未就绪，请稍后重试';
+      return;
+    }
+    try {
+      await controller.saveVoiceHotwords('');
+      this.voiceHotwordsDraft = '';
+      this.voiceHotwordsMessage = '已清空语音热词';
+    } catch (error) {
+      const detail = (error as Error).message;
+      this.voiceHotwordsMessage = typeof detail === 'string' && detail.length > 0
+        ? detail : '语音热词清除失败';
+    }
+  }
+
+  private voiceHotwordsBarText(): string {
+    if (this.voiceHotwordsMessage.length > 0) {
+      return this.voiceHotwordsMessage;
+    }
+    if (this.voiceHotwordsDraft.length === 0) {
+      return '输入热词，用逗号或顿号分隔';
+    }
+    if (this.voiceHotwordsDraft.length <= 16) {
+      return this.voiceHotwordsDraft;
+    }
+    return `…${this.voiceHotwordsDraft.substring(this.voiceHotwordsDraft.length - 16)}`;
   }
 
   private updateNumber(name: string, current: number, delta: number, minimum: number, maximum: number): void {
@@ -1922,6 +2615,12 @@ struct ImePanel {
         } else {
           this.LoadingView()
         }
+      } else if (this.voiceKeyGuideVisible) {
+        this.VoiceKeyGuideView()
+      } else if (this.voiceKeyEditing) {
+        this.VoiceKeyEntryView()
+      } else if (this.voiceHotwordsEditing) {
+        this.VoiceHotwordsEntryView()
       } else if (this.isManagementView()) {
         this.ManagementView()
       } else if (this.isCandidateWindowActive()) {
@@ -1938,6 +2637,181 @@ struct ImePanel {
     .backgroundColor(this.isCandidateWindowActive()
       ? Color.Transparent
       : (this.isManagementView() ? $r('app.color.bg_canvas') : $r('app.color.keyboard_deck')))
+  }
+
+  @Builder
+  VoiceKeyEntryView() {
+    Column() {
+      Row({ space: 12 }) {
+        Text('获取 Key ›')
+          .fontSize(14)
+          .fontColor($r('app.color.brand_primary'))
+          .onClick(() => { this.voiceKeyGuideVisible = true; })
+        Text(this.voiceKeyMessage.length > 0 ? this.voiceKeyMessage :
+          (this.voiceKeyDraft.length > 0 ? '已输入 ' + this.voiceKeyDraft.length + ' 字符' : '粘贴或输入 Key'))
+          .fontSize(14)
+          .fontColor($r('app.color.text_primary'))
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        PasteButton({
+          text: PasteDescription.PASTE,
+          buttonType: ButtonType.Capsule
+        })
+          .fontSize(13)
+          .fontColor($r('app.color.brand_primary'))
+          .backgroundColor($r('app.color.bg_surface'))
+          .height(30)
+          .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => this.pasteVoiceKey(result))
+        Text('取消')
+          .fontColor($r('app.color.text_secondary'))
+          .opacity(this.voiceKeySaving ? 0.4 : 1)
+          .onClick(() => this.goBack())
+        Text(this.voiceKeySaving ? '保存中' : '保存')
+          .fontColor($r('app.color.brand_primary'))
+          .opacity(this.voiceKeySaving ? 0.4 : 1)
+          .onClick(() => this.saveVoiceKeyEntry())
+      }
+      .width('100%')
+      .height(KEYBOARD_BAR_HEIGHT)
+      .padding({ left: 12, right: 12 })
+      if (this.symbolPanelMode) {
+        this.SymbolPanel()
+      } else if (this.symbolMode) {
+        this.SymbolKeyboard()
+      } else if (this.numberMode) {
+        this.NumberKeyboard()
+      } else {
+        this.LetterKeyboard()
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.keyboard_deck'))
+  }
+
+  @Builder
+  VoiceHotwordsCaptureBar() {
+    Row({ space: 8 }) {
+      Text('语音热词')
+        .fontSize(12)
+        .lineHeight(16)
+        .fontColor($r('app.color.text_secondary'))
+        .width(52)
+        .maxLines(1)
+      Row() {
+        Text(this.voiceHotwordsBarText())
+          .fontSize(14)
+          .lineHeight(20)
+          .fontColor(this.voiceHotwordsMessage.length > 0
+            ? $r('app.color.text_primary') : $r('app.color.text_secondary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }
+      .layoutWeight(1)
+      .height(34)
+      .padding({ left: 10, right: 10 })
+      .justifyContent(FlexAlign.Start)
+      .alignItems(VerticalAlign.Center)
+      .backgroundColor($r('app.color.bg_control'))
+      .borderRadius(10)
+      Text('取消')
+        .fontSize(13)
+        .fontColor($r('app.color.text_secondary'))
+        .opacity(this.voiceHotwordsSaving ? 0.4 : 1)
+        .onClick(() => this.goBack())
+      Text(this.voiceHotwordsSaving ? '保存中' : '保存')
+        .fontSize(13)
+        .fontColor($r('app.color.brand_primary'))
+        .opacity(this.voiceHotwordsSaving ? 0.4 : 1)
+        .onClick(() => { this.saveVoiceHotwordsEntry(); })
+    }
+    .width('100%')
+    .height(KEYBOARD_BAR_HEIGHT)
+    .padding({ left: 12, right: 12 })
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor($r('app.color.keyboard_deck'))
+  }
+
+  @Builder
+  VoiceHotwordsEntryView() {
+    Column() {
+      if (this.snapshot.raw.length > 0 || this.snapshot.candidates.length > 0) {
+        this.CandidateBar()
+      } else {
+        this.VoiceHotwordsCaptureBar()
+      }
+      if (this.symbolPanelMode) {
+        this.SymbolPanel()
+      } else if (this.symbolMode) {
+        this.SymbolKeyboard()
+      } else if (this.numberMode) {
+        this.NumberKeyboard()
+      } else {
+        this.LetterKeyboard()
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.keyboard_deck'))
+  }
+
+  @Builder
+  VoiceKeyGuideView() {
+    Column() {
+      Row({ space: 12 }) {
+        Text('‹ 返回')
+          .fontSize(16)
+          .fontColor($r('app.color.brand_primary'))
+          .onClick(() => this.goBack())
+        Text('获取语音 API Key')
+          .fontSize(18)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+      }
+      .height(KEYBOARD_BAR_HEIGHT)
+      .width('100%')
+      .padding({ left: 16, right: 16 })
+
+      Scroll() {
+        Column({ space: 12 }) {
+          Text(VOICE_KEY_GUIDE_INTRO)
+            .fontSize(14)
+            .lineHeight(21)
+            .fontColor($r('app.color.text_primary'))
+            .width('100%')
+          ForEach(VOICE_KEY_GUIDE_SECTIONS, (section: VoiceKeyGuideSection) => {
+            Column({ space: 6 }) {
+              Text(section.heading)
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_primary'))
+                .width('100%')
+              ForEach(section.lines, (line: string) => {
+                Text(line)
+                  .fontSize(13)
+                  .lineHeight(19)
+                  .fontColor($r('app.color.text_secondary'))
+                  .width('100%')
+              }, (line: string) => line)
+            }
+            .width('100%')
+            .padding(12)
+            .backgroundColor($r('app.color.bg_surface'))
+            .borderRadius(12)
+          }, (section: VoiceKeyGuideSection) => section.heading)
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, bottom: 16 })
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .scrollBar(BarState.Off)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.bg_canvas'))
   }
 
   @Builder
@@ -2035,6 +2909,14 @@ struct ImePanel {
       }
       .width('100%')
       .height('100%')
+
+      if (this.voiceState !== 'idle' && !this.isVoiceCaptureState()) {
+        this.VoiceStatusBar()
+      }
+
+      if (this.isVoiceCaptureState() && this.voiceOverlayHeight() > 0) {
+        this.VoiceInputOverlay()
+      }
 
       if (this.gestureBubble !== null && this.keyboardArea !== null) {
         KeyboardGestureBubble({ bubble: this.gestureBubble, keyboardArea: this.keyboardArea })
@@ -3305,6 +4187,204 @@ struct ImePanel {
   }
 
   @Builder
+  VoiceInputOverlay() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Row()
+        .width(this.voiceGlowDiameter())
+        .height(this.voiceGlowDiameter())
+        .position({ left: this.voiceGlowLeft(), top: this.voiceGlowTop() })
+        .borderRadius(this.voiceGlowDiameter() / 2)
+        .radialGradient({
+          center: ['50%', '50%'],
+          radius: this.voiceGlowDiameter() / 2,
+          colors: [
+            [$r('app.color.voice_glow_center'), 0],
+            [$r('app.color.voice_glow_transparent'), 1]
+          ]
+        })
+        .scale({ x: this.voiceGlowScaleX(), y: this.voiceGlowScaleY() })
+
+      Path({
+        width: this.voicePanelWidth(),
+        height: this.voiceDomeHeight(),
+        commands: this.voiceDomePath()
+      })
+        .position({ left: 0, top: this.voiceDomeTop() })
+        .fill($r('app.color.bg_canvas'))
+
+      Row() {
+        VoiceWaveBars({
+          level: this.voiceLevel,
+          phase: this.voiceWavePhase,
+          active: this.voiceState === 'recording',
+          compact: false
+        })
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.Center)
+      .position({ left: 0, top: this.voiceWaveTop() })
+
+      this.VoiceActionPill('撤回输入', VOICE_ACTION_CANCEL, false)
+      this.VoiceActionPill('换行', VOICE_ACTION_NEWLINE, true)
+
+      if (this.voiceGestureAction !== VOICE_ACTION_NONE) {
+        this.VoiceActionHint()
+      }
+
+      if (!this.settings.voiceLiveOutput && this.voiceText.length > 0) {
+        Row() {
+          Text(this.voiceText)
+            .fontSize(14)
+            .lineHeight(20)
+            .fontColor($r('app.color.text_primary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textAlign(TextAlign.Center)
+        }
+        .width('100%')
+        .padding({ left: 28, right: 28 })
+        .justifyContent(FlexAlign.Center)
+        .position({ left: 0, top: this.voiceTranscriptTop() })
+      }
+
+      Row() {
+        Text(this.voiceFooterText())
+          .fontSize(12)
+          .lineHeight(VOICE_FOOTER_HEIGHT)
+          .fontColor($r('app.color.voice_footer_text'))
+          .textAlign(TextAlign.Center)
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.Center)
+      .position({ left: 0, top: this.voiceFooterTop() })
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.bg_canvas'))
+    .clip(true)
+    .hitTestBehavior(HitTestMode.None)
+    .accessibilityLevel('no')
+  }
+
+  @Builder
+  VoiceActionPill(label: string, action: string, isRight: boolean) {
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.voiceGestureAction === action) {
+        Row()
+          .width('100%')
+          .height('100%')
+          .borderRadius(this.voicePillActiveHeight(action) / 2)
+          .backgroundColor($r('app.color.bg_surface_elevated'))
+          .shadow({ radius: 16, color: '#1F000000', offsetY: 4 })
+      } else {
+        Row()
+          .width('100%')
+          .height('100%')
+          .borderRadius(this.voicePillActiveHeight(action) / 2)
+          .backgroundColor($r('app.color.voice_pill_fill'))
+      }
+      Text(label)
+        .fontSize(this.voiceGestureAction === action ? 18 : 16)
+        .lineHeight(this.voiceGestureAction === action ? 24 : 22)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.voicePillTextColor(action))
+        .textAlign(TextAlign.Center)
+    }
+    .width(this.voicePillWidth(action))
+    .height(this.voicePillActiveHeight(action))
+    .position({ left: this.voicePillLeft(isRight, action), top: this.voicePillTop(action) })
+    .rotate({ angle: this.voicePillAngle(action, isRight) })
+    .zIndex(this.voiceGestureAction === action ? 1 : 0)
+    .animation({ duration: 140, curve: Curve.EaseOut })
+  }
+
+  @Builder
+  VoiceActionHint() {
+    Text(this.voiceHintText())
+      .fontSize(12)
+      .lineHeight(VOICE_HINT_HEIGHT)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.voiceHintColor())
+      .width(VOICE_HINT_WIDTH)
+      .height(VOICE_HINT_HEIGHT)
+      .textAlign(TextAlign.Center)
+      .rotate({ angle: this.voiceHintAngle() })
+      .position({ left: this.voiceHintLeft(), top: this.voiceHintTop() })
+  }
+
+  @Builder
+  VoiceStatusBar(floating: boolean = false) {
+    if (this.voiceState === 'idle') {
+      if (floating) {
+        if (this.floatingCandidatesExpanded && this.snapshot.candidates.length > 0) {
+          this.FloatingExpandedCandidatePanel()
+        } else {
+          this.FloatingCandidateBar()
+        }
+      } else if (!this.symbolPanelMode) {
+        this.KeyboardToolbar()
+      }
+    } else {
+      Row({ space: 10 }) {
+        if (this.isVoiceCaptureState()) {
+          VoiceWaveBars({
+            level: this.voiceLevel,
+            phase: this.voiceWavePhase,
+            active: this.voiceState === 'recording',
+            compact: true
+          })
+        }
+        Text(this.voiceStatusText(floating))
+          .fontSize(14)
+          .fontColor($r('app.color.text_primary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        if (this.voiceState === VOICE_STATE_PERMISSION_DENIED) {
+          Text('取消')
+            .fontSize(13)
+            .fontColor($r('app.color.text_secondary'))
+            .onClick(() => this.controller()?.dismissVoice())
+          Text('去开启')
+            .fontSize(13)
+            .fontColor($r('app.color.brand_primary'))
+            .margin({ left: 12 })
+            .onClick(() => this.controller()?.requestVoicePermissionAgain())
+        } else if (floating || !this.isVoiceCaptureState()) {
+          Text('取消')
+            .fontSize(13)
+            .fontColor($r('app.color.brand_primary'))
+            .onClick(() => this.controller()?.dismissVoice())
+        }
+      }
+      .width('100%')
+      .height(KEYBOARD_BAR_HEIGHT)
+      .padding({ left: 12, right: 12 })
+      .alignItems(VerticalAlign.Center)
+      .backgroundColor($r('app.color.bg_surface'))
+    }
+  }
+
+  private voiceStatusText(floating: boolean = false): string {
+    if (this.voiceText.length > 0) {
+      return this.voiceText;
+    }
+    if (this.voiceState === 'connecting') {
+      return floating ? '正在连接语音识别…' : '连接中';
+    }
+    if (this.voiceState === 'finishing') {
+      return floating ? '正在完成识别…' : '完成中';
+    }
+    if (this.voiceState === 'recording') {
+      return floating ? '正在聆听 · 松开结束' : '正在倾听 松手结束';
+    }
+    if (this.voiceState === VOICE_STATE_PERMISSION_DENIED) {
+      return '未获得麦克风权限';
+    }
+    return this.voiceState === 'idle' ? '' : this.voiceState;
+  }
+
+  @Builder
   CandidateBar() {
     Stack({ alignContent: Alignment.TopStart }) {
       Row() {
@@ -3540,6 +4620,11 @@ struct ImePanel {
         KeyCap({
           label: '空格',
           icon: $r('app.media.ic_space_line'),
+          longPressActionEnabled: true,
+          onLongPressStart: () => this.beginVoiceGesture(),
+          onLongPressMove: (x: number, y: number) => this.updateVoiceGesture(x, y),
+          onLongPressEnd: (x: number, y: number) => this.finishVoiceGesture(x, y),
+          onLongPressCancel: () => this.cancelVoiceGesture(),
           onTap: () => {
             const controller = this.controller();
             if (controller !== null) {
@@ -3577,10 +4662,11 @@ struct ImePanel {
           }
         }).layoutWeight(1.2)
         KeyCap({
-          label: this.phraseEditorField.length > 0
+          label: this.phraseEditorField.length > 0 || this.voiceHotwordsEditing
             ? '完成'
             : (this.enterActionLabel.length > 0 ? this.enterActionLabel : '回车'),
-          icon: this.phraseEditorField.length > 0 || this.enterActionLabel.length > 0
+          icon: this.phraseEditorField.length > 0 || this.voiceHotwordsEditing ||
+            this.enterActionLabel.length > 0
             ? undefined : $r('app.media.ic_return_line'),
           fontSize: FUNCTION_KEY_FONT_SIZE,
           accent: true,
@@ -3943,6 +5029,11 @@ struct ImePanel {
         KeyCap({
           label: '空格',
           icon: $r('app.media.ic_space_line'),
+          longPressActionEnabled: true,
+          onLongPressStart: () => this.beginVoiceGesture(),
+          onLongPressMove: (x: number, y: number) => this.updateVoiceGesture(x, y),
+          onLongPressEnd: (x: number, y: number) => this.finishVoiceGesture(x, y),
+          onLongPressCancel: () => this.cancelVoiceGesture(),
           onTap: () => {
             const controller = this.controller();
             if (controller !== null) {
@@ -4179,6 +5270,11 @@ struct ImePanel {
         KeyCap({
           label: '空格',
           icon: $r('app.media.ic_space_line'),
+          longPressActionEnabled: true,
+          onLongPressStart: () => this.beginVoiceGesture(),
+          onLongPressMove: (x: number, y: number) => this.updateVoiceGesture(x, y),
+          onLongPressEnd: (x: number, y: number) => this.finishVoiceGesture(x, y),
+          onLongPressCancel: () => this.cancelVoiceGesture(),
           onTap: () => {
             const controller = this.controller();
             if (controller !== null) {
@@ -4380,7 +5476,9 @@ struct ImePanel {
   @Builder
   CandidateWindow() {
     Column() {
-      if (this.floatingCandidatesExpanded && this.snapshot.candidates.length > 0) {
+      if (this.voiceState !== 'idle') {
+        this.VoiceStatusBar(true)
+      } else if (this.floatingCandidatesExpanded && this.snapshot.candidates.length > 0) {
         this.FloatingExpandedCandidatePanel()
       } else {
         this.FloatingCandidateBar()
@@ -4754,6 +5852,76 @@ struct ImePanel {
           }
           .width('100%')
           .padding({ top: 8, bottom: 8 })
+          .backgroundColor($r('app.color.bg_surface'))
+          .borderRadius(16)
+        }
+        .width('100%')
+
+        Column({ space: 8 }) {
+          Text('语音输入')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+            .padding({ left: 16, right: 16 })
+          Column({ space: 8 }) {
+            Text('长按空格键或物理键盘左 Alt 说话；空格录音时可滑向「撤回输入」或「换行」')
+              .fontSize(12)
+              .fontColor($r('app.color.text_secondary'))
+            SettingSwitchRow({
+              title: '实时输出',
+              subtitle: '开启后软键盘边说边写入编辑框；关闭时松手后上屏。外接键盘在悬浮胶囊内实时预览，松手后上屏',
+              isOn: this.settings.voiceLiveOutput,
+              onToggle: (value: boolean) => this.updateBoolean('voiceLiveOutput', value)
+            })
+            Text(this.voiceKeySaved ? 'API Key 已保存，点此更换' : '点此输入 API Key')
+              .fontSize(14)
+              .fontColor($r('app.color.brand_primary'))
+              .onClick(() => this.beginVoiceKeyEntry())
+            Text(this.voiceHotwords.length > 0
+              ? `语音热词：${this.voiceHotwords.join('、')}`
+              : '语音热词：未配置')
+              .fontSize(12)
+              .fontColor($r('app.color.text_secondary'))
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Row({ space: 16 }) {
+              Text(this.voiceHotwords.length > 0 ? '修改语音热词' : '设置语音热词')
+                .fontSize(14)
+                .fontColor($r('app.color.brand_primary'))
+                .onClick(() => this.beginVoiceHotwordsEntry())
+              if (this.voiceHotwords.length > 0) {
+                Text('清除热词')
+                  .fontSize(14)
+                  .fontColor($r('app.color.text_danger'))
+                  .onClick(() => { this.clearVoiceHotwords(); })
+              }
+            }
+            Text('如何获取火山引擎 API Key ›')
+              .fontSize(14)
+              .fontColor($r('app.color.brand_primary'))
+              .onClick(() => { this.voiceKeyGuideVisible = true; })
+            Row({ space: 16 }) {
+              Text('清除')
+                .fontColor($r('app.color.text_danger'))
+                .onClick(() => {
+                  this.controller()?.saveVoiceApiKey('').then(() => {
+                    this.voiceKeyDraft = '';
+                    this.voiceKeyMessage = '已清除';
+                  }).catch(() => { this.voiceKeyMessage = '清除失败'; });
+                })
+            }
+            Text(this.voiceHotwordsMessage.length > 0
+              ? this.voiceHotwordsMessage
+              : '语音热词用于改善人名、品牌和专业术语的近音误识别')
+              .fontSize(12)
+              .fontColor($r('app.color.text_secondary'))
+            Text(this.voiceKeyMessage.length > 0 ? this.voiceKeyMessage :
+              '使用高准确率识别；录音需在系统中开启完整体验模式，并授予麦克风权限')
+              .fontSize(12)
+              .fontColor($r('app.color.text_secondary'))
+          }
+          .padding(16)
           .backgroundColor($r('app.color.bg_surface'))
           .borderRadius(16)
         }

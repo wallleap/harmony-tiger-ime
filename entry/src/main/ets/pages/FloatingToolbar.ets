@@ -9,13 +9,20 @@ import {
   FLOATING_TOOLBAR_PC_WIDTH,
   FLOATING_TOOLBAR_WIDTH,
   SnapshotView,
-  STORAGE_IS_2IN1
+  STORAGE_IS_2IN1,
+  STORAGE_VOICE_LEVEL,
+  STORAGE_VOICE_STATE,
+  STORAGE_VOICE_TEXT
 } from '../inputmethod/ImeTypes';
 
 const FLOATING_TOOLBAR_ITEM_WIDTH = 42;
 const FLOATING_TOOLBAR_SIDE_PADDING = 4;
 const FLOATING_TOOLBAR_ICON_SIZE = 22;
 const FLOATING_TOOLBAR_APP_ICON_SIZE = 30;
+const FLOATING_VOICE_CAPSULE_WIDTH = 152;
+const FLOATING_VOICE_CAPSULE_PC_WIDTH = 186;
+const FLOATING_VOICE_CAPSULE_WIDE_WIDTH = 236;
+const TOOLBAR_VOICE_WAVE_INDICES: number[] = [0, 1, 2, 3, 4, 5, 6];
 
 let toolbarHapticFailureLogged = false;
 
@@ -81,13 +88,74 @@ struct ToolbarIcon {
   }
 }
 
+@Component
+struct ToolbarVoiceWave {
+  @Prop level: number = 0;
+  @Prop phase: number = 0;
+  @Prop active: boolean = false;
+
+  private normalizedLevel(): number {
+    return Math.max(0, Math.min(1, this.level));
+  }
+
+  private barHeight(index: number): number {
+    const minimum = 3;
+    if (!this.active || this.normalizedLevel() < 0.015) {
+      return minimum;
+    }
+    const center = (TOOLBAR_VOICE_WAVE_INDICES.length - 1) / 2;
+    const distance = Math.abs(index - center) / Math.max(1, center);
+    const centerWeight = 1 - distance * 0.48;
+    const waveA = 0.5 + 0.5 * Math.sin(this.phase + index * 0.86);
+    const waveB = 0.5 + 0.5 * Math.sin(this.phase * 0.64 - index * 0.43 + 1.1);
+    const movement = 0.26 + 0.74 * (waveA * 0.64 + waveB * 0.36);
+    const energy = Math.max(0, Math.min(1,
+      Math.sqrt(this.normalizedLevel()) * centerWeight * movement));
+    return minimum + 27 * energy;
+  }
+
+  private barOpacity(): number {
+    if (!this.active) {
+      return 0.34;
+    }
+    return 0.5 + 0.5 * Math.min(1, this.normalizedLevel() * 2.6);
+  }
+
+  build() {
+    Row({ space: 3 }) {
+      ForEach(TOOLBAR_VOICE_WAVE_INDICES, (index: number) => {
+        Row()
+          .width(3)
+          .height(this.barHeight(index))
+          .borderRadius(1.5)
+          .linearGradient({
+            direction: GradientDirection.Bottom,
+            colors: [[$r('app.color.brand_gradient_start'), 0],
+              [$r('app.color.brand_gradient_end'), 1]]
+          })
+          .opacity(this.barOpacity())
+          .animation({ duration: 70, curve: Curve.EaseOut })
+      }, (index: number) => index.toString())
+    }
+    .width(39)
+    .height(30)
+    .alignItems(VerticalAlign.Center)
+    .justifyContent(FlexAlign.Center)
+  }
+}
+
 @Entry
 @Component
 struct FloatingToolbar {
   @StorageLink('imeSnapshot') snapshot: SnapshotView = EMPTY_SNAPSHOT;
   @StorageProp(STORAGE_IS_2IN1) is2in1: boolean = false;
+  @StorageLink(STORAGE_VOICE_STATE) @Watch('onVoiceStateChanged') voiceState: string = 'idle';
+  @StorageLink(STORAGE_VOICE_LEVEL) voiceLevel: number = 0;
+  @StorageLink(STORAGE_VOICE_TEXT) voiceText: string = '';
   @State darkSkin: boolean = false;
+  @State voiceWavePhase: number = 0;
   private activeTouchId: number = -1;
+  private voiceWaveTimer: number = -1;
   private darkModeListener?: mediaquery.MediaQueryListener;
   private readonly onDarkModeChanged = (result: mediaquery.MediaQueryResult): void => {
     this.darkSkin = result.matches;
@@ -98,11 +166,95 @@ struct FloatingToolbar {
     this.darkSkin = listener.matches;
     listener.on('change', this.onDarkModeChanged);
     this.darkModeListener = listener;
+    if (this.voiceState === 'recording') {
+      this.startVoiceWaveTimer();
+    }
   }
 
   aboutToDisappear(): void {
     this.darkModeListener?.off('change', this.onDarkModeChanged);
     this.darkModeListener = undefined;
+    this.stopVoiceWaveTimer();
+  }
+
+  onVoiceStateChanged(): void {
+    if (this.voiceState === 'recording') {
+      this.startVoiceWaveTimer();
+    } else {
+      this.stopVoiceWaveTimer();
+      this.voiceWavePhase = 0;
+    }
+  }
+
+  private startVoiceWaveTimer(): void {
+    if (this.voiceWaveTimer >= 0) {
+      return;
+    }
+    this.voiceWaveTimer = setInterval(() => {
+      if (this.voiceState !== 'recording') {
+        this.stopVoiceWaveTimer();
+        return;
+      }
+      const next = this.voiceWavePhase + 0.38;
+      this.voiceWavePhase = next >= 6.2831853 ? next - 6.2831853 : next;
+    }, 55);
+  }
+
+  private stopVoiceWaveTimer(): void {
+    if (this.voiceWaveTimer >= 0) {
+      clearInterval(this.voiceWaveTimer);
+      this.voiceWaveTimer = -1;
+    }
+  }
+
+  private isVoiceCaptureState(): boolean {
+    return this.voiceState === 'connecting' || this.voiceState === 'recording' ||
+      this.voiceState === 'finishing';
+  }
+
+  private showVoiceCapsule(): boolean {
+    return this.isVoiceCaptureState();
+  }
+
+  private voiceCapsuleTitle(): string {
+    if (this.voiceState === 'connecting') {
+      return '连接中';
+    }
+    if (this.voiceState === 'finishing') {
+      return '完成中';
+    }
+    return '聆听中';
+  }
+
+  private voiceCapsuleHint(): string {
+    if (this.voiceState === 'connecting') {
+      return '按住 Alt';
+    }
+    if (this.voiceState === 'finishing') {
+      return '请稍候';
+    }
+    return '松开 Alt 结束';
+  }
+
+  private voiceCapsuleSnippet(): string {
+    const text = this.voiceText.replace(/\s+/g, ' ').trim();
+    if (text.length === 0) {
+      return '';
+    }
+    const limit = this.is2in1 ? 8 : 12;
+    return text.length > limit ? `…${text.slice(text.length - limit)}` : text;
+  }
+
+  private voiceCapsuleTitleText(): string {
+    const snippet = this.voiceCapsuleSnippet();
+    return snippet.length > 0 ? snippet : this.voiceCapsuleTitle();
+  }
+
+  private voiceCapsuleWidth(): number {
+    if (this.voiceCapsuleSnippet().length === 0) {
+      return FLOATING_VOICE_CAPSULE_WIDTH;
+    }
+    return this.is2in1 ? FLOATING_VOICE_CAPSULE_PC_WIDTH : FLOATING_VOICE_CAPSULE_WIDE_WIDTH;
   }
 
   private controller(): ImeController | null {
@@ -211,76 +363,130 @@ struct FloatingToolbar {
     })
   }
 
+  @Builder
+  VoiceCapsule() {
+    Row({ space: 8 }) {
+      ToolbarVoiceWave({
+        level: this.voiceLevel,
+        phase: this.voiceWavePhase,
+        active: this.voiceState === 'recording'
+      })
+      Column({ space: 1 }) {
+        Text(this.voiceCapsuleTitleText())
+          .fontSize(13)
+          .lineHeight(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+        Text(this.voiceCapsuleHint())
+          .fontSize(10)
+          .lineHeight(14)
+          .fontColor($r('app.color.text_secondary'))
+          .maxLines(1)
+          .width('100%')
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      .justifyContent(FlexAlign.Center)
+    }
+    .width(this.voiceCapsuleWidth())
+    .height(FLOATING_TOOLBAR_HEIGHT)
+    .padding({ left: 14, right: 14 })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .animation({ duration: 140, curve: Curve.EaseOut })
+    .backgroundColor($r('app.color.bg_surface'))
+    .linearGradient({
+      angle: 90,
+      colors: [[$r('app.color.bg_surface'), 0], [$r('app.color.brand_soft'), 1]]
+    })
+    .borderRadius(FLOATING_TOOLBAR_HEIGHT / 2)
+    .border({ width: 1, color: $r('app.color.brand_muted') })
+    .shadow({ radius: 10, color: '#1A000000', offsetY: 2 })
+    .onTouch((event: TouchEvent) => {
+      this.handleToolbarTouch(event);
+    })
+    .accessibilityText(this.voiceCapsuleSnippet().length > 0
+      ? `${this.voiceCapsuleSnippet()}，${this.voiceCapsuleHint()}`
+      : `${this.voiceCapsuleTitle()}，${this.voiceCapsuleHint()}`)
+  }
+
   build() {
     Row() {
-      Row() {
+      if (this.showVoiceCapsule()) {
+        this.VoiceCapsule()
+      } else {
         Row() {
-          Image($r('app.media.foreground'))
-            .width(FLOATING_TOOLBAR_APP_ICON_SIZE)
-            .height(FLOATING_TOOLBAR_APP_ICON_SIZE)
-            .objectFit(ImageFit.Contain)
-            .accessibilityLevel('no')
-        }
-        .width(FLOATING_TOOLBAR_ITEM_WIDTH)
-        .height(FLOATING_TOOLBAR_HEIGHT)
-        .justifyContent(FlexAlign.Center)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        .accessibilityText('虎码设置')
-        .onClick(() => {
-          triggerToolbarHaptic();
-          this.openSettings();
-        })
-
-        Row()
-          .width(1)
-          .height(20)
-          .backgroundColor($r('app.color.divider'))
-
-        Row() {
-          Text(this.snapshot.chinese ? '中' : '英')
-            .fontSize(18)
-            .lineHeight(24)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_primary'))
-        }
-        .width(FLOATING_TOOLBAR_ITEM_WIDTH)
-        .height(FLOATING_TOOLBAR_HEIGHT)
-        .justifyContent(FlexAlign.Center)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        .accessibilityText(this.snapshot.chinese ? '切换到英文' : '切换到中文')
-        .onClick(() => {
-          triggerToolbarHaptic();
-          this.toggleChinese();
-        })
-
-        if (!this.is2in1) {
-          this.ToolbarAction($r('app.media.ic_symbols_line'), '符号', () => {
-            this.openSymbols();
+          Row() {
+            Image($r('app.media.foreground'))
+              .width(FLOATING_TOOLBAR_APP_ICON_SIZE)
+              .height(FLOATING_TOOLBAR_APP_ICON_SIZE)
+              .objectFit(ImageFit.Contain)
+              .accessibilityLevel('no')
+          }
+          .width(FLOATING_TOOLBAR_ITEM_WIDTH)
+          .height(FLOATING_TOOLBAR_HEIGHT)
+          .justifyContent(FlexAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+          .accessibilityText('虎码设置')
+          .onClick(() => {
+            triggerToolbarHaptic();
+            this.openSettings();
           })
-        }
-        this.ToolbarAction($r('app.media.ic_emoji_line'), '表情', () => {
-          this.openEmoji();
-        })
-        this.ToolbarAction($r('app.media.ic_clipboard_line'), '剪贴板', () => {
-          this.openClipboard();
-        })
-        if (!this.is2in1) {
-          this.ToolbarAction($r('app.media.ic_keyboard_line'), '显示软键盘', () => {
-            this.showSoftKeyboard();
+
+          Row()
+            .width(1)
+            .height(20)
+            .backgroundColor($r('app.color.divider'))
+
+          Row() {
+            Text(this.snapshot.chinese ? '中' : '英')
+              .fontSize(18)
+              .lineHeight(24)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_primary'))
+          }
+          .width(FLOATING_TOOLBAR_ITEM_WIDTH)
+          .height(FLOATING_TOOLBAR_HEIGHT)
+          .justifyContent(FlexAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+          .accessibilityText(this.snapshot.chinese ? '切换到英文' : '切换到中文')
+          .onClick(() => {
+            triggerToolbarHaptic();
+            this.toggleChinese();
           })
+
+          if (!this.is2in1) {
+            this.ToolbarAction($r('app.media.ic_symbols_line'), '符号', () => {
+              this.openSymbols();
+            })
+          }
+          this.ToolbarAction($r('app.media.ic_emoji_line'), '表情', () => {
+            this.openEmoji();
+          })
+          this.ToolbarAction($r('app.media.ic_clipboard_line'), '剪贴板', () => {
+            this.openClipboard();
+          })
+          if (!this.is2in1) {
+            this.ToolbarAction($r('app.media.ic_keyboard_line'), '显示软键盘', () => {
+              this.showSoftKeyboard();
+            })
+          }
         }
+        .width(this.is2in1 ? FLOATING_TOOLBAR_PC_WIDTH : FLOATING_TOOLBAR_WIDTH)
+        .height(FLOATING_TOOLBAR_HEIGHT)
+        .padding({ left: FLOATING_TOOLBAR_SIDE_PADDING, right: FLOATING_TOOLBAR_SIDE_PADDING })
+        .alignItems(VerticalAlign.Center)
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(FLOATING_TOOLBAR_HEIGHT / 2)
+        .border({ width: 1, color: $r('app.color.divider') })
+        .shadow({ radius: 10, color: '#1A000000', offsetY: 2 })
+        .onTouch((event: TouchEvent) => {
+          this.handleToolbarTouch(event);
+        })
       }
-      .width(this.is2in1 ? FLOATING_TOOLBAR_PC_WIDTH : FLOATING_TOOLBAR_WIDTH)
-      .height(FLOATING_TOOLBAR_HEIGHT)
-      .padding({ left: FLOATING_TOOLBAR_SIDE_PADDING, right: FLOATING_TOOLBAR_SIDE_PADDING })
-      .alignItems(VerticalAlign.Center)
-      .backgroundColor($r('app.color.bg_surface'))
-      .borderRadius(FLOATING_TOOLBAR_HEIGHT / 2)
-      .border({ width: 1, color: $r('app.color.divider') })
-      .shadow({ radius: 10, color: '#1A000000', offsetY: 2 })
-      .onTouch((event: TouchEvent) => {
-        this.handleToolbarTouch(event);
-      })
     }
     .width('100%')
     .height('100%')

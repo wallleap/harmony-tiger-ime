@@ -12,6 +12,13 @@ export const STORAGE_SCHEME_NAME: string = 'imeSchemeName';
 export const STORAGE_IS_2IN1: string = 'imeIs2in1';
 export const STORAGE_HAS_PHYSICAL_KEYBOARD: string = 'imeHasPhysicalKeyboard';
 export const STORAGE_TEMPORARY_SOFT_KEYBOARD: string = 'imeTemporarySoftKeyboard';
+export const STORAGE_VOICE_TEXT: string = 'imeVoiceText';
+export const STORAGE_VOICE_STATE: string = 'imeVoiceState';
+export const STORAGE_VOICE_KEY_SAVED: string = 'imeVoiceKeySaved';
+export const STORAGE_VOICE_OPEN_KEY_ENTRY: string = 'imeVoiceOpenKeyEntry';
+export const STORAGE_VOICE_HOTWORDS: string = 'imeVoiceHotwords';
+export const STORAGE_VOICE_LEVEL: string = 'imeVoiceLevel';
+export const VOICE_STATE_PERMISSION_DENIED: string = 'permission_denied';
 export const STORAGE_SOFT_SHIFT: string = 'imeSoftShift';
 export const STORAGE_SHIFT_LOCKED: string = 'imeShiftLocked';
 export const STORAGE_PRIVATE_INPUT: string = 'imePrivateInput';
@@ -72,6 +79,7 @@ export interface ImeSettings {
   englishPunctuation: boolean;
   showComment: boolean;
   embedCode: boolean;
+  voiceLiveOutput: boolean;
   tabClear: boolean;
   clearOnNoCode: boolean;
   mixedInput: boolean;
@@ -138,6 +146,7 @@ export const DEFAULT_SETTINGS: ImeSettings = {
   englishPunctuation: false,
   showComment: true,
   embedCode: false,
+  voiceLiveOutput: false,
   tabClear: true,
   clearOnNoCode: true,
   mixedInput: false,
@@ -206,6 +215,7 @@ export function cloneSettings(source: ImeSettings): ImeSettings {
     englishPunctuation: source.englishPunctuation,
     showComment: source.showComment,
     embedCode: source.embedCode,
+    voiceLiveOutput: source.voiceLiveOutput,
     tabClear: source.tabClear,
     clearOnNoCode: source.clearOnNoCode,
     mixedInput: source.mixedInput,
@@ -231,6 +241,7 @@ export function normalizeSettings(input: ImeSettings): ImeSettings {
     englishPunctuation: input.englishPunctuation === true,
     showComment: input.showComment === true,
     embedCode: input.embedCode === true,
+    voiceLiveOutput: input.voiceLiveOutput === true,
     tabClear: input.tabClear === true,
     clearOnNoCode: input.clearOnNoCode === true,
     mixedInput: input.mixedInput === true,

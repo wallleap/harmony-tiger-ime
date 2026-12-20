@@ -27,6 +27,10 @@
     {
       "name": "reason_read_pasteboard",
       "value": "用于读取剪贴板内容，提供剪贴板历史与快捷粘贴"
+    },
+    {
+      "name": "reason_microphone",
+      "value": "按住空格键或左 Alt 时录音，用于语音输入"
     }
   ]
 }
