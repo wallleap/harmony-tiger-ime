@@ -71,6 +71,7 @@ export interface ImeSettings {
   shiftToggle: boolean;
   englishPunctuation: boolean;
   showComment: boolean;
+  embedCode: boolean;
   tabClear: boolean;
   clearOnNoCode: boolean;
   mixedInput: boolean;
@@ -136,6 +137,7 @@ export const DEFAULT_SETTINGS: ImeSettings = {
   shiftToggle: true,
   englishPunctuation: false,
   showComment: true,
+  embedCode: false,
   tabClear: true,
   clearOnNoCode: true,
   mixedInput: false,
@@ -203,6 +205,7 @@ export function cloneSettings(source: ImeSettings): ImeSettings {
     shiftToggle: source.shiftToggle,
     englishPunctuation: source.englishPunctuation,
     showComment: source.showComment,
+    embedCode: source.embedCode,
     tabClear: source.tabClear,
     clearOnNoCode: source.clearOnNoCode,
     mixedInput: source.mixedInput,
@@ -227,6 +230,7 @@ export function normalizeSettings(input: ImeSettings): ImeSettings {
     shiftToggle: input.shiftToggle === true,
     englishPunctuation: input.englishPunctuation === true,
     showComment: input.showComment === true,
+    embedCode: input.embedCode === true,
     tabClear: input.tabClear === true,
     clearOnNoCode: input.clearOnNoCode === true,
     mixedInput: input.mixedInput === true,

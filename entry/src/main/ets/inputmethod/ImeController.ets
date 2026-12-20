@@ -1197,6 +1197,8 @@ export class ImeController {
       next.englishPunctuation = value;
     } else if (name === 'showComment') {
       next.showComment = value;
+    } else if (name === 'embedCode') {
+      next.embedCode = value;
     } else if (name === 'tabClear') {
       next.tabClear = value;
     } else if (name === 'clearOnNoCode') {
@@ -1579,6 +1581,7 @@ export class ImeController {
   }
 
   private applySettings(next: ImeSettings): void {
+    const embedCodeChanged = next.embedCode !== this.settings.embedCode;
     this.settings = normalizeSettings(next);
     try {
       this.settingsStore.save(this.settings);
@@ -1589,6 +1592,11 @@ export class ImeController {
     this.applyNativeSettings();
     if (this.handle > 0) {
       const view = this.readSnapshotView();
+      if (embedCodeChanged) {
+        const preview = this.settings.embedCode && view.raw.length > 0
+          ? (view.surface.length > 0 ? view.surface : view.raw) : '';
+        this.updateEditorPreview('', preview);
+      }
       this.publishSnapshot(view);
     }
   }
@@ -2125,7 +2133,7 @@ export class ImeController {
   }
 
   private applyEditorState(commit: string, view: SnapshotView, updateEditor: boolean): void {
-    const nextPreview = view.raw.length > 0
+    const nextPreview = this.settings.embedCode && view.raw.length > 0
       ? (view.surface.length > 0 ? view.surface : view.raw)
       : '';
     if (updateEditor) {

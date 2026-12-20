@@ -4708,6 +4708,18 @@ struct ImePanel {
               .strokeWidth(1)
               .margin({ left: 16, right: 16 })
             SettingSwitchRow({
+              title: '嵌入编码',
+              subtitle: '将未提交的编码显示在编辑框中',
+              isOn: this.settings.embedCode,
+              onToggle: (value: boolean) => {
+                this.updateBoolean('embedCode', value);
+              }
+            })
+            Divider()
+              .color($r('app.color.divider'))
+              .strokeWidth(1)
+              .margin({ left: 16, right: 16 })
+            SettingSwitchRow({
               title: 'Tab 清空编码',
               subtitle: '无候选时按 Tab 清空当前编码',
               isOn: this.settings.tabClear,
