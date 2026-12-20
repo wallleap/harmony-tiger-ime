@@ -1088,7 +1088,7 @@ export class ImeController {
 
   setPanelView(view: string): void {
     if (view !== 'keyboard' && view !== 'candidate' && view !== 'settings' &&
-      view !== 'model' && view !== 'learning') {
+      view !== 'model' && view !== 'learning' && !this.isSettingsGroupView(view)) {
       return;
     }
     if (view !== this.panelView) {
@@ -1292,6 +1292,10 @@ export class ImeController {
   }
 
   backPanelView(): boolean {
+    if (this.isSettingsGroupView(this.panelView)) {
+      this.setPanelView('settings');
+      return true;
+    }
     if (this.panelView === 'model' || this.panelView === 'learning') {
       const returnView = this.panelReturnView === 'keyboard' ||
         this.panelReturnView === 'candidate' || this.panelReturnView === 'settings'
@@ -1311,6 +1315,24 @@ export class ImeController {
       return true;
     }
     return false;
+  }
+
+  openMainApp(): void {
+    const want: Want = {
+      bundleName: bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).name,
+      abilityName: 'EntryAbility',
+      parameters: { openMainPage: true }
+    };
+    this.context.startAbility(want).catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'launch main app failed: %{public}s', errorText(error));
+    });
+  }
+
+  private isSettingsGroupView(view: string): boolean {
+    return view === 'settingsScheme' || view === 'settingsCandidate' ||
+      view === 'settingsBehavior' || view === 'settingsVoice' ||
+      view === 'settingsSentence';
   }
 
   setSettingBoolean(name: string, value: boolean): void {
@@ -3157,7 +3179,8 @@ export class ImeController {
   }
 
   private isManagementView(): boolean {
-    return this.panelView === 'settings' || this.panelView === 'model' || this.panelView === 'learning';
+    return this.panelView === 'settings' || this.panelView === 'model' ||
+      this.panelView === 'learning' || this.isSettingsGroupView(this.panelView);
   }
 
   private applySystemPanelAppearance(): void {

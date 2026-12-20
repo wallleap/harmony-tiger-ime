@@ -191,6 +191,27 @@ const KEYBOARD_SHORTCUTS: KeyboardShortcut[] = [
   { id: 'learning', label: '学习管理', icon: $r('app.media.ic_learning_line') }
 ];
 
+interface SettingsEntry {
+  id: string;
+  label: string;
+  icon: Resource;
+}
+
+const SETTINGS_GRID_COLUMNS = 4;
+const SETTINGS_GRID_GAP = 10;
+const SETTINGS_ENTRY_HEIGHT = 86;
+
+const SETTINGS_ENTRIES: SettingsEntry[] = [
+  { id: 'settingsScheme', label: '输入方案', icon: $r('app.media.ic_keyboard_line') },
+  { id: 'settingsCandidate', label: '输入与候选', icon: $r('app.media.ic_candidate_line') },
+  { id: 'settingsBehavior', label: '输入行为', icon: $r('app.media.ic_behavior_line') },
+  { id: 'settingsVoice', label: '语音输入', icon: $r('app.media.ic_voice_line') },
+  { id: 'settingsSentence', label: '整句输入', icon: $r('app.media.ic_sentence_line') },
+  { id: 'model', label: '模型管理', icon: $r('app.media.ic_model_line') },
+  { id: 'learning', label: '学习管理', icon: $r('app.media.ic_learning_line') },
+  { id: 'mainApp', label: '更多设置', icon: $r('app.media.ic_settings_line') }
+];
+
 interface CandidateSwipeStart {
   x: number;
   y: number;
@@ -1601,7 +1622,7 @@ struct ImePanel {
 
   onPanelViewChanged(): void {
     const returningToSettings = this.panelView === 'settings' &&
-      (this.previousPanelView === 'model' || this.previousPanelView === 'learning');
+      this.isSettingsDetailView(this.previousPanelView);
     this.previousPanelView = this.panelView;
     if (returningToSettings && this.settingsScrollOffset > 0) {
       this.settingsScrollRestoreOffset = this.settingsScrollOffset;
@@ -1691,7 +1712,13 @@ struct ImePanel {
   }
 
   private isManagementView(): boolean {
-    return this.panelView === 'settings' || this.panelView === 'model' || this.panelView === 'learning';
+    return this.panelView === 'settings' || this.isSettingsDetailView(this.panelView);
+  }
+
+  private isSettingsDetailView(view: string): boolean {
+    return view === 'model' || view === 'learning' || view === 'settingsScheme' ||
+      view === 'settingsCandidate' || view === 'settingsBehavior' ||
+      view === 'settingsVoice' || view === 'settingsSentence';
   }
 
   private isCandidateWindowActive(): boolean {
@@ -2138,6 +2165,21 @@ struct ImePanel {
   }
 
   private pageTitle(): string {
+    if (this.panelView === 'settingsScheme') {
+      return '输入方案';
+    }
+    if (this.panelView === 'settingsCandidate') {
+      return '输入与候选';
+    }
+    if (this.panelView === 'settingsBehavior') {
+      return '输入行为';
+    }
+    if (this.panelView === 'settingsVoice') {
+      return '语音输入';
+    }
+    if (this.panelView === 'settingsSentence') {
+      return '整句输入';
+    }
     if (this.panelView === 'model') {
       return '模型管理';
     }
@@ -2240,6 +2282,22 @@ struct ImePanel {
     if (controller !== null) {
       controller.setPanelView(view);
     }
+  }
+
+  private settingsEntryRows(): SettingsEntry[][] {
+    const rows: SettingsEntry[][] = [];
+    for (let index = 0; index < SETTINGS_ENTRIES.length; index += SETTINGS_GRID_COLUMNS) {
+      rows.push(SETTINGS_ENTRIES.slice(index, index + SETTINGS_GRID_COLUMNS));
+    }
+    return rows;
+  }
+
+  private openSettingsEntry(id: string): void {
+    if (id === 'mainApp') {
+      this.controller()?.openMainApp();
+      return;
+    }
+    this.openPanel(id);
   }
 
   private openClipboardPanel(): void {
@@ -5937,6 +5995,16 @@ struct ImePanel {
         this.ModelManagementView()
       } else if (this.panelView === 'learning') {
         this.LearningManagementView()
+      } else if (this.panelView === 'settingsScheme') {
+        this.SettingsSchemeView()
+      } else if (this.panelView === 'settingsCandidate') {
+        this.SettingsCandidateView()
+      } else if (this.panelView === 'settingsBehavior') {
+        this.SettingsBehaviorView()
+      } else if (this.panelView === 'settingsVoice') {
+        this.SettingsVoiceView()
+      } else if (this.panelView === 'settingsSentence') {
+        this.SettingsSentenceView()
       } else {
         this.SettingsView()
       }
@@ -5947,504 +6015,46 @@ struct ImePanel {
   }
 
   @Builder
+  SettingsEntryTile(entry: SettingsEntry) {
+    Column({ space: 8 }) {
+      KeyboardIcon({
+        icon: entry.icon,
+        tint: $r('app.color.text_primary'),
+        iconSize: 24
+      })
+      Text(entry.label)
+        .fontSize(12)
+        .lineHeight(18)
+        .fontColor($r('app.color.text_secondary'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .layoutWeight(1)
+    .height(SETTINGS_ENTRY_HEIGHT)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .backgroundColor($r('app.color.bg_surface'))
+    .borderRadius(16)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+    .accessibilityText(entry.label)
+    .onClick(() => {
+      this.openSettingsEntry(entry.id);
+    })
+  }
+
+  @Builder
   SettingsView() {
     Scroll(this.settingsScroller) {
       Column({ space: 16 }) {
-        Column({ space: 8 }) {
-          Text('输入方案')
-            .fontSize(14)
-            .lineHeight(21)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_secondary'))
-            .width('100%')
-            .padding({ left: 16, right: 16 })
-
-          Column() {
-            ForEach(IME_SCHEMES, (scheme: ImeScheme, index: number) => {
-              Row({ space: 12 }) {
-                Column({ space: 4 }) {
-                  Text(scheme.name)
-                    .fontSize(16)
-                    .lineHeight(24)
-                    .fontColor($r('app.color.text_primary'))
-                  Text(scheme.description)
-                    .fontSize(12)
-                    .lineHeight(18)
-                    .fontColor($r('app.color.text_secondary'))
-                }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start)
-
-                if (this.settings.schemeId === scheme.id) {
-                  KeyboardIcon({
-                    icon: $r('app.media.ic_check_line'),
-                    tint: $r('app.color.brand_primary'),
-                    iconSize: 20
-                  })
-                }
-              }
-              .width('100%')
-              .constraintSize({ minHeight: 56 })
-              .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-              .alignItems(VerticalAlign.Center)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
-              .accessibilityText(`切换到${scheme.name}`)
-              .onClick(() => {
-                this.selectScheme(scheme.id);
-              })
-
-              if (index < IME_SCHEMES.length - 1) {
-                Divider()
-                  .color($r('app.color.divider'))
-                  .strokeWidth(1)
-                  .margin({ left: 16, right: 16 })
-              }
-            }, (scheme: ImeScheme) => scheme.id)
-          }
-          .width('100%')
-          .backgroundColor($r('app.color.bg_surface'))
-          .borderRadius(16)
-
-          if (this.schemeSwitchNotice.length > 0) {
-            Text(this.schemeSwitchNotice)
-              .fontSize(12)
-              .lineHeight(18)
-              .fontColor($r('app.color.text_danger'))
-              .width('100%')
-              .padding({ left: 16, right: 16 })
-          }
-        }
-        .width('100%')
-
-        Column({ space: 8 }) {
-          Text('输入与候选')
-            .fontSize(14)
-            .lineHeight(21)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_secondary'))
-            .width('100%')
-            .padding({ left: 16, right: 16 })
-
-          Column() {
-            Row({ space: 8 }) {
-              Column({ space: 4 }) {
-                Text('最大码长')
-                  .fontSize(16)
-                  .lineHeight(24)
-                  .fontColor($r('app.color.text_primary'))
-                Text('编码达到该长度后参与整句输入')
-                  .fontSize(12)
-                  .lineHeight(18)
-                  .fontColor($r('app.color.text_secondary'))
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-
-              Text('−')
-                .fontSize(20)
-                .lineHeight(30)
-                .fontColor(this.canAdjustNumber(this.settings.maxCodeLength, -1, 1, 16)
-                  ? $r('app.color.text_primary')
-                  : $r('app.color.text_disabled'))
-                .width(40)
-                .height(40)
-                .textAlign(TextAlign.Center)
-                .backgroundColor(this.canAdjustNumber(this.settings.maxCodeLength, -1, 1, 16)
-                  ? $r('app.color.bg_surface_nested')
-                  : $r('app.color.bg_disabled'))
-                .borderRadius(12)
-                .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
-                .enabled(this.canAdjustNumber(this.settings.maxCodeLength, -1, 1, 16))
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-                .accessibilityText('减少最大码长')
-                .onClick(() => {
-                  this.updateNumber('maxCodeLength', this.settings.maxCodeLength, -1, 1, 16);
-                })
-              Text(`${this.settings.maxCodeLength}`)
-                .fontSize(16)
-                .lineHeight(24)
-                .fontColor($r('app.color.text_primary'))
-                .width(32)
-                .textAlign(TextAlign.Center)
-              Text('+')
-                .fontSize(20)
-                .lineHeight(30)
-                .fontColor(this.canAdjustNumber(this.settings.maxCodeLength, 1, 1, 16)
-                  ? $r('app.color.text_primary')
-                  : $r('app.color.text_disabled'))
-                .width(40)
-                .height(40)
-                .textAlign(TextAlign.Center)
-                .backgroundColor(this.canAdjustNumber(this.settings.maxCodeLength, 1, 1, 16)
-                  ? $r('app.color.bg_surface_nested')
-                  : $r('app.color.bg_disabled'))
-                .borderRadius(12)
-                .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
-                .enabled(this.canAdjustNumber(this.settings.maxCodeLength, 1, 1, 16))
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-                .accessibilityText('增加最大码长')
-                .onClick(() => {
-                  this.updateNumber('maxCodeLength', this.settings.maxCodeLength, 1, 1, 16);
-                })
+        Column({ space: SETTINGS_GRID_GAP }) {
+          ForEach(this.settingsEntryRows(), (row: SettingsEntry[]) => {
+            Row({ space: SETTINGS_GRID_GAP }) {
+              ForEach(row, (entry: SettingsEntry) => {
+                this.SettingsEntryTile(entry)
+              }, (entry: SettingsEntry) => entry.id)
             }
             .width('100%')
-            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-
-            Divider()
-              .color($r('app.color.divider'))
-              .strokeWidth(1)
-              .margin({ left: 16, right: 16 })
-
-            Row({ space: 8 }) {
-              Column({ space: 4 }) {
-                Text('每页候选数')
-                  .fontSize(16)
-                  .lineHeight(24)
-                  .fontColor($r('app.color.text_primary'))
-                Text('范围 1–10')
-                  .fontSize(12)
-                  .lineHeight(18)
-                  .fontColor($r('app.color.text_secondary'))
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-
-              Text('−')
-                .fontSize(20)
-                .lineHeight(30)
-                .fontColor(this.canAdjustNumber(this.settings.pageSize, -1, 1, 10)
-                  ? $r('app.color.text_primary')
-                  : $r('app.color.text_disabled'))
-                .width(40)
-                .height(40)
-                .textAlign(TextAlign.Center)
-                .backgroundColor(this.canAdjustNumber(this.settings.pageSize, -1, 1, 10)
-                  ? $r('app.color.bg_surface_nested')
-                  : $r('app.color.bg_disabled'))
-                .borderRadius(12)
-                .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
-                .enabled(this.canAdjustNumber(this.settings.pageSize, -1, 1, 10))
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-                .accessibilityText('减少每页候选数')
-                .onClick(() => {
-                  this.updateNumber('pageSize', this.settings.pageSize, -1, 1, 10);
-                })
-              Text(`${this.settings.pageSize}`)
-                .fontSize(16)
-                .lineHeight(24)
-                .fontColor($r('app.color.text_primary'))
-                .width(32)
-                .textAlign(TextAlign.Center)
-              Text('+')
-                .fontSize(20)
-                .lineHeight(30)
-                .fontColor(this.canAdjustNumber(this.settings.pageSize, 1, 1, 10)
-                  ? $r('app.color.text_primary')
-                  : $r('app.color.text_disabled'))
-                .width(40)
-                .height(40)
-                .textAlign(TextAlign.Center)
-                .backgroundColor(this.canAdjustNumber(this.settings.pageSize, 1, 1, 10)
-                  ? $r('app.color.bg_surface_nested')
-                  : $r('app.color.bg_disabled'))
-                .borderRadius(12)
-                .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
-                .enabled(this.canAdjustNumber(this.settings.pageSize, 1, 1, 10))
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-                .accessibilityText('增加每页候选数')
-                .onClick(() => {
-                  this.updateNumber('pageSize', this.settings.pageSize, 1, 1, 10);
-                })
-            }
-            .width('100%')
-            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-          }
-          .width('100%')
-          .padding({ top: 8, bottom: 8 })
-          .backgroundColor($r('app.color.bg_surface'))
-          .borderRadius(16)
-        }
-        .width('100%')
-
-        Column({ space: 8 }) {
-          Text('输入行为')
-            .fontSize(14)
-            .lineHeight(21)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_secondary'))
-            .width('100%')
-            .padding({ left: 16, right: 16 })
-
-          Column() {
-            SettingSwitchRow({
-              title: 'Shift 切换中英文',
-              subtitle: '轻按 Shift 切换中英文状态',
-              isOn: this.settings.shiftToggle,
-              onToggle: (value: boolean) => {
-                this.updateBoolean('shiftToggle', value);
-              }
-            })
-            Divider()
-              .color($r('app.color.divider'))
-              .strokeWidth(1)
-              .margin({ left: 16, right: 16 })
-            SettingSwitchRow({
-              title: '英文标点',
-              subtitle: '中文输入时使用英文标点符号',
-              isOn: this.settings.englishPunctuation,
-              onToggle: (value: boolean) => {
-                this.updateBoolean('englishPunctuation', value);
-              }
-            })
-            Divider()
-              .color($r('app.color.divider'))
-              .strokeWidth(1)
-              .margin({ left: 16, right: 16 })
-            SettingSwitchRow({
-              title: '显示候选注释',
-              subtitle: '在候选中显示编码或拆分提示',
-              isOn: this.settings.showComment,
-              onToggle: (value: boolean) => {
-                this.updateBoolean('showComment', value);
-              }
-            })
-            Divider()
-              .color($r('app.color.divider'))
-              .strokeWidth(1)
-              .margin({ left: 16, right: 16 })
-            SettingSwitchRow({
-              title: '嵌入编码',
-              subtitle: '将未提交的编码显示在编辑框中',
-              isOn: this.settings.embedCode,
-              onToggle: (value: boolean) => {
-                this.updateBoolean('embedCode', value);
-              }
-            })
-            Divider()
-              .color($r('app.color.divider'))
-              .strokeWidth(1)
-              .margin({ left: 16, right: 16 })
-            SettingSwitchRow({
-              title: 'Tab 清空编码',
-              subtitle: '无候选时按 Tab 清空当前编码',
-              isOn: this.settings.tabClear,
-              onToggle: (value: boolean) => {
-                this.updateBoolean('tabClear', value);
-              }
-            })
-            Divider()
-              .color($r('app.color.divider'))
-              .strokeWidth(1)
-              .margin({ left: 16, right: 16 })
-            SettingSwitchRow({
-              title: '无候选时重输',
-              subtitle: '输入无匹配编码时从新字符开始',
-              isOn: this.settings.clearOnNoCode,
-              onToggle: (value: boolean) => {
-                this.updateBoolean('clearOnNoCode', value);
-              }
-            })
-            Divider()
-              .color($r('app.color.divider'))
-              .strokeWidth(1)
-              .margin({ left: 16, right: 16 })
-            SettingSwitchRow({
-              title: '混合输入',
-              subtitle: '支持编码与英文混合输入',
-              isOn: this.settings.mixedInput,
-              onToggle: (value: boolean) => {
-                this.updateBoolean('mixedInput', value);
-              }
-            })
-          }
-          .width('100%')
-          .padding({ top: 8, bottom: 8 })
-          .backgroundColor($r('app.color.bg_surface'))
-          .borderRadius(16)
-        }
-        .width('100%')
-
-        Column({ space: 8 }) {
-          Text('语音输入')
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_secondary'))
-            .width('100%')
-            .padding({ left: 16, right: 16 })
-          Column({ space: 8 }) {
-            Text('长按空格键或物理键盘左 Alt 说话；空格录音时可滑向「取消」「持续识别」或「换行」')
-              .fontSize(12)
-              .fontColor($r('app.color.text_secondary'))
-            SettingSwitchRow({
-              title: '实时输出',
-              subtitle: '开启后软键盘边说边写入编辑框；关闭时结束识别后上屏。外接键盘在悬浮胶囊内实时预览，松手后上屏',
-              isOn: this.settings.voiceLiveOutput,
-              onToggle: (value: boolean) => this.updateBoolean('voiceLiveOutput', value)
-            })
-            Text(this.voiceKeySaved ? 'API Key 已保存，点此更换' : '点此输入 API Key')
-              .fontSize(14)
-              .fontColor($r('app.color.brand_primary'))
-              .onClick(() => this.beginVoiceKeyEntry())
-            Text(this.voiceHotwords.length > 0
-              ? `语音热词：${this.voiceHotwords.join('、')}`
-              : '语音热词：未配置')
-              .fontSize(12)
-              .fontColor($r('app.color.text_secondary'))
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Row({ space: 16 }) {
-              Text(this.voiceHotwords.length > 0 ? '修改语音热词' : '设置语音热词')
-                .fontSize(14)
-                .fontColor($r('app.color.brand_primary'))
-                .onClick(() => this.beginVoiceHotwordsEntry())
-              if (this.voiceHotwords.length > 0) {
-                Text('清除热词')
-                  .fontSize(14)
-                  .fontColor($r('app.color.text_danger'))
-                  .onClick(() => { this.clearVoiceHotwords(); })
-              }
-            }
-            Text('如何获取火山引擎 API Key ›')
-              .fontSize(14)
-              .fontColor($r('app.color.brand_primary'))
-              .onClick(() => { this.voiceKeyGuideVisible = true; })
-            Row({ space: 16 }) {
-              Text('清除')
-                .fontColor($r('app.color.text_danger'))
-                .onClick(() => {
-                  this.controller()?.saveVoiceApiKey('').then(() => {
-                    this.voiceKeyDraft = '';
-                    this.voiceKeyMessage = '已清除';
-                  }).catch(() => { this.voiceKeyMessage = '清除失败'; });
-                })
-            }
-            Text(this.voiceHotwordsMessage.length > 0
-              ? this.voiceHotwordsMessage
-              : '语音热词用于改善人名、品牌和专业术语的近音误识别')
-              .fontSize(12)
-              .fontColor($r('app.color.text_secondary'))
-            Text(this.voiceKeyMessage.length > 0 ? this.voiceKeyMessage :
-              '使用高准确率识别；录音需在系统中开启完整体验模式，并授予麦克风权限')
-              .fontSize(12)
-              .fontColor($r('app.color.text_secondary'))
-          }
-          .padding(16)
-          .backgroundColor($r('app.color.bg_surface'))
-          .borderRadius(16)
-        }
-        .width('100%')
-
-        Column({ space: 8 }) {
-          Text('整句输入')
-            .fontSize(14)
-            .lineHeight(21)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_secondary'))
-            .width('100%')
-            .padding({ left: 16, right: 16 })
-
-          Column() {
-            SettingSwitchRow({
-              title: '整句自动上屏',
-              subtitle: '模型判定整句可确定时自动提交',
-              isOn: this.settings.autoCommit,
-              onToggle: (value: boolean) => {
-                this.updateBoolean('autoCommit', value);
-              }
-            })
-            Divider()
-              .color($r('app.color.divider'))
-              .strokeWidth(1)
-              .margin({ left: 16, right: 16 })
-            SettingSwitchRow({
-              title: '整句自学习',
-              subtitle: '根据你的选词调整后续整句候选',
-              isOn: this.settings.selfLearning,
-              onToggle: (value: boolean) => {
-                this.updateBoolean('selfLearning', value);
-              }
-            })
-          }
-          .width('100%')
-          .padding({ top: 8, bottom: 8 })
-          .backgroundColor($r('app.color.bg_surface'))
-          .borderRadius(16)
-        }
-        .width('100%')
-
-        Column({ space: 8 }) {
-          Text('模型与学习')
-            .fontSize(14)
-            .lineHeight(21)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_secondary'))
-            .width('100%')
-            .padding({ left: 16, right: 16 })
-
-          Column() {
-            Row() {
-              Column({ space: 4 }) {
-                Text('模型管理')
-                  .fontSize(16)
-                  .lineHeight(24)
-                  .fontColor($r('app.color.text_primary'))
-                Text(`${this.modelStateLabel()} · ${this.formatMiB(this.model.modelBytes)}`)
-                  .fontSize(12)
-                  .lineHeight(18)
-                  .fontColor($r('app.color.text_secondary'))
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-              Text('›')
-                .fontSize(24)
-                .lineHeight(36)
-                .fontColor($r('app.color.text_secondary'))
-            }
-            .width('100%')
-            .constraintSize({ minHeight: 56 })
-            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
-            .accessibilityText('模型管理')
-            .onClick(() => {
-              this.openPanel('model');
-            })
-
-            Divider()
-              .color($r('app.color.divider'))
-              .strokeWidth(1)
-              .margin({ left: 16, right: 16 })
-
-            Row() {
-              Column({ space: 4 }) {
-                Text('学习管理')
-                  .fontSize(16)
-                  .lineHeight(24)
-                  .fontColor($r('app.color.text_primary'))
-                Text(`已记录 ${this.status.learningCount} 条学习`)
-                  .fontSize(12)
-                  .lineHeight(18)
-                  .fontColor($r('app.color.text_secondary'))
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-              Text('›')
-                .fontSize(24)
-                .lineHeight(36)
-                .fontColor($r('app.color.text_secondary'))
-            }
-            .width('100%')
-            .constraintSize({ minHeight: 56 })
-            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
-            .accessibilityText('学习管理')
-            .onClick(() => {
-              this.openPanel('learning');
-            })
-          }
-          .width('100%')
-          .padding({ top: 8, bottom: 8 })
-          .backgroundColor($r('app.color.bg_surface'))
-          .borderRadius(16)
+          }, (row: SettingsEntry[]) => row.map((entry: SettingsEntry) => entry.id).join('|'))
         }
         .width('100%')
 
@@ -6470,6 +6080,446 @@ struct ImePanel {
     .onDidScroll(() => {
       this.settingsScrollOffset = Math.max(0, this.settingsScroller.currentOffset().yOffset);
     })
+  }
+
+  @Builder
+  SettingsSchemeView() {
+    Scroll() {
+      Column({ space: 16 }) {
+        Column() {
+          ForEach(IME_SCHEMES, (scheme: ImeScheme, index: number) => {
+            Row({ space: 12 }) {
+              Column({ space: 4 }) {
+                Text(scheme.name)
+                  .fontSize(16)
+                  .lineHeight(24)
+                  .fontColor($r('app.color.text_primary'))
+                Text(scheme.description)
+                  .fontSize(12)
+                  .lineHeight(18)
+                  .fontColor($r('app.color.text_secondary'))
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              if (this.settings.schemeId === scheme.id) {
+                KeyboardIcon({
+                  icon: $r('app.media.ic_check_line'),
+                  tint: $r('app.color.brand_primary'),
+                  iconSize: 20
+                })
+              }
+            }
+            .width('100%')
+            .constraintSize({ minHeight: 56 })
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+            .accessibilityText(`切换到${scheme.name}`)
+            .onClick(() => {
+              this.selectScheme(scheme.id);
+            })
+
+            if (index < IME_SCHEMES.length - 1) {
+              Divider()
+                .color($r('app.color.divider'))
+                .strokeWidth(1)
+                .margin({ left: 16, right: 16 })
+            }
+          }, (scheme: ImeScheme) => scheme.id)
+        }
+        .width('100%')
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(16)
+
+        if (this.schemeSwitchNotice.length > 0) {
+          Text(this.schemeSwitchNotice)
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor($r('app.color.text_danger'))
+            .width('100%')
+            .padding({ left: 16, right: 16 })
+        }
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 16 })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .scrollable(ScrollDirection.Vertical)
+    .scrollBar(BarState.Auto)
+    .align(Alignment.Top)
+  }
+
+  @Builder
+  SettingsCandidateView() {
+    Scroll() {
+      Column() {
+        Column() {
+          Row({ space: 8 }) {
+            Column({ space: 4 }) {
+              Text('最大码长')
+                .fontSize(16)
+                .lineHeight(24)
+                .fontColor($r('app.color.text_primary'))
+              Text('编码达到该长度后参与整句输入')
+                .fontSize(12)
+                .lineHeight(18)
+                .fontColor($r('app.color.text_secondary'))
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Text('−')
+              .fontSize(20)
+              .lineHeight(30)
+              .fontColor(this.canAdjustNumber(this.settings.maxCodeLength, -1, 1, 16)
+                ? $r('app.color.text_primary')
+                : $r('app.color.text_disabled'))
+              .width(40)
+              .height(40)
+              .textAlign(TextAlign.Center)
+              .backgroundColor(this.canAdjustNumber(this.settings.maxCodeLength, -1, 1, 16)
+                ? $r('app.color.bg_surface_nested')
+                : $r('app.color.bg_disabled'))
+              .borderRadius(12)
+              .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+              .enabled(this.canAdjustNumber(this.settings.maxCodeLength, -1, 1, 16))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+              .accessibilityText('减少最大码长')
+              .onClick(() => {
+                this.updateNumber('maxCodeLength', this.settings.maxCodeLength, -1, 1, 16);
+              })
+            Text(`${this.settings.maxCodeLength}`)
+              .fontSize(16)
+              .lineHeight(24)
+              .fontColor($r('app.color.text_primary'))
+              .width(32)
+              .textAlign(TextAlign.Center)
+            Text('+')
+              .fontSize(20)
+              .lineHeight(30)
+              .fontColor(this.canAdjustNumber(this.settings.maxCodeLength, 1, 1, 16)
+                ? $r('app.color.text_primary')
+                : $r('app.color.text_disabled'))
+              .width(40)
+              .height(40)
+              .textAlign(TextAlign.Center)
+              .backgroundColor(this.canAdjustNumber(this.settings.maxCodeLength, 1, 1, 16)
+                ? $r('app.color.bg_surface_nested')
+                : $r('app.color.bg_disabled'))
+              .borderRadius(12)
+              .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+              .enabled(this.canAdjustNumber(this.settings.maxCodeLength, 1, 1, 16))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+              .accessibilityText('增加最大码长')
+              .onClick(() => {
+                this.updateNumber('maxCodeLength', this.settings.maxCodeLength, 1, 1, 16);
+              })
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+
+          Divider()
+            .color($r('app.color.divider'))
+            .strokeWidth(1)
+            .margin({ left: 16, right: 16 })
+
+          Row({ space: 8 }) {
+            Column({ space: 4 }) {
+              Text('每页候选数')
+                .fontSize(16)
+                .lineHeight(24)
+                .fontColor($r('app.color.text_primary'))
+              Text('范围 1–10')
+                .fontSize(12)
+                .lineHeight(18)
+                .fontColor($r('app.color.text_secondary'))
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Text('−')
+              .fontSize(20)
+              .lineHeight(30)
+              .fontColor(this.canAdjustNumber(this.settings.pageSize, -1, 1, 10)
+                ? $r('app.color.text_primary')
+                : $r('app.color.text_disabled'))
+              .width(40)
+              .height(40)
+              .textAlign(TextAlign.Center)
+              .backgroundColor(this.canAdjustNumber(this.settings.pageSize, -1, 1, 10)
+                ? $r('app.color.bg_surface_nested')
+                : $r('app.color.bg_disabled'))
+              .borderRadius(12)
+              .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+              .enabled(this.canAdjustNumber(this.settings.pageSize, -1, 1, 10))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+              .accessibilityText('减少每页候选数')
+              .onClick(() => {
+                this.updateNumber('pageSize', this.settings.pageSize, -1, 1, 10);
+              })
+            Text(`${this.settings.pageSize}`)
+              .fontSize(16)
+              .lineHeight(24)
+              .fontColor($r('app.color.text_primary'))
+              .width(32)
+              .textAlign(TextAlign.Center)
+            Text('+')
+              .fontSize(20)
+              .lineHeight(30)
+              .fontColor(this.canAdjustNumber(this.settings.pageSize, 1, 1, 10)
+                ? $r('app.color.text_primary')
+                : $r('app.color.text_disabled'))
+              .width(40)
+              .height(40)
+              .textAlign(TextAlign.Center)
+              .backgroundColor(this.canAdjustNumber(this.settings.pageSize, 1, 1, 10)
+                ? $r('app.color.bg_surface_nested')
+                : $r('app.color.bg_disabled'))
+              .borderRadius(12)
+              .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+              .enabled(this.canAdjustNumber(this.settings.pageSize, 1, 1, 10))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+              .accessibilityText('增加每页候选数')
+              .onClick(() => {
+                this.updateNumber('pageSize', this.settings.pageSize, 1, 1, 10);
+              })
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+        }
+        .width('100%')
+        .padding({ top: 8, bottom: 8 })
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(16)
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 16 })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .scrollable(ScrollDirection.Vertical)
+    .scrollBar(BarState.Auto)
+    .align(Alignment.Top)
+  }
+
+  @Builder
+  SettingsBehaviorView() {
+    Scroll() {
+      Column() {
+        Column() {
+          SettingSwitchRow({
+            title: 'Shift 切换中英文',
+            subtitle: '轻按 Shift 切换中英文状态',
+            isOn: this.settings.shiftToggle,
+            onToggle: (value: boolean) => {
+              this.updateBoolean('shiftToggle', value);
+            }
+          })
+          Divider()
+            .color($r('app.color.divider'))
+            .strokeWidth(1)
+            .margin({ left: 16, right: 16 })
+          SettingSwitchRow({
+            title: '英文标点',
+            subtitle: '中文输入时使用英文标点符号',
+            isOn: this.settings.englishPunctuation,
+            onToggle: (value: boolean) => {
+              this.updateBoolean('englishPunctuation', value);
+            }
+          })
+          Divider()
+            .color($r('app.color.divider'))
+            .strokeWidth(1)
+            .margin({ left: 16, right: 16 })
+          SettingSwitchRow({
+            title: '显示候选注释',
+            subtitle: '在候选中显示编码或拆分提示',
+            isOn: this.settings.showComment,
+            onToggle: (value: boolean) => {
+              this.updateBoolean('showComment', value);
+            }
+          })
+          Divider()
+            .color($r('app.color.divider'))
+            .strokeWidth(1)
+            .margin({ left: 16, right: 16 })
+          SettingSwitchRow({
+            title: '嵌入编码',
+            subtitle: '将未提交的编码显示在编辑框中',
+            isOn: this.settings.embedCode,
+            onToggle: (value: boolean) => {
+              this.updateBoolean('embedCode', value);
+            }
+          })
+          Divider()
+            .color($r('app.color.divider'))
+            .strokeWidth(1)
+            .margin({ left: 16, right: 16 })
+          SettingSwitchRow({
+            title: 'Tab 清空编码',
+            subtitle: '无候选时按 Tab 清空当前编码',
+            isOn: this.settings.tabClear,
+            onToggle: (value: boolean) => {
+              this.updateBoolean('tabClear', value);
+            }
+          })
+          Divider()
+            .color($r('app.color.divider'))
+            .strokeWidth(1)
+            .margin({ left: 16, right: 16 })
+          SettingSwitchRow({
+            title: '无候选时重输',
+            subtitle: '输入无匹配编码时从新字符开始',
+            isOn: this.settings.clearOnNoCode,
+            onToggle: (value: boolean) => {
+              this.updateBoolean('clearOnNoCode', value);
+            }
+          })
+          Divider()
+            .color($r('app.color.divider'))
+            .strokeWidth(1)
+            .margin({ left: 16, right: 16 })
+          SettingSwitchRow({
+            title: '混合输入',
+            subtitle: '支持编码与英文混合输入',
+            isOn: this.settings.mixedInput,
+            onToggle: (value: boolean) => {
+              this.updateBoolean('mixedInput', value);
+            }
+          })
+        }
+        .width('100%')
+        .padding({ top: 8, bottom: 8 })
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(16)
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 16 })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .scrollable(ScrollDirection.Vertical)
+    .scrollBar(BarState.Auto)
+    .align(Alignment.Top)
+  }
+
+  @Builder
+  SettingsVoiceView() {
+    Scroll() {
+      Column() {
+        Column({ space: 8 }) {
+          Text('长按空格键或物理键盘左 Alt 说话；空格录音时可滑向「取消」「持续识别」或「换行」')
+            .fontSize(12)
+            .fontColor($r('app.color.text_secondary'))
+          SettingSwitchRow({
+            title: '实时输出',
+            subtitle: '开启后软键盘边说边写入编辑框；关闭时结束识别后上屏。外接键盘在悬浮胶囊内实时预览，松手后上屏',
+            isOn: this.settings.voiceLiveOutput,
+            onToggle: (value: boolean) => this.updateBoolean('voiceLiveOutput', value)
+          })
+          Text(this.voiceKeySaved ? 'API Key 已保存，点此更换' : '点此输入 API Key')
+            .fontSize(14)
+            .fontColor($r('app.color.brand_primary'))
+            .onClick(() => this.beginVoiceKeyEntry())
+          Text(this.voiceHotwords.length > 0
+            ? `语音热词：${this.voiceHotwords.join('、')}`
+            : '语音热词：未配置')
+            .fontSize(12)
+            .fontColor($r('app.color.text_secondary'))
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Row({ space: 16 }) {
+            Text(this.voiceHotwords.length > 0 ? '修改语音热词' : '设置语音热词')
+              .fontSize(14)
+              .fontColor($r('app.color.brand_primary'))
+              .onClick(() => this.beginVoiceHotwordsEntry())
+            if (this.voiceHotwords.length > 0) {
+              Text('清除热词')
+                .fontSize(14)
+                .fontColor($r('app.color.text_danger'))
+                .onClick(() => { this.clearVoiceHotwords(); })
+            }
+          }
+          Text('如何获取火山引擎 API Key ›')
+            .fontSize(14)
+            .fontColor($r('app.color.brand_primary'))
+            .onClick(() => { this.voiceKeyGuideVisible = true; })
+          Row({ space: 16 }) {
+            Text('清除')
+              .fontColor($r('app.color.text_danger'))
+              .onClick(() => {
+                this.controller()?.saveVoiceApiKey('').then(() => {
+                  this.voiceKeyDraft = '';
+                  this.voiceKeyMessage = '已清除';
+                }).catch(() => { this.voiceKeyMessage = '清除失败'; });
+              })
+          }
+          Text(this.voiceHotwordsMessage.length > 0
+            ? this.voiceHotwordsMessage
+            : '语音热词用于改善人名、品牌和专业术语的近音误识别')
+            .fontSize(12)
+            .fontColor($r('app.color.text_secondary'))
+          Text(this.voiceKeyMessage.length > 0 ? this.voiceKeyMessage :
+            '使用高准确率识别；录音需在系统中开启完整体验模式，并授予麦克风权限')
+            .fontSize(12)
+            .fontColor($r('app.color.text_secondary'))
+        }
+        .width('100%')
+        .padding(16)
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(16)
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 16 })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .scrollable(ScrollDirection.Vertical)
+    .scrollBar(BarState.Auto)
+    .align(Alignment.Top)
+  }
+
+  @Builder
+  SettingsSentenceView() {
+    Scroll() {
+      Column() {
+        Column() {
+          SettingSwitchRow({
+            title: '整句自动上屏',
+            subtitle: '模型判定整句可确定时自动提交',
+            isOn: this.settings.autoCommit,
+            onToggle: (value: boolean) => {
+              this.updateBoolean('autoCommit', value);
+            }
+          })
+          Divider()
+            .color($r('app.color.divider'))
+            .strokeWidth(1)
+            .margin({ left: 16, right: 16 })
+          SettingSwitchRow({
+            title: '整句自学习',
+            subtitle: '根据你的选词调整后续整句候选',
+            isOn: this.settings.selfLearning,
+            onToggle: (value: boolean) => {
+              this.updateBoolean('selfLearning', value);
+            }
+          })
+        }
+        .width('100%')
+        .padding({ top: 8, bottom: 8 })
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(16)
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 16 })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .scrollable(ScrollDirection.Vertical)
+    .scrollBar(BarState.Auto)
+    .align(Alignment.Top)
   }
 
   @Builder

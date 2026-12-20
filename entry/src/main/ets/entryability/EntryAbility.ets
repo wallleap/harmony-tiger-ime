@@ -9,6 +9,7 @@ export default class EntryAbility extends UIAbility {
   private voicePermissionRequesting: boolean = false;
   private clipboardPermissionRequestPending: boolean = false;
   private clipboardPermissionRequesting: boolean = false;
+  private windowStage: window.WindowStage | undefined = undefined;
 
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     this.voicePermissionRequestPending = want.parameters?.voiceMicrophoneRequest === true;
@@ -16,11 +17,15 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    this.windowStage = windowStage;
     this.enableImmersiveWindow(windowStage);
     this.loadEntryPage(windowStage);
   }
 
   onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    if (want.parameters?.openMainPage === true) {
+      this.openMainPage();
+    }
     if (want.parameters?.voiceMicrophoneRequest === true) {
       this.voicePermissionRequestPending = false;
       this.requestVoiceMicrophonePermission();
@@ -28,6 +33,21 @@ export default class EntryAbility extends UIAbility {
     if (want.parameters?.clipboardPermissionRequest === true) {
       this.clipboardPermissionRequestPending = false;
       this.requestClipboardPermission();
+    }
+  }
+
+  private openMainPage(): void {
+    if (this.windowStage === undefined) {
+      return;
+    }
+    try {
+      const router = this.windowStage.getMainWindowSync().getUIContext().getRouter();
+      router.clear();
+      router.replaceUrl({ url: 'pages/Settings' }).catch(() => {
+        // Keep the current page when the router is temporarily unavailable.
+      });
+    } catch (_error) {
+      // Keep the current page when the window is not ready yet.
     }
   }
 

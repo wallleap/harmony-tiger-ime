@@ -63,6 +63,13 @@
 | `foreground.png` | 手机工具栏左侧，使用应用图标的透明前景图层 | 34 vp | 原色 |
 | `ic_symbols_line.svg`、`ic_annotation_line.svg`、`ic_model_line.svg`、`ic_learning_line.svg` | 符号、候选注释、模型管理、学习管理 | 24 vp | `text_secondary`，开启候选注释时使用 `brand_primary` |
 | `ic_clipboard_line.svg`、`ic_emoji_line.svg` | 手机工具栏的剪贴板与表情图标占位 | 24 vp | `text_secondary` |
+| `ic_keyboard_line.svg` | 键盘设置「输入方案」入口 | 24 vp | `text_primary` |
+| `ic_candidate_line.svg` | 键盘设置「输入与候选」入口 | 24 vp | `text_primary` |
+| `ic_behavior_line.svg` | 键盘设置「输入行为」入口 | 24 vp | `text_primary` |
+| `ic_voice_line.svg` | 键盘设置「语音输入」入口 | 24 vp | `text_primary` |
+| `ic_sentence_line.svg` | 键盘设置「整句输入」入口 | 24 vp | `text_primary` |
+| `ic_model_line.svg`、`ic_learning_line.svg` | 键盘设置「模型管理」「学习管理」入口 | 24 vp | `text_primary` |
+| `ic_settings_line.svg` | 键盘设置「更多设置」入口 | 24 vp | `text_primary` |
 | `ic_language_zh_line.svg`、`ic_language_en_line.svg`、`ic_language_switch_line.svg` | 中英文切换，「中」在左上，「英」在右下，两段弧线连接 | 24 vp | 中文激活用 `text_primary`，英文激活用 `brand_primary`，非激活字形和弧线用 `text_tertiary`，不透明度分别为 76% 和 62% |
 
 「中」字描边为 1.45 vp，「英」字和弧线为 1.25 vp。「英」字中间笔画留出更多空隙，避免缩小后粘连。
