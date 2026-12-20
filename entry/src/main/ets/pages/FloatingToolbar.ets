@@ -115,7 +115,7 @@ struct FloatingToolbar {
   }
 
   private openSymbols(): void {
-    this.controller()?.requestFloatingTool('symbols');
+    this.controller()?.requestFloatingTool('numbers');
   }
 
   private openEmoji(): void {

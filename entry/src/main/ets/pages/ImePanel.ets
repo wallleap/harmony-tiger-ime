@@ -1008,8 +1008,8 @@ struct ImePanel {
 
   onFloatingToolRequestChanged(): void {
     const action = this.floatingToolRequest.action;
-    if (action === 'symbols') {
-      this.enterSymbolKeyboard();
+    if (action === 'numbers') {
+      this.enterNumberKeyboard();
     } else if (action === 'emoji') {
       this.openEmojiPanel();
     } else if (action === 'clipboard') {
