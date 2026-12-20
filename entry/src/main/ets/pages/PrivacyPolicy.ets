@@ -7,6 +7,10 @@ const PRIVACY_POLICY_URL: string =
   'https://agreement-drcn.hispace.dbankcloud.cn/index.html?lang=zh&agreementId=2109398833787061632';
 const HEADER_CONTENT_HEIGHT: number = 56;
 const HEADER_CONTROL_SIZE: number = 44;
+const HEADER_VISUAL_BOTTOM_INSET: number = (HEADER_CONTENT_HEIGHT - HEADER_CONTROL_SIZE) / 2;
+const HEADER_FADE_EXTRA: number = 32;
+const HEADER_FADE_RAMP: number = 12;
+const LIST_TOP_PADDING: number = 4;
 
 @Entry
 @Component
@@ -20,6 +24,7 @@ struct PrivacyPolicyPage {
   private mainWindow: window.Window | undefined = undefined;
   private checkingSetup: boolean = false;
   private leavingForOnboarding: boolean = false;
+  private webPageLoaded: boolean = false;
 
   private uiContext(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -78,10 +83,37 @@ struct PrivacyPolicyPage {
     } else if (type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
       this.navigationIndicatorHeight = uiContext.px2vp(area.bottomRect.height);
     }
+    this.updateWebInsets();
   }
 
   private navigationInset(): number {
     return Math.max(this.systemBottomHeight, this.navigationIndicatorHeight);
+  }
+
+  private headerBodyHeight(): number {
+    return this.statusBarHeight + HEADER_CONTENT_HEIGHT - HEADER_VISUAL_BOTTOM_INSET;
+  }
+
+  private headerShellHeight(): number {
+    return this.headerBodyHeight() + HEADER_FADE_EXTRA;
+  }
+
+  private contentTopPadding(): number {
+    return this.headerShellHeight() + LIST_TOP_PADDING;
+  }
+
+  private headerFadeFullStop(): number {
+    const bodyHeight = this.headerBodyHeight();
+    return Math.max(0, bodyHeight - HEADER_FADE_RAMP) / this.headerShellHeight();
+  }
+
+  private headerBlurEdgeStop(): number {
+    return this.headerBodyHeight() / this.headerShellHeight();
+  }
+
+  private headerFadeStop(fraction: number): number {
+    const edge = this.headerBlurEdgeStop();
+    return edge + (1 - edge) * fraction;
   }
 
   private async initImmersiveInsets(): Promise<void> {
@@ -115,10 +147,38 @@ struct PrivacyPolicyPage {
   private reloadPage(): void {
     this.loadFailed = false;
     this.loadingProgress = 0;
+    this.webPageLoaded = false;
     try {
       this.controller.loadUrl(PRIVACY_POLICY_URL);
     } catch (_error) {
       this.loadFailed = true;
+    }
+  }
+
+  private updateWebInsets(): void {
+    if (!this.webPageLoaded) {
+      return;
+    }
+    const top = Math.max(0, Math.ceil(this.contentTopPadding()));
+    const bottom = Math.max(0, Math.ceil(this.navigationInset()));
+    const script = `(() => {
+      const root = document.documentElement;
+      root.style.setProperty('--tiger-privacy-safe-top', '${top}px');
+      root.style.setProperty('--tiger-privacy-safe-bottom', '${bottom}px');
+      let style = document.getElementById('tiger-privacy-safe-style');
+      if (!style) {
+        style = document.createElement('style');
+        style.id = 'tiger-privacy-safe-style';
+        (document.head || root).appendChild(style);
+      }
+      style.textContent = 'body{padding-top:var(--tiger-privacy-safe-top) !important;padding-bottom:var(--tiger-privacy-safe-bottom) !important;box-sizing:border-box !important;}';
+    })();`;
+    try {
+      this.controller.runJavaScript(script).catch(() => {
+        // Content stays usable if the page cannot receive the inset adjustment.
+      });
+    } catch (_error) {
+      // Ignore DOM injection failures while the Web controller is not attached.
     }
   }
 
@@ -170,7 +230,6 @@ struct PrivacyPolicyPage {
     .height(this.statusBarHeight + HEADER_CONTENT_HEIGHT)
     .padding({ left: 16, right: 16, top: this.statusBarHeight })
     .alignItems(VerticalAlign.Center)
-    .backgroundColor($r('app.color.bg_canvas'))
   }
 
   @Builder
@@ -203,62 +262,93 @@ struct PrivacyPolicyPage {
     .width('100%')
     .height('100%')
     .justifyContent(FlexAlign.Center)
-    .padding(24)
+    .padding({
+      left: 24,
+      right: 24,
+      top: this.headerShellHeight() + 24,
+      bottom: this.navigationInset() + 24
+    })
     .backgroundColor($r('app.color.bg_surface'))
   }
 
   build() {
-    Column() {
-      this.Header()
+    Stack({ alignContent: Alignment.TopStart }) {
+      Web({ src: PRIVACY_POLICY_URL, controller: this.controller })
+        .width('100%')
+        .height('100%')
+        .javaScriptAccess(true)
+        .domStorageAccess(true)
+        .cacheMode(CacheMode.Online)
+        .zoomAccess(false)
+        .multiWindowAccess(false)
+        .backgroundColor($r('app.color.bg_surface'))
+        .onProgressChange((event) => {
+          this.loadingProgress = event.newProgress;
+        })
+        .onPageBegin(() => {
+          this.webPageLoaded = false;
+          this.loadFailed = false;
+        })
+        .onPageEnd(() => {
+          this.loadingProgress = 100;
+          this.loadFailed = false;
+          this.webPageLoaded = true;
+          this.updateWebInsets();
+        })
+        .onErrorReceive((event) => {
+          if (event.request.isMainFrame()) {
+            this.loadFailed = true;
+          }
+        })
+        .onLoadIntercept((event) => {
+          return !this.allowInAppNavigation(event.data.getRequestUrl());
+        })
+
+      if (this.loadingProgress < 100 && !this.loadFailed) {
+        Progress({ value: this.loadingProgress, total: 100, type: ProgressType.Linear })
+          .width('100%')
+          .height(2)
+          .margin({ top: this.headerShellHeight() })
+          .color($r('app.color.brand_primary'))
+          .backgroundColor(Color.Transparent)
+      }
+
+      if (this.loadFailed) {
+        this.LoadFailedView()
+      }
 
       Stack({ alignContent: Alignment.TopStart }) {
-        Web({ src: PRIVACY_POLICY_URL, controller: this.controller })
+        Row()
           .width('100%')
-          .height('100%')
-          .javaScriptAccess(true)
-          .domStorageAccess(true)
-          .cacheMode(CacheMode.Online)
-          .zoomAccess(false)
-          .multiWindowAccess(false)
-          .backgroundColor($r('app.color.bg_surface'))
-          .onProgressChange((event) => {
-            this.loadingProgress = event.newProgress;
-          })
-          .onPageBegin(() => {
-            this.loadFailed = false;
-          })
-          .onPageEnd(() => {
-            this.loadingProgress = 100;
-            this.loadFailed = false;
-          })
-          .onErrorReceive((event) => {
-            if (event.request.isMainFrame()) {
-              this.loadFailed = true;
-            }
-          })
-          .onLoadIntercept((event) => {
-            return !this.allowInAppNavigation(event.data.getRequestUrl());
-          })
+          .height(this.headerBodyHeight())
+          .backdropBlur(24)
+          .hitTestBehavior(HitTestMode.None)
 
-        if (this.loadingProgress < 100 && !this.loadFailed) {
-          Progress({ value: this.loadingProgress, total: 100, type: ProgressType.Linear })
-            .width('100%')
-            .height(2)
-            .color($r('app.color.brand_primary'))
-            .backgroundColor(Color.Transparent)
-        }
+        Row()
+          .width('100%')
+          .height(this.headerShellHeight())
+          .linearGradient({
+            angle: 180,
+            colors: [
+              [$r('app.color.bg_header_blur'), 0],
+              [$r('app.color.bg_header_blur'), this.headerFadeFullStop()],
+              [$r('app.color.bg_header_blur_strong'), this.headerBlurEdgeStop()],
+              [$r('app.color.bg_header_blur_fade_25'), this.headerFadeStop(0.25)],
+              [$r('app.color.bg_header_blur_fade_50'), this.headerFadeStop(0.5)],
+              [$r('app.color.bg_header_blur_fade_75'), this.headerFadeStop(0.75)],
+              [$r('app.color.bg_header_blur_transparent'), 1]
+            ]
+          })
+          .hitTestBehavior(HitTestMode.None)
 
-        if (this.loadFailed) {
-          this.LoadFailedView()
-        }
+        this.Header()
       }
       .width('100%')
-      .layoutWeight(1)
-      .backgroundColor($r('app.color.bg_surface'))
+      .height(this.headerShellHeight())
+      .hitTestBehavior(HitTestMode.Transparent)
     }
     .width('100%')
     .height('100%')
-    .padding({ bottom: this.navigationInset() })
     .backgroundColor($r('app.color.bg_canvas'))
   }
 }

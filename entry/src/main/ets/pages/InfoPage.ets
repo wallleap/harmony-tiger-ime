@@ -311,6 +311,11 @@ struct InfoPage {
     return this.headerBodyHeight() / this.headerShellHeight();
   }
 
+  private headerFadeStop(fraction: number): number {
+    const edge = this.headerBlurEdgeStop();
+    return edge + (1 - edge) * fraction;
+  }
+
   private async initImmersiveInsets(): Promise<void> {
     try {
       const mainWindow = await window.getLastWindow(this.uiContext());
@@ -432,6 +437,9 @@ struct InfoPage {
               [$r('app.color.bg_header_blur'), 0],
               [$r('app.color.bg_header_blur'), this.headerFadeFullStop()],
               [$r('app.color.bg_header_blur_strong'), this.headerBlurEdgeStop()],
+              [$r('app.color.bg_header_blur_fade_25'), this.headerFadeStop(0.25)],
+              [$r('app.color.bg_header_blur_fade_50'), this.headerFadeStop(0.5)],
+              [$r('app.color.bg_header_blur_fade_75'), this.headerFadeStop(0.75)],
               [$r('app.color.bg_header_blur_transparent'), 1]
             ]
           })

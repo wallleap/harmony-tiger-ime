@@ -284,6 +284,11 @@ struct Settings {
     return fullHeight / (fullHeight + HEADER_FADE_EXTRA);
   }
 
+  private headerFadeStop(fraction: number): number {
+    const edge = this.headerBlurEdgeStop();
+    return edge + (1 - edge) * fraction;
+  }
+
   private iconSize(): number {
     return this.lerp(EXPANDED_ICON_SIZE, COLLAPSED_ICON_SIZE, this.collapseProgress);
   }
@@ -541,6 +546,9 @@ struct Settings {
               [$r('app.color.bg_header_blur'), 0],
               [$r('app.color.bg_header_blur'), this.headerFadeFullStop()],
               [$r('app.color.bg_header_blur_strong'), this.headerBlurEdgeStop()],
+              [$r('app.color.bg_header_blur_fade_25'), this.headerFadeStop(0.25)],
+              [$r('app.color.bg_header_blur_fade_50'), this.headerFadeStop(0.5)],
+              [$r('app.color.bg_header_blur_fade_75'), this.headerFadeStop(0.75)],
               [$r('app.color.bg_header_blur_transparent'), 1]
             ]
           })

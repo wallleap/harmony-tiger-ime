@@ -84,7 +84,19 @@
     },
     {
       "name": "bg_header_blur_strong",
-      "value": "#F2F4F7FB"
+      "value": "#FFF4F7FB"
+    },
+    {
+      "name": "bg_header_blur_fade_25",
+      "value": "#D7F4F7FB"
+    },
+    {
+      "name": "bg_header_blur_fade_50",
+      "value": "#80F4F7FB"
+    },
+    {
+      "name": "bg_header_blur_fade_75",
+      "value": "#28F4F7FB"
     },
     {
       "name": "bg_header_blur_transparent",
