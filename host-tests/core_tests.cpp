@@ -162,6 +162,17 @@ void testSentenceSessionAndStaleGeneration(const std::filesystem::path& director
     decode();
     auto snapshot = engine.snapshot();
     require(!snapshot.candidates.empty(), "sentence candidates present");
+    require(snapshot.candidates.size() >= 2, "sentence fixture provides paging candidates");
+    const int initialSelection = snapshot.selectedCandidate;
+    auto next = tap(engine, 187, queries);
+    require(next.handled && next.commit.empty(), "equals pages sentence candidates");
+    auto paged = engine.snapshot();
+    require(paged.raw == u"ab" && paged.selectedCandidate != initialSelection,
+        "equals changes sentence selection");
+    auto previous = tap(engine, 189, queries);
+    require(previous.handled && previous.commit.empty(), "minus pages sentence candidates");
+    require(engine.snapshot().selectedCandidate == initialSelection,
+        "minus restores previous sentence selection");
     auto first = engine.sentenceRequest();
     require(first.has_value(), "sentence request snapshot available");
     auto stale = decoder.decode(first->raw, 20, false, first->requiredPrefix, first->lockedPrefix);

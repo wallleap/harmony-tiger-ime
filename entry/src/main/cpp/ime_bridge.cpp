@@ -633,6 +633,8 @@ bool configureShortcut(
     config.tabClear = tabClear;
     config.clearOnNoCode = clearOnNoCode;
     config.mixedInput = mixedInput;
+    // PC-style paging uses - / =; [ / ] stay available for Chinese brackets.
+    config.pageKeys = 0;
     session->autoCommit = autoCommit;
     session->selfLearningEnabled = selfLearning;
     session->engine->refreshConfiguration(config);

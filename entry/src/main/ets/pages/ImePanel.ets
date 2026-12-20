@@ -65,6 +65,7 @@ const CLIPBOARD_ACTION_BUTTON_SIZE = 38;
 const CANDIDATE_ITEM_HEIGHT = 34;
 const CANDIDATE_HIGHLIGHT_HEIGHT = 30;
 const COMPOSITION_ROW_HEIGHT = 16;
+const FLOATING_COMPOSITION_TOP_PADDING = 6;
 const TOOLBAR_EDGE_WIDTH = 48;
 const TOOLBAR_EDGE_ICON_INSET = TOOLBAR_EDGE_WIDTH / 2;
 const TOOLBAR_APP_ICON_SIZE = 34;
@@ -3213,8 +3214,11 @@ struct ImePanel {
       if (this.snapshot.raw.length > 0) {
         Text(this.composeText())
           .width('100%')
-          .height(COMPOSITION_ROW_HEIGHT)
-          .padding({ right: floating ? 0 : TOOLBAR_EDGE_WIDTH - TOOLBAR_RIGHT_FADE_START })
+          .height(COMPOSITION_ROW_HEIGHT + (floating ? FLOATING_COMPOSITION_TOP_PADDING : 0))
+          .padding({
+            top: floating ? FLOATING_COMPOSITION_TOP_PADDING : 0,
+            right: floating ? 0 : TOOLBAR_EDGE_WIDTH - TOOLBAR_RIGHT_FADE_START
+          })
           .fontSize(12)
           .lineHeight(COMPOSITION_ROW_HEIGHT)
           .fontColor($r('app.color.brand_primary'))

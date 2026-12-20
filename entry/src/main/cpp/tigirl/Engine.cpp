@@ -440,10 +440,14 @@ KeyResult Engine::sentence(const KeyEvent& key,const SentencePathQueries& querie
         result.learning=sentence_.takeLearning();return result;
     }
     auto suffix=vk==Quote?std::u16string{}:symbol(vk,key.shift,config_.englishPunctuation);
-    const bool needsCurrent=vk==Tab || vk==Space || vk==38 || vk==40 || vk==Quote || !suffix.empty();
+    const int page=pageDelta(key);
+    const bool needsCurrent=page!=0 || vk==Tab || vk==Space || vk==38 || vk==40 || vk==Quote || !suffix.empty();
     if(vk==Tab || vk==Space || vk==38 || vk==40)sentence_.resetEmptyCodePending();
     if(needsCurrent && !sentence_.current()) {
         KeyResult pending;pending.handled=true;pending.awaitSentenceDecode=true;return pending;
+    }
+    if(page!=0) {
+        sentence_.moveSelection(page,config_.pageSize);return {true,false,{}};
     }
     if(vk==Tab || vk==38 || vk==40) {
         if(vk==Tab && sentence_.result().candidates.empty() && config_.tabClear)return finish();
