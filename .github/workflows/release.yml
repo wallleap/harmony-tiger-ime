@@ -5,6 +5,16 @@ on:
     tags:
       - 'v[0-9]*'
   workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号 x.y.z 或 x.y.z-beta.n（推送 tag 时忽略）'
+        required: true
+        type: string
+      dry_run:
+        description: '只构建签名并保存产物，不上传 AGC 或创建 GitHub Release'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -19,6 +29,7 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       stage: ${{ steps.version.outputs.stage }}
+      dry_run: ${{ steps.version.outputs.dry_run }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -26,15 +37,29 @@ jobs:
           persist-credentials: false
       - name: Read tag and generate release notes
         id: version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
         run: |
           set -euo pipefail
           source bin/versioning.sh
-          if [[ $GITHUB_REF_TYPE != tag ]] || ! version_parse "$GITHUB_REF_NAME" || [[ $VERSION_TAG != "$GITHUB_REF_NAME" ]]; then
-            echo '发版需要选择已存在的 vX.Y.Z 或 vX.Y.Z-beta.N tag' >&2
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            ref=$GITHUB_REF_NAME
+          elif [[ -n $INPUT_VERSION ]]; then
+            ref=v${INPUT_VERSION#v}
+          else
+            echo '发版需要推送 tag，或在手动触发时填写 version' >&2
             exit 1
           fi
+          if ! version_parse "$ref" || [[ $VERSION_TAG != "$ref" ]]; then
+            echo "无效版本：$ref" >&2
+            exit 1
+          fi
+          dry_run=false
+          if [[ $INPUT_DRY_RUN == true ]]; then dry_run=true; fi
           echo "tag=$VERSION_TAG" >> "$GITHUB_OUTPUT"
           echo "stage=$VERSION_STAGE" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
           baseline=$(release_baseline "$VERSION_TAG" HEAD)
           range=HEAD
           if [[ -n $baseline ]]; then range="$baseline..HEAD"; fi
@@ -105,6 +130,7 @@ jobs:
 
   upload-agc:
     needs: [prepare, build-sign]
+    if: needs.prepare.outputs.dry_run != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -126,6 +152,7 @@ jobs:
 
   github-release:
     needs: [prepare, build-sign]
+    if: needs.prepare.outputs.dry_run != 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write

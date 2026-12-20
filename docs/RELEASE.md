@@ -16,6 +16,10 @@ bin/release --bump current --stage stable
 对应的正式版。交互执行可省略参数。实际发版会创建带注释的 tag 并推送，由 Release
 工作流继续签名、上传和发布。
 
+也可以在 GitHub Actions 手动运行 `Release`：填写 `version`，保持 `dry_run=true`
+只验证构建、签名并保存签名产物；将 `dry_run` 设为 `false` 才会登记 AGC 并创建
+GitHub Release。手动运行不会创建或推送 tag，正式发版仍以 tag 为准。
+
 ## Release 日志范围
 
 | 当前 tag | 日志起点 |
