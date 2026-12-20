@@ -122,23 +122,28 @@ const VOICE_WAVE_SPECTRUM: string[] = [
 const VOICE_ACTION_NONE = 'none';
 const VOICE_ACTION_CANCEL = 'cancel';
 const VOICE_ACTION_NEWLINE = 'newline';
-const VOICE_PILL_LENGTH_RATIO: number = 0.365;
 const VOICE_PILL_HEIGHT_RATIO: number = 0.181;
 const VOICE_PILL_MIN_HEIGHT: number = 44;
 const VOICE_PILL_MAX_HEIGHT: number = 68;
 const VOICE_PILL_GAP_RATIO: number = 0.09;
 const VOICE_PILL_MAX_GAP: number = 38;
-const VOICE_PILL_BASE_ANGLE: number = 9.5;
-const VOICE_PILL_ACTIVE_ANGLE: number = 9.5;
 const VOICE_PILL_ACTIVE_SCALE: number = 1.14;
 const VOICE_PILL_HIT_PADDING: number = 10;
-const VOICE_HINT_WIDTH: number = 110;
-const VOICE_HINT_HEIGHT: number = 18;
+const VOICE_ACTION_TEXT_SPACE: number = 4;
+const VOICE_ACTION_LINE_PADDING: number = 6;
+const VOICE_HINT_GAP: number = 3;
 const VOICE_FOOTER_HEIGHT: number = 18;
 
 interface KeyTouchSample {
   y: number;
   time: number;
+}
+
+interface VoiceActionGlyph {
+  text: string;
+  left: number;
+  top: number;
+  angle: number;
 }
 
 class PhraseTextTarget implements LocalTextTarget {
@@ -1203,17 +1208,10 @@ struct ImePanel {
     return Math.min(this.voicePanelWidth() * VOICE_PILL_GAP_RATIO, VOICE_PILL_MAX_GAP);
   }
 
-  private voicePillLength(): number {
-    return Math.round(this.voicePanelWidth() * VOICE_PILL_LENGTH_RATIO);
-  }
-
   private voicePillHeight(): number {
-    const height = this.voicePanelHeight();
-    if (height <= 0) {
-      return VOICE_PILL_MIN_HEIGHT;
-    }
-    return Math.max(VOICE_PILL_MIN_HEIGHT,
-      Math.min(VOICE_PILL_MAX_HEIGHT, Math.round(height * VOICE_PILL_HEIGHT_RATIO)));
+    const preferredHeight = Math.max(VOICE_PILL_MIN_HEIGHT,
+      Math.min(VOICE_PILL_MAX_HEIGHT, Math.round(this.voicePanelHeight() * VOICE_PILL_HEIGHT_RATIO)));
+    return Math.min(preferredHeight, this.voicePillBaseWidth());
   }
 
   private voicePillActiveHeight(action: string): number {
@@ -1230,10 +1228,43 @@ struct ImePanel {
     return Math.round(baseWidth + this.voicePillActiveHeight(action) - this.voicePillHeight());
   }
 
+  private voicePillPathWidth(action: string): number {
+    return this.voicePillWidth(action) + this.voicePillActiveHeight(action);
+  }
+
+  private voicePillPathLeft(action: string, isRight: boolean): number {
+    return isRight ? 0 : -this.voicePillActiveHeight(action);
+  }
+
+  private voicePillCurveY(panelX: number, action: string, isRight: boolean): number {
+    const center = this.voicePillCenterX(isRight);
+    return this.voicePillActiveHeight(action) / 2 + this.voiceArcY(panelX) - this.voiceArcY(center);
+  }
+
+  private voicePillPathHeight(action: string, isRight: boolean): number {
+    const pathLeft = this.voicePillLeft(isRight, action) + this.voicePillPathLeft(action, isRight);
+    const bottom = Math.max(this.voicePillCurveY(pathLeft, action, isRight),
+      this.voicePillCurveY(pathLeft + this.voicePillPathWidth(action), action, isRight));
+    return Math.ceil(bottom + this.voicePillActiveHeight(action) / 2 + this.voiceArcRise());
+  }
+
+  private voicePillPath(action: string, isRight: boolean): string {
+    const ui = this.getUIContext();
+    const pathLeft = this.voicePillLeft(isRight, action) + this.voicePillPathLeft(action, isRight);
+    const radius = this.voicePillActiveHeight(action) / 2;
+    const halfSpan = this.voicePillWidth(action) / 2;
+    const startX = pathLeft + radius;
+    const startY = this.voicePillCurveY(startX, action, isRight) + this.voiceArcRise();
+    const controlY = startY + this.voiceArcSlope(startX) * halfSpan;
+    const endY = this.voicePillCurveY(startX + 2 * halfSpan, action, isRight) + this.voiceArcRise();
+    return `M${ui.vp2px(radius).toFixed(1)},${ui.vp2px(startY).toFixed(1)} ` +
+      `Q${ui.vp2px(radius + halfSpan).toFixed(1)},${ui.vp2px(controlY).toFixed(1)} ` +
+      `${ui.vp2px(radius + 2 * halfSpan).toFixed(1)},${ui.vp2px(endY).toFixed(1)}`;
+  }
+
   private voicePillBaseWidth(): number {
     const halfSpan = (this.voicePanelWidth() - this.voicePillGap()) / 2;
-    const edgeWidth = halfSpan + this.voicePillHeight() * 0.4;
-    return Math.max(this.voicePillLength() + this.voicePillHeight(), edgeWidth);
+    return Math.max(1, Math.floor(halfSpan));
   }
 
   private voicePillCenterX(isRight: boolean): number {
@@ -1253,23 +1284,18 @@ struct ImePanel {
     return Math.round(this.voicePillCenterY() - this.voicePillActiveHeight(action) / 2);
   }
 
-  private voicePillAngle(action: string, isRight: boolean): number {
-    const magnitude: number = this.voiceGestureAction === action
-      ? VOICE_PILL_ACTIVE_ANGLE : VOICE_PILL_BASE_ANGLE;
-    const tilt = this.voicePillTilt(magnitude);
-    return isRight ? tilt : -tilt;
+  private voiceArcRise(): number {
+    return Math.max(1, Math.round(this.voicePanelHeight() * 0.09));
   }
 
-  private voicePillTilt(magnitude: number): number {
-    const width = this.voicePanelWidth();
-    const height = this.voicePanelHeight();
-    if (width <= 0 || height <= 0) {
-      return magnitude;
-    }
-    const referenceRatio = 0.84;
-    const aspect = Math.min(1, (height / width) / referenceRatio);
-    const tangent = Math.tan(magnitude * Math.PI / 180) * aspect;
-    return Math.atan(tangent) * 180 / Math.PI;
+  private voiceArcY(panelX: number): number {
+    const offset = 2 * panelX / Math.max(1, this.voicePanelWidth()) - 1;
+    return this.voiceArcRise() * offset * offset;
+  }
+
+  private voiceArcSlope(panelX: number): number {
+    const width = Math.max(1, this.voicePanelWidth());
+    return 4 * this.voiceArcRise() * (2 * panelX / width - 1) / width;
   }
 
   private voiceWaveTop(): number {
@@ -1301,7 +1327,7 @@ struct ImePanel {
   }
 
   private voiceDomeTop(): number {
-    return Math.round(this.voicePanelHeight() * 0.691);
+    return Math.round(this.voicePanelHeight() * 0.69);
   }
 
   private voiceDomeHeight(): number {
@@ -1312,8 +1338,9 @@ struct ImePanel {
     const ui = this.getUIContext();
     const widthPx = ui.vp2px(this.voicePanelWidth());
     const heightPx = ui.vp2px(this.voiceDomeHeight());
-    const sagPx = ui.vp2px(Math.max(1, Math.round(this.voicePanelHeight() * 0.019)));
-    return `M0,${sagPx.toFixed(1)} Q${(widthPx / 2).toFixed(1)},0 ${widthPx.toFixed(1)},${sagPx.toFixed(1)} ` +
+    const risePx = ui.vp2px(this.voiceArcRise());
+    return `M0,${risePx.toFixed(1)} Q${(widthPx / 2).toFixed(1)},${(-risePx).toFixed(1)} ` +
+      `${widthPx.toFixed(1)},${risePx.toFixed(1)} ` +
       `L${widthPx.toFixed(1)},${heightPx.toFixed(1)} L0,${heightPx.toFixed(1)} Z`;
   }
 
@@ -1335,34 +1362,43 @@ struct ImePanel {
     return '松手结束';
   }
 
-  private voiceGestureIsRight(): boolean {
-    return this.voiceGestureAction === VOICE_ACTION_NEWLINE;
-  }
-
-  private voiceHintAngle(): number {
-    return this.voicePillAngle(this.voiceGestureAction, this.voiceGestureIsRight());
-  }
-
-  private voiceHintOffsetY(): number {
-    return -(this.voicePillHeight() * VOICE_PILL_ACTIVE_SCALE / 2 + 8);
-  }
-
-  private voiceHintLeft(): number {
-    const angle = this.voiceHintAngle() * Math.PI / 180;
-    const dy = this.voiceHintOffsetY();
-    const centerX = this.voicePillCenterX(this.voiceGestureIsRight()) - dy * Math.sin(angle);
-    return Math.round(centerX - VOICE_HINT_WIDTH / 2);
-  }
-
-  private voiceHintTop(): number {
-    const angle = this.voiceHintAngle() * Math.PI / 180;
-    const dy = this.voiceHintOffsetY();
-    const centerY = this.voicePillCenterY() + dy * Math.cos(angle);
-    return Math.round(centerY - VOICE_HINT_HEIGHT / 2);
-  }
-
   private voiceHintText(): string {
-    return this.voiceGestureAction === VOICE_ACTION_CANCEL ? '松手 撤回' : '松手 一键换行';
+    return this.voiceGestureAction === VOICE_ACTION_CANCEL ? '松手 取消输入' : '松手 一键换行';
+  }
+
+  private voiceActionFontSize(action: string, hint: boolean): number {
+    if (hint) {
+      return 12;
+    }
+    return this.voiceGestureAction === action ? 18 : 16;
+  }
+
+  private voiceActionGlyphs(text: string, action: string, isRight: boolean, hint: boolean): VoiceActionGlyph[] {
+    const fontSize = this.voiceActionFontSize(action, hint);
+    const glyphWidth = fontSize + 2;
+    const halfLineHeight = (fontSize + VOICE_ACTION_LINE_PADDING) / 2;
+    const words = text.split(' ');
+    const textWidth = words.join('').length * glyphWidth + (words.length - 1) * VOICE_ACTION_TEXT_SPACE;
+    const pillWidth = this.voicePillWidth(action);
+    const radius = this.voicePillActiveHeight(action) / 2;
+    const pillLeft = this.voicePillLeft(isRight, action);
+    const normalOffset = hint ? radius + VOICE_HINT_GAP + halfLineHeight : 0;
+    let centerX = (pillWidth - textWidth + glyphWidth) / 2;
+    const glyphs: VoiceActionGlyph[] = [];
+    for (const word of words) {
+      for (const character of word) {
+        const panelX = pillLeft + centerX;
+        const centerY = this.voicePillCurveY(panelX, action, isRight);
+        const tangent = Math.atan(this.voiceArcSlope(panelX));
+        const left = centerX + normalOffset * Math.sin(tangent) - glyphWidth / 2;
+        const top = centerY - normalOffset * Math.cos(tangent) - halfLineHeight;
+        const angle = tangent * 180 / Math.PI;
+        glyphs.push({ text: character, left: left, top: top, angle: angle });
+        centerX += glyphWidth;
+      }
+      centerX += VOICE_ACTION_TEXT_SPACE;
+    }
+    return glyphs;
   }
 
   private voiceHintColor(): Resource {
@@ -1379,17 +1415,11 @@ struct ImePanel {
   }
 
   private voiceActionHitAt(relX: number, relY: number, isRight: boolean): boolean {
-    const tilt = this.voicePillTilt(VOICE_PILL_BASE_ANGLE);
-    const angle = (isRight ? tilt : -tilt) * Math.PI / 180;
-    const dx = relX - this.voicePillCenterX(isRight);
-    const dy = relY - this.voicePillCenterY();
-    const cos = Math.cos(angle);
-    const sin = Math.sin(angle);
-    const localX = dx * cos + dy * sin;
-    const localY = -dx * sin + dy * cos;
+    const centerX = this.voicePillCenterX(isRight);
+    const centerY = this.voicePillCenterY() + this.voiceArcY(relX) - this.voiceArcY(centerX);
     const halfWidth = this.voicePillBaseWidth() / 2 + VOICE_PILL_HIT_PADDING;
     const halfHeight = this.voicePillHeight() / 2 + VOICE_PILL_HIT_PADDING;
-    return Math.abs(localX) <= halfWidth && Math.abs(localY) <= halfHeight;
+    return Math.abs(relX - centerX) <= halfWidth && Math.abs(relY - centerY) <= halfHeight;
   }
 
   private voiceGestureActionAt(windowX: number, windowY: number): string {
@@ -2914,7 +2944,7 @@ struct ImePanel {
         this.VoiceStatusBar()
       }
 
-      if (this.isVoiceCaptureState() && this.voiceOverlayHeight() > 0) {
+      if (this.isVoiceCaptureState() && this.voiceOverlayHeight() > 0 && this.voicePanelWidth() > 0) {
         this.VoiceInputOverlay()
       }
 
@@ -4211,6 +4241,7 @@ struct ImePanel {
       })
         .position({ left: 0, top: this.voiceDomeTop() })
         .fill($r('app.color.bg_canvas'))
+        .strokeWidth(0)
 
       Row() {
         VoiceWaveBars({
@@ -4224,12 +4255,8 @@ struct ImePanel {
       .justifyContent(FlexAlign.Center)
       .position({ left: 0, top: this.voiceWaveTop() })
 
-      this.VoiceActionPill('撤回输入', VOICE_ACTION_CANCEL, false)
+      this.VoiceActionPill('取消', VOICE_ACTION_CANCEL, false)
       this.VoiceActionPill('换行', VOICE_ACTION_NEWLINE, true)
-
-      if (this.voiceGestureAction !== VOICE_ACTION_NONE) {
-        this.VoiceActionHint()
-      }
 
       if (!this.settings.voiceLiveOutput && this.voiceText.length > 0) {
         Row() {
@@ -4269,47 +4296,43 @@ struct ImePanel {
   @Builder
   VoiceActionPill(label: string, action: string, isRight: boolean) {
     Stack({ alignContent: Alignment.Center }) {
+      Path({
+        width: this.voicePillPathWidth(action),
+        height: this.voicePillPathHeight(action, isRight),
+        commands: this.voicePillPath(action, isRight)
+      })
+        .position({ left: this.voicePillPathLeft(action, isRight), top: -this.voiceArcRise() })
+        .fillOpacity(0)
+        .stroke(this.voiceGestureAction === action
+          ? $r('app.color.bg_surface_elevated') : $r('app.color.voice_pill_fill'))
+        .strokeWidth(this.voicePillActiveHeight(action))
+        .strokeLineCap(LineCapStyle.Round)
+      this.VoiceActionText(label, action, isRight, false)
       if (this.voiceGestureAction === action) {
-        Row()
-          .width('100%')
-          .height('100%')
-          .borderRadius(this.voicePillActiveHeight(action) / 2)
-          .backgroundColor($r('app.color.bg_surface_elevated'))
-          .shadow({ radius: 16, color: '#1F000000', offsetY: 4 })
-      } else {
-        Row()
-          .width('100%')
-          .height('100%')
-          .borderRadius(this.voicePillActiveHeight(action) / 2)
-          .backgroundColor($r('app.color.voice_pill_fill'))
+        this.VoiceActionText(this.voiceHintText(), action, isRight, true)
       }
-      Text(label)
-        .fontSize(this.voiceGestureAction === action ? 18 : 16)
-        .lineHeight(this.voiceGestureAction === action ? 24 : 22)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.voicePillTextColor(action))
-        .textAlign(TextAlign.Center)
     }
     .width(this.voicePillWidth(action))
     .height(this.voicePillActiveHeight(action))
     .position({ left: this.voicePillLeft(isRight, action), top: this.voicePillTop(action) })
-    .rotate({ angle: this.voicePillAngle(action, isRight) })
     .zIndex(this.voiceGestureAction === action ? 1 : 0)
     .animation({ duration: 140, curve: Curve.EaseOut })
   }
 
   @Builder
-  VoiceActionHint() {
-    Text(this.voiceHintText())
-      .fontSize(12)
-      .lineHeight(VOICE_HINT_HEIGHT)
-      .fontWeight(FontWeight.Medium)
-      .fontColor(this.voiceHintColor())
-      .width(VOICE_HINT_WIDTH)
-      .height(VOICE_HINT_HEIGHT)
-      .textAlign(TextAlign.Center)
-      .rotate({ angle: this.voiceHintAngle() })
-      .position({ left: this.voiceHintLeft(), top: this.voiceHintTop() })
+  VoiceActionText(text: string, action: string, isRight: boolean, hint: boolean) {
+    ForEach(this.voiceActionGlyphs(text, action, isRight, hint), (glyph: VoiceActionGlyph) => {
+      Text(glyph.text)
+        .fontSize(this.voiceActionFontSize(action, hint))
+        .lineHeight(this.voiceActionFontSize(action, hint) + VOICE_ACTION_LINE_PADDING)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(hint ? this.voiceHintColor() : this.voicePillTextColor(action))
+        .width(this.voiceActionFontSize(action, hint) + 2)
+        .height(this.voiceActionFontSize(action, hint) + VOICE_ACTION_LINE_PADDING)
+        .textAlign(TextAlign.Center)
+        .rotate({ angle: glyph.angle })
+        .position({ left: glyph.left, top: glyph.top })
+    }, (glyph: VoiceActionGlyph) => `${glyph.text}-${glyph.left}-${glyph.top}-${glyph.angle}`)
   }
 
   @Builder
@@ -5865,7 +5888,7 @@ struct ImePanel {
             .width('100%')
             .padding({ left: 16, right: 16 })
           Column({ space: 8 }) {
-            Text('长按空格键或物理键盘左 Alt 说话；空格录音时可滑向「撤回输入」或「换行」')
+            Text('长按空格键或物理键盘左 Alt 说话；空格录音时可滑向「取消」或「换行」')
               .fontSize(12)
               .fontColor($r('app.color.text_secondary'))
             SettingSwitchRow({
