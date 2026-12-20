@@ -26,12 +26,8 @@ java -jar "$tool" sign-app -mode localSign -signAlg SHA256withECDSA \
   -profileFile "$materials/release.p7b"
 unzip -tq "$output"
 
-# APP is a container. Verify the signed HAP inside it and confirm its leaf certificate.
-unzip -j "$output" '*.hap' -d "$materials" >/dev/null
-shopt -s nullglob
-haps=("$materials"/*.hap)
-(( ${#haps[@]} == 1 )) || { echo '签名包中应包含一个 entry HAP' >&2; exit 1; }
-java -jar "$tool" verify-app -inFile "${haps[0]}" \
+# APP carries its own signature block; the HAP inside is the original unsigned payload.
+java -jar "$tool" verify-app -inFile "$output" \
   -outCertChain "$materials/embedded.cer" -outProfile "$materials/embedded.p7b"
 fingerprints() {
   LC_ALL=C keytool -J-Duser.language=en -printcert -file "$1" |
