@@ -69,7 +69,8 @@
 | `ic_voice_line.svg` | 键盘设置「语音输入」入口 | 24 vp | `text_primary` |
 | `ic_sentence_line.svg` | 键盘设置「整句输入」入口 | 24 vp | `text_primary` |
 | `ic_model_line.svg`、`ic_learning_line.svg` | 键盘设置「模型管理」「学习管理」入口 | 24 vp | `text_primary` |
-| `ic_settings_line.svg` | 键盘设置「更多设置」入口 | 24 vp | `text_primary` |
+| `ic_settings_line.svg` | 键盘设置首页右上角主页面入口 | 20 vp | `text_secondary` |
+| `ic_toolbar_customize_line.svg` | 键盘设置首页「定制工具栏」胶囊按钮 | 16 vp | `text_secondary` |
 | `ic_language_zh_line.svg`、`ic_language_en_line.svg`、`ic_language_switch_line.svg` | 中英文切换，「中」在左上，「英」在右下，两段弧线连接 | 24 vp | 中文激活用 `text_primary`，英文激活用 `brand_primary`，非激活字形和弧线用 `text_tertiary`，不透明度分别为 76% 和 62% |
 
 「中」字描边为 1.45 vp，「英」字和弧线为 1.25 vp。「英」字中间笔画留出更多空隙，避免缩小后粘连。

@@ -3615,6 +3615,35 @@ struct ImePanel {
   }
 
   @Builder
+  ToolbarCustomizeButton() {
+    Row({ space: 5 }) {
+      KeyboardIcon({
+        icon: $r('app.media.ic_toolbar_customize_line'),
+        tint: $r('app.color.text_secondary'),
+        iconSize: 16
+      })
+      Text('定制工具栏')
+        .fontSize(13)
+        .lineHeight(18)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+    }
+    .height(32)
+    .padding({ left: 10, right: 12 })
+    .borderRadius(16)
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor($r('app.color.keyboard_function'))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .accessibilityText('定制工具栏')
+    .onClick(() => {
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: '工具栏定制即将支持' });
+      } catch (_error) {
+      }
+    })
+  }
+
+  @Builder
   ClipboardTabSwitch() {
     Row() {
       Row() {
@@ -6086,6 +6115,7 @@ struct ImePanel {
             .borderRadius(8)
         }
         if (this.panelView === 'settings') {
+          this.ToolbarCustomizeButton()
           this.ClipboardCircleButton($r('app.media.ic_settings_line'), $r('app.color.text_secondary'), 20,
             '打开应用主页面', () => {
               this.controller()?.openMainApp();
