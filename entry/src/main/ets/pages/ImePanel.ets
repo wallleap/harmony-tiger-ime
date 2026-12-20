@@ -1029,7 +1029,7 @@ struct ImePanel {
   @StorageLink('imeReady') ready: boolean = false;
   @StorageLink('imeInitError') initError: string = '';
   @StorageLink('imeSecurityFull') securityFull: boolean = false;
-  @StorageLink('imePanelView') panelView: string = 'keyboard';
+  @StorageLink('imePanelView') @Watch('onPanelViewChanged') panelView: string = 'keyboard';
   @StorageProp('imeSchemeName') schemeName: string = DEFAULT_SCHEME_NAME;
   @StorageLink(STORAGE_HAS_PHYSICAL_KEYBOARD) hasPhysicalKeyboard: boolean = false;
   @StorageLink(STORAGE_TEMPORARY_SOFT_KEYBOARD) temporarySoftKeyboard: boolean = false;
@@ -1098,6 +1098,7 @@ struct ImePanel {
   @Provide('keyboardDarkMode') darkSkin: boolean = false;
   private readonly candidateScroller: Scroller = new Scroller();
   private readonly expandedCandidateScroller: Scroller = new Scroller();
+  private readonly settingsScroller: Scroller = new Scroller();
   private readonly emojiGridScroller: Scroller = new Scroller();
   private readonly kaomojiGridScroller: Scroller = new Scroller();
   private readonly emojiCategoryScroller: Scroller = new Scroller();
@@ -1112,6 +1113,9 @@ struct ImePanel {
   private candidateViewportWidth: number = 0;
   private candidateSwipeStart?: CandidateSwipeStart;
   private candidatePageGestureHandled: boolean = false;
+  private settingsScrollOffset: number = 0;
+  private settingsScrollRestoreOffset: number = -1;
+  private previousPanelView: string = 'keyboard';
   private panelNoticeTimer: number = -1;
   private voiceWaveTimer: number = -1;
   private skinFiles: Set<string> = new Set<string>();
@@ -1122,6 +1126,7 @@ struct ImePanel {
   };
 
   aboutToAppear(): void {
+    this.previousPanelView = this.panelView;
     const listener = this.getUIContext().getMediaQuery().matchMediaSync('(dark-mode: true)');
     this.darkSkin = listener.matches;
     this.controller()?.updateKeyboardColorMode(this.darkSkin);
@@ -1579,6 +1584,28 @@ struct ImePanel {
     if (this.phraseEditorVisible || this.phraseEditorField.length > 0) {
       this.resetPhraseEditor();
     }
+  }
+
+  onPanelViewChanged(): void {
+    const returningToSettings = this.panelView === 'settings' &&
+      (this.previousPanelView === 'model' || this.previousPanelView === 'learning');
+    this.previousPanelView = this.panelView;
+    if (returningToSettings && this.settingsScrollOffset > 0) {
+      this.settingsScrollRestoreOffset = this.settingsScrollOffset;
+    }
+  }
+
+  private restoreSettingsScroll(): void {
+    const offset = this.settingsScrollRestoreOffset;
+    if (offset <= 0 || this.panelView !== 'settings') {
+      return;
+    }
+    this.settingsScrollRestoreOffset = -1;
+    setTimeout(() => {
+      if (this.panelView === 'settings') {
+        this.settingsScroller.scrollTo({ xOffset: 0, yOffset: offset });
+      }
+    }, 0);
   }
 
   onVoiceKeyEntryRequested(): void {
@@ -5637,7 +5664,7 @@ struct ImePanel {
 
   @Builder
   SettingsView() {
-    Scroll() {
+    Scroll(this.settingsScroller) {
       Column({ space: 16 }) {
         Column({ space: 8 }) {
           Text('输入方案')
@@ -6153,6 +6180,12 @@ struct ImePanel {
     .scrollable(ScrollDirection.Vertical)
     .scrollBar(BarState.Auto)
     .align(Alignment.Top)
+    .onAppear(() => {
+      this.restoreSettingsScroll();
+    })
+    .onDidScroll(() => {
+      this.settingsScrollOffset = Math.max(0, this.settingsScroller.currentOffset().yOffset);
+    })
   }
 
   @Builder

@@ -246,6 +246,7 @@ export class ImeController {
   private softKeyboardLayoutKey: string = '';
   private darkKeyboard: boolean = false;
   private panelView: string = 'keyboard';
+  private panelReturnView: string = '';
   private is2in1: boolean = false;
   private hasPhysicalKeyboard: boolean = false;
   private temporarySoftKeyboard: boolean = false;
@@ -402,6 +403,8 @@ export class ImeController {
     }
     if (this.panelView !== this.basePanelView()) {
       this.setPanelView(this.basePanelView());
+    } else {
+      this.panelReturnView = '';
     }
   }
 
@@ -556,6 +559,7 @@ export class ImeController {
     this.is2in1 = deviceInfo.deviceType === '2in1';
     this.hasPhysicalKeyboard = false;
     this.panelView = 'keyboard';
+    this.panelReturnView = '';
     AppStorage.setOrCreate(STORAGE_READY, false);
     AppStorage.setOrCreate(STORAGE_INIT_ERROR, '');
     AppStorage.setOrCreate(STORAGE_SNAPSHOT, EMPTY_SNAPSHOT);
@@ -1066,6 +1070,13 @@ export class ImeController {
       view !== 'model' && view !== 'learning') {
       return;
     }
+    if (view !== this.panelView) {
+      if (view === 'model' || view === 'learning') {
+        this.panelReturnView = this.isManagementView() ? 'settings' : this.panelView;
+      } else {
+        this.panelReturnView = '';
+      }
+    }
     this.panelView = view;
     AppStorage.setOrCreate(STORAGE_PANEL_VIEW, view);
     if (this.panel !== null) {
@@ -1240,6 +1251,7 @@ export class ImeController {
 
   private restoreCandidatePanelMode(): void {
     this.panelView = 'candidate';
+    this.panelReturnView = '';
     AppStorage.setOrCreate(STORAGE_PANEL_VIEW, 'candidate');
     if (this.panel === null || this.panelFlag === inputMethodEngine.PanelFlag.FLAG_CANDIDATE) {
       return;
@@ -1260,10 +1272,15 @@ export class ImeController {
 
   backPanelView(): boolean {
     if (this.panelView === 'model' || this.panelView === 'learning') {
-      this.setPanelView('settings');
+      const returnView = this.panelReturnView === 'keyboard' ||
+        this.panelReturnView === 'candidate' || this.panelReturnView === 'settings'
+        ? this.panelReturnView : 'settings';
+      this.panelReturnView = '';
+      this.setPanelView(returnView);
       return true;
     }
     if (this.panelView === 'settings') {
+      this.panelReturnView = '';
       this.setPanelView(this.basePanelView());
       return true;
     }
