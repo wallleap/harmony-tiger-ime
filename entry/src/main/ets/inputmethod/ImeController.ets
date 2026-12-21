@@ -1766,6 +1766,23 @@ export class ImeController {
     });
   }
 
+  openExternalUrl(url: string): Promise<void> {
+    const value = url.trim();
+    if (value.length === 0) {
+      return Promise.reject(new Error('empty external url'));
+    }
+    const want: Want = {
+      action: 'ohos.want.action.viewData',
+      entities: ['entity.system.browsable'],
+      uri: value
+    };
+    try {
+      return this.context.startAbility(want);
+    } catch (error) {
+      return Promise.reject(error as Error);
+    }
+  }
+
   private isSettingsGroupView(view: string): boolean {
     return view === 'settingsScheme' || view === 'settingsCandidate' ||
       view === 'settingsBehavior' || view === 'settingsKeys' || view === 'settingsVoice' ||

@@ -10,7 +10,13 @@ import {
 import { SYMBOL_PANEL_CATEGORIES, SymbolPanelCategory } from '../inputmethod/SymbolPanelData';
 import { EMOJI_CATEGORIES, EMOJI_HISTORY_LIMIT, EmojiCategory, KAOMOJI_CATEGORIES } from '../inputmethod/EmojiPanelData';
 import { IME_SCHEMES, ImeScheme } from '../inputmethod/SchemeCatalog';
-import { VOICE_KEY_GUIDE_INTRO, VOICE_KEY_GUIDE_SECTIONS, VoiceKeyGuideSection } from '../inputmethod/VoiceKeyGuideData';
+import {
+  VOICE_KEY_CONSOLE_URL,
+  VOICE_KEY_GUIDE_INTRO,
+  VOICE_KEY_GUIDE_SECTIONS,
+  VOICE_KEY_OFFICIAL_DOC_URL,
+  VoiceKeyGuideSection
+} from '../inputmethod/VoiceKeyGuideData';
 import {
   CandidateView,
   ClipboardItemView,
@@ -3183,6 +3189,44 @@ struct ImePanel {
     return `…${this.voiceHotwordsDraft.substring(this.voiceHotwordsDraft.length - 16)}`;
   }
 
+  private voiceGuideLinkUrl(line: string): string {
+    if (line.indexOf(VOICE_KEY_CONSOLE_URL) >= 0) {
+      return VOICE_KEY_CONSOLE_URL;
+    }
+    if (line.indexOf(VOICE_KEY_OFFICIAL_DOC_URL) >= 0) {
+      return VOICE_KEY_OFFICIAL_DOC_URL;
+    }
+    return '';
+  }
+
+  private voiceGuideLinkLabel(line: string, url: string): string {
+    const index = line.indexOf(url);
+    if (index <= 0) {
+      return line;
+    }
+    return line.substring(0, index).trim();
+  }
+
+  private openExternalUrl(url: string): void {
+    const controller = this.controller();
+    if (controller === null) {
+      this.showOpenLinkFailure();
+      return;
+    }
+    controller.openExternalUrl(url).catch((error: Error) => {
+      hilog.warn(0x0001, 'TigerImePanel', 'open external url failed: %{public}s', error.message);
+      this.showOpenLinkFailure();
+    });
+  }
+
+  private showOpenLinkFailure(): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: '无法打开浏览器' });
+    } catch (_error) {
+      // Ignore toast failures when the UI context is unavailable.
+    }
+  }
+
   private updateNumber(name: string, current: number, delta: number, minimum: number, maximum: number): void {
     const controller = this.controller();
     if (controller === null) {
@@ -3429,11 +3473,38 @@ struct ImePanel {
                 .fontColor($r('app.color.text_primary'))
                 .width('100%')
               ForEach(section.lines, (line: string) => {
-                Text(line)
-                  .fontSize(13)
-                  .lineHeight(19)
-                  .fontColor($r('app.color.text_secondary'))
+                if (this.voiceGuideLinkUrl(line).length > 0) {
+                  Column({ space: 2 }) {
+                    Text(this.voiceGuideLinkLabel(line, this.voiceGuideLinkUrl(line)))
+                      .fontSize(13)
+                      .lineHeight(19)
+                      .fontColor($r('app.color.text_secondary'))
+                      .width('100%')
+                    Row() {
+                      Text(this.voiceGuideLinkUrl(line))
+                        .fontSize(13)
+                        .lineHeight(19)
+                        .fontColor($r('app.color.brand_primary'))
+                        .decoration({ type: TextDecorationType.Underline, color: $r('app.color.brand_primary') })
+                        .layoutWeight(1)
+                    }
+                    .width('100%')
+                    .padding({ top: 2, bottom: 2 })
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+                    .accessibilityText(`在浏览器打开 ${this.voiceGuideLinkUrl(line)}`)
+                    .onClick(() => {
+                      this.openExternalUrl(this.voiceGuideLinkUrl(line));
+                    })
+                  }
                   .width('100%')
+                  .alignItems(HorizontalAlign.Start)
+                } else {
+                  Text(line)
+                    .fontSize(13)
+                    .lineHeight(19)
+                    .fontColor($r('app.color.text_secondary'))
+                    .width('100%')
+                }
               }, (line: string) => line)
             }
             .width('100%')
@@ -6929,46 +7000,150 @@ struct ImePanel {
   @Builder
   SettingsVoiceView() {
     Scroll() {
-      Column() {
-        Column({ space: 8 }) {
-          Text('长按空格键或物理键盘左 Alt 说话；空格录音时可滑向「取消」「持续识别」或「换行」')
-            .fontSize(12)
-            .fontColor($r('app.color.text_secondary'))
+      Column({ space: 12 }) {
+        Row({ space: 12 }) {
+          Row() {
+            KeyboardIcon({
+              icon: $r('app.media.ic_voice_line'),
+              tint: $r('app.color.brand_primary'),
+              iconSize: 20
+            })
+          }
+          .width(36)
+          .height(36)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .backgroundColor($r('app.color.brand_soft'))
+          .borderRadius(18)
+
+          Column({ space: 2 }) {
+            Text('按住说话')
+              .fontSize(15)
+              .lineHeight(22)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_primary'))
+            Text('长按空格键或左 Alt 说话\n录音时可滑向「取消」「持续识别」或「换行」')
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor($r('app.color.text_secondary'))
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+        .padding(14)
+        .alignItems(VerticalAlign.Center)
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(16)
+
+        Column() {
           SettingSwitchRow({
             title: '实时输出',
-            subtitle: '开启后软键盘边说边写入编辑框；关闭时结束识别后上屏。外接键盘在悬浮胶囊内实时预览，松手后上屏',
+            subtitle: '开启后边说边写入编辑框，关闭后识别结束上屏',
             isOn: this.settings.voiceLiveOutput,
             onToggle: (value: boolean) => this.updateBoolean('voiceLiveOutput', value)
           })
-          Text(this.voiceKeySaved ? 'API Key 已保存，点此更换' : '点此输入 API Key')
-            .fontSize(14)
-            .fontColor($r('app.color.brand_primary'))
-            .onClick(() => this.beginVoiceKeyEntry())
-          Text(this.voiceHotwords.length > 0
-            ? `语音热词：${this.voiceHotwords.join('、')}`
-            : '语音热词：未配置')
-            .fontSize(12)
-            .fontColor($r('app.color.text_secondary'))
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Row({ space: 16 }) {
-            Text(this.voiceHotwords.length > 0 ? '修改语音热词' : '设置语音热词')
-              .fontSize(14)
-              .fontColor($r('app.color.brand_primary'))
-              .onClick(() => this.beginVoiceHotwordsEntry())
-            if (this.voiceHotwords.length > 0) {
-              Text('清除热词')
-                .fontSize(14)
-                .fontColor($r('app.color.text_danger'))
-                .onClick(() => { this.clearVoiceHotwords(); })
+
+          Divider()
+            .color($r('app.color.divider'))
+            .strokeWidth(1)
+            .margin({ left: 16, right: 16 })
+
+          Row({ space: 12 }) {
+            Column({ space: 2 }) {
+              Text('API Key')
+                .fontSize(16)
+                .lineHeight(24)
+                .fontColor($r('app.color.text_primary'))
+              Text(this.voiceKeySaved ? '已保存，点此更换' : '未配置，点此输入')
+                .fontSize(12)
+                .lineHeight(18)
+                .fontColor($r('app.color.text_secondary'))
             }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Text(this.voiceKeySaved ? '更换' : '去设置')
+              .fontSize(14)
+              .lineHeight(20)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.brand_primary'))
+            KeyboardIcon({
+              icon: $r('app.media.ic_chevron_right_line'),
+              tint: $r('app.color.text_tertiary'),
+              iconSize: 18
+            })
           }
-          Text('如何获取火山引擎 API Key ›')
+          .width('100%')
+          .constraintSize({ minHeight: 56 })
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+          .accessibilityText('设置 API Key')
+          .onClick(() => this.beginVoiceKeyEntry())
+
+          Divider()
+            .color($r('app.color.divider'))
+            .strokeWidth(1)
+            .margin({ left: 16, right: 16 })
+
+          Row({ space: 12 }) {
+            Column({ space: 2 }) {
+              Text('语音热词')
+                .fontSize(16)
+                .lineHeight(24)
+                .fontColor($r('app.color.text_primary'))
+              Text(this.voiceHotwords.length > 0
+                ? this.voiceHotwords.join('、')
+                : '未配置，可改善人名、品牌及专业术语识别')
+                .fontSize(12)
+                .lineHeight(18)
+                .fontColor($r('app.color.text_secondary'))
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Text(this.voiceHotwords.length > 0 ? '修改' : '去设置')
+              .fontSize(14)
+              .lineHeight(20)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.brand_primary'))
+            KeyboardIcon({
+              icon: $r('app.media.ic_chevron_right_line'),
+              tint: $r('app.color.text_tertiary'),
+              iconSize: 18
+            })
+          }
+          .width('100%')
+          .constraintSize({ minHeight: 56 })
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+          .accessibilityText('设置语音热词')
+          .onClick(() => this.beginVoiceHotwordsEntry())
+        }
+        .width('100%')
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(16)
+
+        Row({ space: 16 }) {
+          Text('获取 API Key ›')
             .fontSize(14)
+            .lineHeight(20)
+            .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.brand_primary'))
             .onClick(() => { this.voiceKeyGuideVisible = true; })
-          Row({ space: 16 }) {
-            Text('清除')
+          if (this.voiceHotwords.length > 0) {
+            Text('清除热词')
+              .fontSize(14)
+              .lineHeight(20)
+              .fontColor($r('app.color.text_danger'))
+              .onClick(() => { this.clearVoiceHotwords(); })
+          }
+          if (this.voiceKeySaved) {
+            Text('清除 Key')
+              .fontSize(14)
+              .lineHeight(20)
               .fontColor($r('app.color.text_danger'))
               .onClick(() => {
                 this.controller()?.saveVoiceApiKey('').then(() => {
@@ -6977,23 +7152,41 @@ struct ImePanel {
                 }).catch(() => { this.voiceKeyMessage = '清除失败'; });
               })
           }
-          Text(this.voiceHotwordsMessage.length > 0
-            ? this.voiceHotwordsMessage
-            : '语音热词用于改善人名、品牌和专业术语的近音误识别')
-            .fontSize(12)
-            .fontColor($r('app.color.text_secondary'))
-          Text(this.voiceKeyMessage.length > 0 ? this.voiceKeyMessage :
-            '使用高准确率识别；录音需在系统中开启完整体验模式，并授予麦克风权限')
-            .fontSize(12)
-            .fontColor($r('app.color.text_secondary'))
         }
         .width('100%')
-        .padding(16)
-        .backgroundColor($r('app.color.bg_surface'))
-        .borderRadius(16)
+        .padding({ left: 4, right: 4 })
+        .alignItems(VerticalAlign.Center)
+
+        if (this.voiceHotwordsMessage.length > 0 || this.voiceKeyMessage.length > 0) {
+          Column({ space: 4 }) {
+            if (this.voiceHotwordsMessage.length > 0) {
+              Text(this.voiceHotwordsMessage)
+                .fontSize(12)
+                .lineHeight(18)
+                .fontColor($r('app.color.text_secondary'))
+                .width('100%')
+            }
+            if (this.voiceKeyMessage.length > 0) {
+              Text(this.voiceKeyMessage)
+                .fontSize(12)
+                .lineHeight(18)
+                .fontColor($r('app.color.text_secondary'))
+                .width('100%')
+            }
+          }
+          .width('100%')
+          .padding({ left: 4, right: 4 })
+        }
+
+        Text('使用高准确率识别；需开启完全访问并授予麦克风权限')
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
+          .padding({ left: 4, right: 4, bottom: 8 })
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 8, bottom: 16 })
+      .padding({ left: 16, right: 16, top: 8, bottom: 24 })
     }
     .width('100%')
     .layoutWeight(1)
