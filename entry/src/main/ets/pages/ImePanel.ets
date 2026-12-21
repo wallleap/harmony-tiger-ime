@@ -4087,6 +4087,7 @@ struct ImePanel {
           .width(TOOLBAR_APP_ICON_SIZE)
           .height(TOOLBAR_APP_ICON_SIZE)
           .objectFit(ImageFit.Contain)
+          .draggable(false)
           .accessibilityLevel('no')
       }
       .width(TOOLBAR_EDGE_WIDTH)

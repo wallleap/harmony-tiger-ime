@@ -677,6 +677,7 @@ struct Settings {
               .width('100%')
               .height('100%')
               .objectFit(ImageFit.Contain)
+              .draggable(false)
           }
           .width(this.iconSize())
           .height(this.iconSize())

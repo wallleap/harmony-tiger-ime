@@ -443,6 +443,7 @@ struct Onboarding {
         .width(14)
         .height(14)
         .objectFit(ImageFit.Contain)
+        .draggable(false)
         .colorFilter(this.secondaryIconFilter)
     }
     .width('100%')
@@ -515,6 +516,7 @@ struct Onboarding {
                 .width(14)
                 .height(14)
                 .objectFit(ImageFit.Contain)
+                .draggable(false)
                 .colorFilter(this.secondaryIconFilter)
             }
             .width('100%')
@@ -536,6 +538,7 @@ struct Onboarding {
       Image($r('app.media.guide_hand'))
         .width(28)
         .height(28)
+        .draggable(false)
         .position({ x: Math.round(this.demoContentWidth() * 0.44), y: 242 })
         .opacity(this.demoPhase <= 1 ? 1 : 0)
         .scale({ x: this.demoPhase === 1 ? 0.92 : 1, y: this.demoPhase === 1 ? 0.92 : 1 })
@@ -617,6 +620,7 @@ struct Onboarding {
       Image($r('app.media.guide_hand'))
         .width(28)
         .height(28)
+        .draggable(false)
         .position({ x: Math.max(0, this.demoContentWidth() - 66), y: this.demoPhase >= 4 ? 142 : 93 })
         .opacity(this.demoPhase >= 2 ? 1 : 0)
         .scale({
@@ -637,6 +641,7 @@ struct Onboarding {
         .width(20)
         .height(20)
         .objectFit(ImageFit.Contain)
+        .draggable(false)
         .colorFilter(this.inverseIconFilter)
     }
     .width(18)
@@ -716,6 +721,7 @@ struct Onboarding {
               .width(16)
               .height(16)
               .objectFit(ImageFit.Contain)
+              .draggable(false)
               .colorFilter(this.secondaryIconFilter)
               .opacity(this.selectionPopupOpen() ? 1 : 0)
               .animation({ duration: 220, curve: Curve.EaseInOut })
@@ -793,6 +799,7 @@ struct Onboarding {
         Image($r('app.media.guide_hand'))
           .width(28)
           .height(28)
+          .draggable(false)
           .margin({ top: 16, right: 114 })
           .opacity(this.demoPhase >= 1 && this.demoPhase <= 4 ? 1 : 0)
           .translate({
@@ -987,6 +994,7 @@ struct Onboarding {
               .width(16)
               .height(16)
               .objectFit(ImageFit.Contain)
+              .draggable(false)
               .colorFilter(this.secondaryIconFilter)
               .margin({ right: 8 })
           }
@@ -1001,6 +1009,7 @@ struct Onboarding {
               .width(22)
               .height(22)
               .objectFit(ImageFit.Contain)
+              .draggable(false)
               .colorFilter(this.inverseIconFilter)
           }
         }
@@ -1034,6 +1043,7 @@ struct Onboarding {
             .width(22)
             .height(22)
             .objectFit(ImageFit.Contain)
+            .draggable(false)
             .colorFilter(this.imeEnabled ? this.inverseIconFilter : this.secondaryIconFilter)
         }
         .width('100%')

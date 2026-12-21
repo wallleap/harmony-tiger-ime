@@ -83,6 +83,7 @@ struct ToolbarIcon {
       .width(this.iconSize)
       .height(this.iconSize)
       .objectFit(ImageFit.Contain)
+      .draggable(false)
       .colorFilter(this.colorFilter(this.darkMode))
       .accessibilityLevel('no')
   }
@@ -424,6 +425,7 @@ struct FloatingToolbar {
               .width(FLOATING_TOOLBAR_APP_ICON_SIZE)
               .height(FLOATING_TOOLBAR_APP_ICON_SIZE)
               .objectFit(ImageFit.Contain)
+              .draggable(false)
               .accessibilityLevel('no')
           }
           .width(FLOATING_TOOLBAR_ITEM_WIDTH)
