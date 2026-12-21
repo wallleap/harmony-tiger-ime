@@ -1530,7 +1530,7 @@ export class ImeController {
       return;
     }
     if (view !== this.panelView) {
-      if (view === 'model' || view === 'learning') {
+      if (view === 'model' || view === 'learning' || view === 'settingsComments') {
         this.panelReturnView = this.isManagementView() ? 'settings' : this.panelView;
       } else {
         this.panelReturnView = '';
@@ -1731,6 +1731,14 @@ export class ImeController {
 
   backPanelView(): boolean {
     if (this.isSettingsGroupView(this.panelView)) {
+      if (this.panelView === 'settingsComments' && this.panelReturnView.length > 0) {
+        const returnView = this.panelReturnView === 'keyboard' ||
+          this.panelReturnView === 'candidate' || this.panelReturnView === 'settings'
+          ? this.panelReturnView : 'settings';
+        this.panelReturnView = '';
+        this.setPanelView(returnView);
+        return true;
+      }
       this.setPanelView('settings');
       return true;
     }
@@ -1787,7 +1795,7 @@ export class ImeController {
   private isSettingsGroupView(view: string): boolean {
     return view === 'settingsScheme' || view === 'settingsCandidate' ||
       view === 'settingsBehavior' || view === 'settingsKeys' || view === 'settingsVoice' ||
-      view === 'settingsSentence';
+      view === 'settingsSentence' || view === 'settingsComments';
   }
 
   setSettingBoolean(name: string, value: boolean): void {
@@ -1799,8 +1807,20 @@ export class ImeController {
       next.shiftToggle = value;
     } else if (name === 'englishPunctuation') {
       next.englishPunctuation = value;
-    } else if (name === 'showComment') {
-      next.showComment = value;
+    } else if (name === 'commentPinyin') {
+      next.commentPinyin = value;
+    } else if (name === 'commentSplit') {
+      next.commentSplit = value;
+    } else if (name === 'commentUnicode') {
+      next.commentUnicode = value;
+    } else if (name === 'tempCommentPinyin') {
+      next.tempCommentPinyin = value;
+    } else if (name === 'tempCommentSplit') {
+      next.tempCommentSplit = value;
+    } else if (name === 'tempCommentFullCode') {
+      next.tempCommentFullCode = value;
+    } else if (name === 'tempCommentUnicode') {
+      next.tempCommentUnicode = value;
     } else if (name === 'embedCode') {
       next.embedCode = value;
     } else if (name === 'voiceLiveOutput') {
@@ -1824,6 +1844,18 @@ export class ImeController {
     } else {
       return;
     }
+    this.applySettings(next);
+  }
+
+  setCommentOrder(order: string[]): void {
+    const next = cloneSettings(this.settings);
+    next.commentOrder = order.slice();
+    this.applySettings(next);
+  }
+
+  setTempCommentOrder(order: string[]): void {
+    const next = cloneSettings(this.settings);
+    next.tempCommentOrder = order.slice();
     this.applySettings(next);
   }
 
@@ -2423,7 +2455,9 @@ export class ImeController {
       pageSize: this.settings.pageSize,
       shiftToggle: this.settings.shiftToggle,
       englishPunctuation: this.settings.englishPunctuation,
-      showComment: this.settings.showComment,
+      // Keep the complete annotation string in the native snapshot. The
+      // keyboard UI filters and reorders the visible parts locally.
+      showComment: true,
       tabClear: this.settings.tabClear,
       clearOnNoCode: this.settings.clearOnNoCode,
       mixedInput: this.settings.mixedInput,

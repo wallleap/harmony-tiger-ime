@@ -9,7 +9,19 @@ import {
 } from '../inputmethod/ImeController';
 import { SYMBOL_PANEL_CATEGORIES, SymbolPanelCategory } from '../inputmethod/SymbolPanelData';
 import { EMOJI_CATEGORIES, EMOJI_HISTORY_LIMIT, EmojiCategory, KAOMOJI_CATEGORIES } from '../inputmethod/EmojiPanelData';
-import { IME_SCHEMES, ImeScheme } from '../inputmethod/SchemeCatalog';
+import { findScheme, IME_SCHEMES, ImeScheme } from '../inputmethod/SchemeCatalog';
+import {
+  COMMENT_FULL_CODE,
+  COMMENT_PINYIN,
+  COMMENT_SPLIT,
+  COMMENT_UNICODE,
+  CommentPart,
+  composeAnnotationParts,
+  normalizeCommentOrder,
+  normalizeNormalCommentOrder,
+  TEMPORARY_PINYIN_MODE,
+  parseAnnotationParts
+} from '../inputmethod/CommentParts';
 import {
   VOICE_KEY_CONSOLE_URL,
   VOICE_KEY_GUIDE_INTRO,
@@ -205,12 +217,28 @@ interface SettingsEntry {
   icon: Resource;
 }
 
+interface CommentOption {
+  id: string;
+  label: string;
+  subtitle: string;
+}
+
 const SETTINGS_GRID_COLUMNS = 4;
 const SETTINGS_GRID_GAP = 10;
 const SETTINGS_ENTRY_HEIGHT = 86;
+const COMMENT_OPTION_HEIGHT = 64;
+const COMMENT_OPTION_STRIDE = COMMENT_OPTION_HEIGHT + 1;
+const COMMENT_DRAG_LONG_PRESS_MS = 300;
+const COMMENT_DRAG_ANIM_MS = 200;
+const COMMENT_GROUP_NORMAL = 'normal';
+const COMMENT_GROUP_TEMPORARY = 'temporary';
 
 const SETTINGS_ENTRIES: SettingsEntry[] = [
   { id: 'settingsScheme', label: '输入方案', icon: $r('app.media.ic_keyboard_line') },
+  { id: 'emoji', label: '表情', icon: $r('app.media.ic_emoji_line') },
+  { id: 'clipboard', label: '剪贴板', icon: $r('app.media.ic_clipboard_line') },
+  { id: 'phrases', label: '常用语', icon: $r('app.media.ic_phrase_add_line') },
+  { id: 'settingsComments', label: '候选注释', icon: $r('app.media.ic_annotation_line') },
   { id: 'settingsCandidate', label: '输入与候选', icon: $r('app.media.ic_candidate_line') },
   { id: 'settingsBehavior', label: '输入行为', icon: $r('app.media.ic_behavior_line') },
   { id: 'settingsKeys', label: '按键设置', icon: $r('app.media.ic_keyboard_line') },
@@ -1187,6 +1215,16 @@ struct ImePanel {
   @State phraseEditorError: string = '';
   @State panelNotice: string = '';
   @State schemeSwitchNotice: string = '';
+  @State commentDragGroup: string = '';
+  @State commentDragIndex: number = -1;
+  @State commentDragTargetIndex: number = -1;
+  @State commentDragOffsetY: number = 0;
+  @State commentDragSettling: boolean = false;
+  private commentTouchGroup: string = '';
+  private commentTouchIndex: number = -1;
+  private commentTouchStartY: number = 0;
+  private commentTouchPressed: boolean = false;
+  private commentLongPressTimer: number = -1;
   @State confirmRemove: boolean = false;
   @State confirmClearLearning: boolean = false;
   @State learningNotice: string = '';
@@ -1224,6 +1262,7 @@ struct ImePanel {
   private settingsScrollOffset: number = 0;
   private settingsScrollRestoreOffset: number = -1;
   private previousPanelView: string = 'keyboard';
+  private settingsToolReturn: boolean = false;
   private panelNoticeTimer: number = -1;
   private voiceWaveTimer: number = -1;
   private skinFiles: Set<string> = new Set<string>();
@@ -1273,6 +1312,7 @@ struct ImePanel {
     }
     this.cancelModelReadyAnimation();
     this.stopVoiceWaveTimer();
+    this.resetCommentDrag();
   }
 
   onVoiceStateChanged(): void {
@@ -1668,6 +1708,14 @@ struct ImePanel {
       this.goBack();
       return true;
     }
+    if (this.emojiPanelVisible) {
+      this.closeEmojiPanel(true);
+      return true;
+    }
+    if (this.clipboardPanelVisible) {
+      this.closeClipboardPanel(true);
+      return true;
+    }
     if (this.isManagementView()) {
       return this.controller()?.backPanelView() ?? false;
     }
@@ -1682,10 +1730,6 @@ struct ImePanel {
       }
       return false;
     }
-    this.emojiPanelVisible = false;
-    if (this.clipboardPanelVisible) {
-      this.closeClipboardPanel();
-    }
     this.leaveSymbolKeyboard();
     return true;
   }
@@ -1698,6 +1742,7 @@ struct ImePanel {
     this.voiceHotwordsMessage = '';
     this.clearActiveClipboardCandidate();
     this.setFloatingCandidatesExpanded(false);
+    this.settingsToolReturn = false;
     this.emojiPanelVisible = false;
     if (this.phraseEditorVisible || this.phraseEditorField.length > 0) {
       this.resetPhraseEditor();
@@ -1808,7 +1853,8 @@ struct ImePanel {
   private isSettingsDetailView(view: string): boolean {
     return view === 'model' || view === 'learning' || view === 'settingsScheme' ||
       view === 'settingsCandidate' || view === 'settingsBehavior' ||
-      view === 'settingsKeys' || view === 'settingsVoice' || view === 'settingsSentence';
+      view === 'settingsKeys' || view === 'settingsVoice' || view === 'settingsSentence' ||
+      view === 'settingsComments';
   }
 
   private isCandidateWindowActive(): boolean {
@@ -1974,7 +2020,7 @@ struct ImePanel {
         this.openEmojiPanel();
         break;
       case 'annotation':
-        this.updateBoolean('showComment', !this.settings.showComment);
+        this.openPanel('settingsComments');
         break;
       case 'model':
       case 'learning':
@@ -1984,6 +2030,12 @@ struct ImePanel {
   }
 
   private openEmojiPanel(): void {
+    if (this.isManagementView()) {
+      this.settingsToolReturn = true;
+      this.openPanel('keyboard');
+    } else {
+      this.settingsToolReturn = false;
+    }
     this.clearActiveClipboardCandidate();
     const context = this.getUIContext().getHostContext();
     if (this.emojiPreferences === undefined && context !== undefined) {
@@ -2370,6 +2422,9 @@ struct ImePanel {
     }
     if (this.panelView === 'settingsSentence') {
       return '整句输入';
+    }
+    if (this.panelView === 'settingsComments') {
+      return '候选注释';
     }
     if (this.panelView === 'model') {
       return '模型管理';
@@ -2775,14 +2830,416 @@ struct ImePanel {
   }
 
   private openSettingsEntry(id: string): void {
+    if (id === 'emoji') {
+      this.openEmojiPanel();
+      return;
+    }
+    if (id === 'clipboard') {
+      this.openClipboardPanel(0);
+      return;
+    }
+    if (id === 'phrases') {
+      this.openClipboardPanel(1);
+      return;
+    }
     this.openPanel(id);
   }
 
-  private openClipboardPanel(): void {
+  private commentOptionLabel(id: string): string {
+    if (id === COMMENT_SPLIT) {
+      return '拆分提示';
+    }
+    if (id === COMMENT_PINYIN) {
+      return '拼音';
+    }
+    if (id === COMMENT_FULL_CODE) {
+      return '全码';
+    }
+    return 'U 区';
+  }
+
+  private commentOptionSubtitle(id: string): string {
+    if (id === COMMENT_SPLIT) {
+      return '显示候选的字形拆分部件';
+    }
+    if (id === COMMENT_PINYIN) {
+      return '显示候选的拼音读音';
+    }
+    if (id === COMMENT_FULL_CODE) {
+      return '临时拼音反查时显示完整编码';
+    }
+    return '显示 Unicode 分区说明';
+  }
+
+  private commentOptions(): CommentOption[] {
+    const scheme = findScheme(this.settings.schemeId);
+    const supported: string[] = [COMMENT_PINYIN, COMMENT_UNICODE];
+    if (scheme.hasSplit) {
+      supported.push(COMMENT_SPLIT);
+    }
+    const order = normalizeNormalCommentOrder(this.settings.commentOrder);
+    const result: CommentOption[] = [];
+    for (let index = 0; index < order.length; index++) {
+      const id = order[index];
+      if (supported.indexOf(id) < 0) {
+        continue;
+      }
+      result.push({
+        id: id,
+        label: this.commentOptionLabel(id),
+        subtitle: this.commentOptionSubtitle(id)
+      });
+    }
+    return result;
+  }
+
+  private tempCommentOptions(): CommentOption[] {
+    const scheme = findScheme(this.settings.schemeId);
+    const supported: string[] = [COMMENT_PINYIN, COMMENT_FULL_CODE, COMMENT_UNICODE];
+    if (scheme.hasSplit) {
+      supported.push(COMMENT_SPLIT);
+    }
+    const order = normalizeCommentOrder(this.settings.tempCommentOrder);
+    const result: CommentOption[] = [];
+    for (let index = 0; index < order.length; index++) {
+      const id = order[index];
+      if (supported.indexOf(id) < 0) {
+        continue;
+      }
+      result.push({
+        id: id,
+        label: this.commentOptionLabel(id),
+        subtitle: this.commentOptionSubtitle(id)
+      });
+    }
+    return result;
+  }
+
+  private commentOptionsForGroup(group: string): CommentOption[] {
+    return group === COMMENT_GROUP_TEMPORARY ? this.tempCommentOptions() : this.commentOptions();
+  }
+
+  private commentOptionEnabled(id: string): boolean {
+    if (id === COMMENT_SPLIT) {
+      return this.settings.commentSplit;
+    }
+    if (id === COMMENT_PINYIN) {
+      return this.settings.commentPinyin;
+    }
+    return this.settings.commentUnicode;
+  }
+
+  private tempCommentOptionEnabled(id: string): boolean {
+    if (id === COMMENT_SPLIT) {
+      return this.settings.tempCommentSplit;
+    }
+    if (id === COMMENT_PINYIN) {
+      return this.settings.tempCommentPinyin;
+    }
+    if (id === COMMENT_FULL_CODE) {
+      return this.settings.tempCommentFullCode;
+    }
+    return this.settings.tempCommentUnicode;
+  }
+
+  private commentOptionEnabledForGroup(group: string, id: string): boolean {
+    return group === COMMENT_GROUP_TEMPORARY
+      ? this.tempCommentOptionEnabled(id) : this.commentOptionEnabled(id);
+  }
+
+  private enabledCommentIds(): string[] {
+    const result: string[] = [];
+    if (this.settings.commentSplit) {
+      result.push(COMMENT_SPLIT);
+    }
+    if (this.settings.commentPinyin) {
+      result.push(COMMENT_PINYIN);
+    }
+    if (this.settings.commentUnicode) {
+      result.push(COMMENT_UNICODE);
+    }
+    return result;
+  }
+
+  private enabledTempCommentIds(): string[] {
+    const result: string[] = [];
+    if (this.settings.tempCommentSplit) {
+      result.push(COMMENT_SPLIT);
+    }
+    if (this.settings.tempCommentFullCode) {
+      result.push(COMMENT_FULL_CODE);
+    }
+    if (this.settings.tempCommentPinyin) {
+      result.push(COMMENT_PINYIN);
+    }
+    if (this.settings.tempCommentUnicode) {
+      result.push(COMMENT_UNICODE);
+    }
+    return result;
+  }
+
+  private hasEnabledComment(): boolean {
+    const options = this.commentOptions();
+    for (let index = 0; index < options.length; index++) {
+      if (this.commentOptionEnabled(options[index].id)) {
+        return true;
+      }
+    }
+    const tempOptions = this.tempCommentOptions();
+    for (let index = 0; index < tempOptions.length; index++) {
+      if (this.tempCommentOptionEnabled(tempOptions[index].id)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private candidateAnnotation(item: CandidateView): string {
+    if (item.annotation.length === 0) {
+      return '';
+    }
+    const scheme = findScheme(this.settings.schemeId);
+    const parts: CommentPart[] = parseAnnotationParts(
+      item.annotation,
+      this.snapshot.mode,
+      scheme.hasSplit
+    );
+    if (this.snapshot.mode === TEMPORARY_PINYIN_MODE) {
+      return composeAnnotationParts(
+        parts,
+        normalizeCommentOrder(this.settings.tempCommentOrder),
+        this.enabledTempCommentIds()
+      );
+    }
+    return composeAnnotationParts(
+      parts,
+      normalizeNormalCommentOrder(this.settings.commentOrder),
+      this.enabledCommentIds()
+    );
+  }
+
+  private beginCommentDrag(group: string, index: number): void {
+    if (this.commentDragGroup.length > 0 || this.commentDragSettling) {
+      return;
+    }
+    const count = this.commentOptionsForGroup(group).length;
+    if (index < 0 || index >= count) {
+      return;
+    }
+    this.getUIContext().animateTo({ duration: COMMENT_DRAG_ANIM_MS, curve: Curve.EaseOut }, () => {
+      this.commentDragGroup = group;
+      this.commentDragIndex = index;
+      this.commentDragTargetIndex = index;
+      this.commentDragOffsetY = 0;
+      this.commentDragSettling = false;
+    });
+    triggerKeyHaptic();
+  }
+
+  private cancelCommentLongPress(): void {
+    if (this.commentLongPressTimer >= 0) {
+      clearTimeout(this.commentLongPressTimer);
+      this.commentLongPressTimer = -1;
+    }
+  }
+
+  private clearCommentTouch(): void {
+    this.cancelCommentLongPress();
+    this.commentTouchGroup = '';
+    this.commentTouchIndex = -1;
+    this.commentTouchPressed = false;
+  }
+
+  private startCommentTouch(group: string, index: number, windowY: number): void {
+    if (this.commentDragGroup.length > 0 || this.commentDragSettling) {
+      return;
+    }
+    this.cancelCommentLongPress();
+    this.commentTouchGroup = group;
+    this.commentTouchIndex = index;
+    this.commentTouchStartY = windowY;
+    this.commentTouchPressed = true;
+    this.commentLongPressTimer = setTimeout(() => {
+      this.commentLongPressTimer = -1;
+      if (!this.commentTouchPressed || this.commentTouchGroup !== group || this.commentTouchIndex !== index) {
+        return;
+      }
+      this.beginCommentDrag(group, index);
+    }, COMMENT_DRAG_LONG_PRESS_MS);
+  }
+
+  private moveCommentTouch(group: string, index: number, windowY: number): void {
+    if (!this.commentTouchPressed || this.commentTouchGroup !== group || this.commentTouchIndex !== index) {
+      return;
+    }
+    if (this.commentDragGroup === group && this.commentDragIndex === index) {
+      this.updateCommentDrag(windowY - this.commentTouchStartY);
+      return;
+    }
+    if (Math.abs(windowY - this.commentTouchStartY) > 8) {
+      this.cancelCommentLongPress();
+    }
+  }
+
+  private endCommentTouch(group: string, index: number, commit: boolean): void {
+    this.cancelCommentLongPress();
+    const wasPressed = this.commentTouchPressed &&
+      this.commentTouchGroup === group && this.commentTouchIndex === index;
+    this.commentTouchPressed = false;
+    this.commentTouchGroup = '';
+    this.commentTouchIndex = -1;
+    if (commit && wasPressed && this.commentDragGroup === group && this.commentDragIndex === index) {
+      this.finishCommentDrag();
+    }
+  }
+
+  private updateCommentDrag(offsetY: number): void {
+    if (this.commentDragGroup.length === 0 || this.commentDragIndex < 0 || this.commentDragSettling) {
+      return;
+    }
+    const count = this.commentOptionsForGroup(this.commentDragGroup).length;
+    if (count <= 0) {
+      return;
+    }
+    const from = this.commentDragIndex;
+    const minOffset = -from * COMMENT_OPTION_STRIDE;
+    const maxOffset = (count - 1 - from) * COMMENT_OPTION_STRIDE;
+    const clampedOffset = Math.max(minOffset, Math.min(maxOffset, offsetY));
+    const delta = Math.round(clampedOffset / COMMENT_OPTION_STRIDE);
+    const target = Math.max(0, Math.min(count - 1, from + delta));
+    this.commentDragOffsetY = clampedOffset;
+    if (target !== this.commentDragTargetIndex) {
+      this.getUIContext().animateTo({ duration: COMMENT_DRAG_ANIM_MS, curve: Curve.EaseOut }, () => {
+        this.commentDragTargetIndex = target;
+      });
+      triggerKeyHaptic();
+    }
+  }
+
+  private finishCommentDrag(): void {
+    if (this.commentDragGroup.length === 0 || this.commentDragIndex < 0 || this.commentDragSettling) {
+      return;
+    }
+    this.settleCommentDrag(this.commentDragTargetIndex);
+  }
+
+  private cancelCommentDrag(): void {
+    if (this.commentDragGroup.length === 0 || this.commentDragIndex < 0 || this.commentDragSettling) {
+      return;
+    }
+    this.settleCommentDrag(this.commentDragIndex);
+  }
+
+  private settleCommentDrag(targetIndex: number): void {
+    const group = this.commentDragGroup;
+    const from = this.commentDragIndex;
+    const count = this.commentOptionsForGroup(group).length;
+    if (count <= 0 || from < 0 || from >= count) {
+      this.resetCommentDrag();
+      return;
+    }
+    const target = Math.max(0, Math.min(count - 1, targetIndex));
+    const settleOffset = (target - from) * COMMENT_OPTION_STRIDE;
+    this.getUIContext().animateTo({
+      duration: COMMENT_DRAG_ANIM_MS,
+      curve: Curve.EaseOut,
+      onFinish: () => {
+        this.commitCommentDrag(group, from, target);
+      }
+    }, () => {
+      if (target !== this.commentDragTargetIndex) {
+        this.commentDragTargetIndex = target;
+      }
+      this.commentDragOffsetY = settleOffset;
+      this.commentDragSettling = true;
+    });
+  }
+
+  private commitCommentDrag(group: string, from: number, target: number): void {
+    if (this.commentDragGroup !== group || this.commentDragIndex !== from || !this.commentDragSettling) {
+      return;
+    }
+    const options = this.commentOptionsForGroup(group);
+    if (from !== target && from >= 0 && from < options.length && target >= 0 && target < options.length) {
+      const ids: string[] = [];
+      for (let index = 0; index < options.length; index++) {
+        ids.push(options[index].id);
+      }
+      const moved = ids.splice(from, 1)[0];
+      ids.splice(target, 0, moved);
+      const temporary = group === COMMENT_GROUP_TEMPORARY;
+      const order = temporary
+        ? normalizeCommentOrder(this.settings.tempCommentOrder)
+        : normalizeNormalCommentOrder(this.settings.commentOrder);
+      for (let index = 0; index < order.length; index++) {
+        if (ids.indexOf(order[index]) < 0) {
+          ids.push(order[index]);
+        }
+      }
+      if (temporary) {
+        this.controller()?.setTempCommentOrder(ids);
+      } else {
+        this.controller()?.setCommentOrder(ids);
+      }
+      triggerKeyHaptic();
+    }
+    this.resetCommentDrag();
+  }
+
+  private resetCommentDrag(): void {
+    this.clearCommentTouch();
+    this.commentDragGroup = '';
+    this.commentDragIndex = -1;
+    this.commentDragTargetIndex = -1;
+    this.commentDragOffsetY = 0;
+    this.commentDragSettling = false;
+  }
+
+  private commentRowLifted(group: string, index: number): boolean {
+    return this.commentDragGroup === group && this.commentDragIndex === index && !this.commentDragSettling;
+  }
+
+  private commentRowTranslateY(group: string, index: number): number {
+    if (this.commentDragGroup !== group || this.commentDragIndex < 0) {
+      return 0;
+    }
+    const from = this.commentDragIndex;
+    if (index === from) {
+      return this.commentDragOffsetY;
+    }
+    const target = this.commentDragTargetIndex;
+    if (from < target && index > from && index <= target) {
+      return -COMMENT_OPTION_STRIDE;
+    }
+    if (from > target && index >= target && index < from) {
+      return COMMENT_OPTION_STRIDE;
+    }
+    return 0;
+  }
+
+  private closeEmojiPanel(restoreSettings: boolean = false): void {
+    const shouldRestore = restoreSettings && this.settingsToolReturn;
+    this.settingsToolReturn = false;
+    this.emojiPanelVisible = false;
+    if (shouldRestore) {
+      if (this.settingsScrollOffset > 0) {
+        this.settingsScrollRestoreOffset = this.settingsScrollOffset;
+      }
+      this.openPanel('settings');
+    }
+  }
+
+  private openClipboardPanel(tab: number = 0): void {
+    if (this.isManagementView()) {
+      this.settingsToolReturn = true;
+      this.openPanel('keyboard');
+    } else {
+      this.settingsToolReturn = false;
+    }
     this.clearActiveClipboardCandidate();
     this.controller()?.setLocalTextTarget(null);
     this.clipboardPanelVisible = true;
-    this.clipboardTab = 0;
+    this.clipboardTab = tab === 1 ? 1 : 0;
     this.clipboardMenuVisible = false;
     this.confirmClearClipboard = false;
     this.phraseManageVisible = false;
@@ -2792,10 +3249,14 @@ struct ImePanel {
     this.panelNotice = '';
     const controller = this.controller();
     controller?.reloadClipboardData();
-    controller?.prepareClipboardPanel();
+    if (this.clipboardTab === 0) {
+      controller?.prepareClipboardPanel();
+    }
   }
 
-  private closeClipboardPanel(): void {
+  private closeClipboardPanel(restoreSettings: boolean = false): void {
+    const shouldRestore = restoreSettings && this.settingsToolReturn;
+    this.settingsToolReturn = false;
     this.controller()?.setLocalTextTarget(null);
     this.clipboardPanelVisible = false;
     this.clipboardMenuVisible = false;
@@ -2804,7 +3265,14 @@ struct ImePanel {
     this.phraseEditorVisible = false;
     this.phraseEditorField = '';
     this.phraseEditorError = '';
-    this.presentClipboardCandidateIfNeeded();
+    if (shouldRestore) {
+      if (this.settingsScrollOffset > 0) {
+        this.settingsScrollRestoreOffset = this.settingsScrollOffset;
+      }
+      this.openPanel('settings');
+    } else {
+      this.presentClipboardCandidateIfNeeded();
+    }
   }
 
   private showPanelNotice(text: string): void {
@@ -3792,7 +4260,7 @@ struct ImePanel {
         this.ClipboardCircleButton($r('app.media.ic_chevron_left_line'), $r('app.color.text_secondary'), 20,
           '返回', () => {
             triggerKeyHaptic();
-            this.emojiPanelVisible = false;
+            this.closeEmojiPanel(true);
           })
         Text(this.expressionCategoryLabel(this.emojiCategoryIndex))
           .layoutWeight(1)
@@ -4054,7 +4522,7 @@ struct ImePanel {
               KeyboardIcon({
                 icon: shortcut.icon,
                 iconSize: TOOLBAR_ICON_SIZE,
-                tint: shortcut.id === 'annotation' && this.settings.showComment
+                tint: shortcut.id === 'annotation' && this.hasEnabledComment()
                   ? $r('app.color.brand_primary') : $r('app.color.text_secondary')
               })
             }
@@ -4212,7 +4680,7 @@ struct ImePanel {
         } else {
           this.ClipboardCircleButton($r('app.media.ic_chevron_left_line'), $r('app.color.text_secondary'), 20,
             '返回', () => {
-              this.closeClipboardPanel();
+              this.closeClipboardPanel(true);
             })
         }
       }
@@ -5199,8 +5667,8 @@ struct ImePanel {
                     ? $r('app.color.text_inverse')
                     : $r('app.color.text_primary'))
                   .maxLines(1)
-                if (this.settings.showComment && item.annotation.length > 0) {
-                  Text(item.annotation)
+                if (this.candidateAnnotation(item).length > 0) {
+                  Text(this.candidateAnnotation(item))
                     .fontSize('10vp')
                     .lineHeight(14)
                     .fontColor(this.snapshot.selectedCandidate === index
@@ -5216,13 +5684,14 @@ struct ImePanel {
               .background(this.CandidateHighlight(index), { align: Alignment.Center })
               .borderRadius(8)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-              .accessibilityText(`${index + 1} ${item.display}${item.annotation}`)
+              .accessibilityText(`${index + 1} ${item.display}${this.candidateAnnotation(item)}`)
               .onClick(() => {
                 if (!this.candidatePageGestureHandled) {
                   this.chooseCandidate(index);
                 }
               })
-            }, (item: CandidateView, index: number) => `${index}-${item.display}-${item.annotation}`)
+            }, (item: CandidateView, index: number) =>
+              `${index}-${item.display}-${item.annotation}-${this.candidateAnnotation(item)}`)
           }
           .height('100%')
           .padding({ right: floating ? 0 : this.keyboardEdgeFadeWidth() - TOOLBAR_RIGHT_FADE_START })
@@ -5522,7 +5991,7 @@ struct ImePanel {
             CandidateItemRow({
               index: index,
               display: item.display,
-              annotation: this.settings.showComment ? item.annotation : '',
+              annotation: this.candidateAnnotation(item),
               selected: this.snapshot.selectedCandidate === index,
               inKeyboard: true,
               onTap: () => {
@@ -5530,7 +5999,8 @@ struct ImePanel {
                 this.chooseCandidate(index);
               }
             })
-          }, (item: CandidateView, index: number) => `${index}-${item.display}-${item.annotation}`)
+          }, (item: CandidateView, index: number) =>
+            `${index}-${item.display}-${item.annotation}-${this.candidateAnnotation(item)}`)
         }
         .width('100%')
         .padding({ left: 8, right: 8, bottom: 4 })
@@ -6524,7 +6994,7 @@ struct ImePanel {
             CandidateItemRow({
               index: index,
               display: item.display,
-              annotation: this.settings.showComment ? item.annotation : '',
+              annotation: this.candidateAnnotation(item),
               selected: this.snapshot.selectedCandidate === index,
               inKeyboard: true,
               onTap: () => {
@@ -6532,7 +7002,8 @@ struct ImePanel {
                 this.chooseCandidate(index);
               }
             })
-          }, (item: CandidateView, index: number) => `${index}-${item.display}-${item.annotation}`)
+          }, (item: CandidateView, index: number) =>
+            `${index}-${item.display}-${item.annotation}-${this.candidateAnnotation(item)}`)
         }
         .width('100%')
         .padding({ left: 8, right: 8, top: 4, bottom: 4 })
@@ -6673,6 +7144,8 @@ struct ImePanel {
         this.SettingsVoiceView()
       } else if (this.panelView === 'settingsSentence') {
         this.SettingsSentenceView()
+      } else if (this.panelView === 'settingsComments') {
+        this.SettingsCommentsView()
       } else {
         this.SettingsView()
       }
@@ -7007,18 +7480,6 @@ struct ImePanel {
             .strokeWidth(1)
             .margin({ left: 16, right: 16 })
           SettingSwitchRow({
-            title: '显示候选注释',
-            subtitle: '在候选中显示编码或拆分提示',
-            isOn: this.settings.showComment,
-            onToggle: (value: boolean) => {
-              this.updateBoolean('showComment', value);
-            }
-          })
-          Divider()
-            .color($r('app.color.divider'))
-            .strokeWidth(1)
-            .margin({ left: 16, right: 16 })
-          SettingSwitchRow({
             title: '嵌入编码',
             subtitle: '将未提交的编码显示在编辑框中',
             isOn: this.settings.embedCode,
@@ -7117,6 +7578,179 @@ struct ImePanel {
     .scrollable(ScrollDirection.Vertical)
     .scrollBar(BarState.Auto)
     .align(Alignment.Top)
+  }
+
+  @Builder
+  SettingsCommentsView() {
+    Scroll() {
+      Column({ space: 12 }) {
+        Text('正常候选与临时拼音分别设置；开启后显示在候选注释中，长按右侧手柄 300ms 后上下拖动可调整显示顺序')
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+          .padding({ left: 16, right: 16 })
+
+        this.SettingsCommentGroup(
+          COMMENT_GROUP_NORMAL,
+          '正常候选',
+          '按当前方案显示候选的拼音、U 区和拆分提示'
+        )
+
+        this.SettingsCommentGroup(
+          COMMENT_GROUP_TEMPORARY,
+          '临时拼音',
+          '独立设置临时拼音反查候选的注释内容与顺序'
+        )
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 16 })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .scrollable(ScrollDirection.Vertical)
+    .enableScrollInteraction(this.commentDragGroup.length === 0)
+    .scrollBar(BarState.Auto)
+    .align(Alignment.Top)
+  }
+
+  @Builder
+  SettingsCommentGroup(group: string, title: string, subtitle: string) {
+    Column({ space: 8 }) {
+      Column({ space: 2 }) {
+        Text(title)
+          .fontSize(14)
+          .lineHeight(20)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+        Text(subtitle)
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_secondary'))
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: 16, right: 16 })
+
+      Column() {
+        ForEach(this.commentOptionsForGroup(group), (option: CommentOption, index: number) => {
+          Column() {
+            Row({ space: 12 }) {
+              Column({ space: 2 }) {
+                Text(option.label)
+                  .fontSize(16)
+                  .lineHeight(24)
+                  .fontColor($r('app.color.text_primary'))
+                Text(option.subtitle)
+                  .fontSize(12)
+                  .lineHeight(18)
+                  .fontColor($r('app.color.text_secondary'))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Toggle({
+                type: ToggleType.Switch,
+                isOn: this.commentOptionEnabledForGroup(group, option.id)
+              })
+                .selectedColor($r('app.color.brand_primary'))
+                .accessibilityText(option.label)
+                .onChange((value: boolean) => {
+                  this.updateBoolean(this.commentSettingName(group, option.id), value);
+                })
+
+              Row() {
+                KeyboardIcon({
+                  icon: $r('app.media.ic_list_line'),
+                  tint: this.commentDragGroup === group && this.commentDragIndex === index
+                    ? $r('app.color.brand_primary')
+                    : $r('app.color.text_tertiary'),
+                  iconSize: 20
+                })
+              }
+              .width(40)
+              .height(COMMENT_OPTION_HEIGHT)
+              .justifyContent(FlexAlign.Center)
+              .accessibilityText(`长按拖动调整${option.label}顺序`)
+              .onTouch((event: TouchEvent) => {
+                if (event.type === TouchType.Down && event.touches.length > 0) {
+                  this.startCommentTouch(group, index, event.touches[0].windowY);
+                } else if (event.type === TouchType.Move && event.touches.length > 0) {
+                  this.moveCommentTouch(group, index, event.touches[0].windowY);
+                } else if (event.type === TouchType.Up) {
+                  this.endCommentTouch(group, index, true);
+                } else if (event.type === TouchType.Cancel) {
+                  this.endCommentTouch(group, index, false);
+                  if (this.commentDragGroup === group && this.commentDragIndex === index) {
+                    this.cancelCommentDrag();
+                  }
+                }
+              })
+            }
+            .width('100%')
+            .height(COMMENT_OPTION_HEIGHT)
+            .padding({ left: 16, right: 8 })
+            .alignItems(VerticalAlign.Center)
+            .backgroundColor(this.commentDragGroup === group && this.commentDragIndex === index
+              ? $r('app.color.brand_soft')
+              : (this.commentDragGroup === group && this.commentDragIndex >= 0 &&
+                this.commentDragTargetIndex === index
+                ? $r('app.color.bg_surface_nested') : Color.Transparent))
+            .borderRadius(12)
+            .scale({
+              x: this.commentRowLifted(group, index) ? 1.05 : 1,
+              y: this.commentRowLifted(group, index) ? 1.05 : 1
+            })
+            .shadow({
+              radius: this.commentRowLifted(group, index) ? 20 : 0,
+              color: this.commentRowLifted(group, index)
+                ? $r('app.color.keyboard_key_shadow') : Color.Transparent,
+              offsetX: 0,
+              offsetY: this.commentRowLifted(group, index) ? 8 : 0
+            })
+
+            if (index < this.commentOptionsForGroup(group).length - 1) {
+              Divider()
+                .color($r('app.color.divider'))
+                .strokeWidth(1)
+                .margin({ left: 16, right: 16 })
+            }
+          }
+          .width('100%')
+          .translate({ y: this.commentRowTranslateY(group, index) })
+          .zIndex(this.commentDragGroup === group && this.commentDragIndex === index ? 10 : 0)
+        }, (option: CommentOption) => `${group}-${option.id}`)
+      }
+      .width('100%')
+      .padding({ top: 4, bottom: 4 })
+      .backgroundColor($r('app.color.bg_surface'))
+      .borderRadius(16)
+    }
+    .width('100%')
+  }
+
+  private commentSettingName(group: string, id: string): string {
+    if (group === COMMENT_GROUP_TEMPORARY) {
+      if (id === COMMENT_SPLIT) {
+        return 'tempCommentSplit';
+      }
+      if (id === COMMENT_PINYIN) {
+        return 'tempCommentPinyin';
+      }
+      if (id === COMMENT_FULL_CODE) {
+        return 'tempCommentFullCode';
+      }
+      return 'tempCommentUnicode';
+    }
+    if (id === COMMENT_SPLIT) {
+      return 'commentSplit';
+    }
+    if (id === COMMENT_PINYIN) {
+      return 'commentPinyin';
+    }
+    return 'commentUnicode';
   }
 
   @Builder

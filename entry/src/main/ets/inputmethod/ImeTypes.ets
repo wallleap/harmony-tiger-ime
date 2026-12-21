@@ -1,4 +1,10 @@
 import { DEFAULT_SCHEME_ID, normalizeSchemeId, schemeName } from './SchemeCatalog';
+import {
+  COMMENT_NORMAL_DEFAULT_ORDER,
+  COMMENT_TEMP_DEFAULT_ORDER,
+  normalizeCommentOrder,
+  normalizeNormalCommentOrder
+} from './CommentParts';
 
 export const STORAGE_SNAPSHOT: string = 'imeSnapshot';
 export const STORAGE_SETTINGS: string = 'imeSettings';
@@ -80,7 +86,18 @@ export interface ImeSettings {
   pageSize: number;
   shiftToggle: boolean;
   englishPunctuation: boolean;
-  showComment: boolean;
+  // Legacy fields: settings saved before comment parts were split by mode.
+  showComment?: boolean;
+  commentFullCode?: boolean;
+  commentPinyin: boolean;
+  commentSplit: boolean;
+  commentUnicode: boolean;
+  commentOrder: string[];
+  tempCommentPinyin: boolean;
+  tempCommentSplit: boolean;
+  tempCommentFullCode: boolean;
+  tempCommentUnicode: boolean;
+  tempCommentOrder: string[];
   embedCode: boolean;
   voiceLiveOutput: boolean;
   tabClear: boolean;
@@ -151,7 +168,15 @@ export const DEFAULT_SETTINGS: ImeSettings = {
   pageSize: 5,
   shiftToggle: true,
   englishPunctuation: false,
-  showComment: true,
+  commentPinyin: true,
+  commentSplit: true,
+  commentUnicode: true,
+  commentOrder: COMMENT_NORMAL_DEFAULT_ORDER.slice(),
+  tempCommentPinyin: true,
+  tempCommentSplit: true,
+  tempCommentFullCode: true,
+  tempCommentUnicode: true,
+  tempCommentOrder: COMMENT_TEMP_DEFAULT_ORDER.slice(),
   embedCode: false,
   voiceLiveOutput: false,
   tabClear: true,
@@ -223,7 +248,15 @@ export function cloneSettings(source: ImeSettings): ImeSettings {
     pageSize: source.pageSize,
     shiftToggle: source.shiftToggle,
     englishPunctuation: source.englishPunctuation,
-    showComment: source.showComment,
+    commentPinyin: source.commentPinyin,
+    commentSplit: source.commentSplit,
+    commentUnicode: source.commentUnicode,
+    commentOrder: source.commentOrder.slice(),
+    tempCommentPinyin: source.tempCommentPinyin,
+    tempCommentSplit: source.tempCommentSplit,
+    tempCommentFullCode: source.tempCommentFullCode,
+    tempCommentUnicode: source.tempCommentUnicode,
+    tempCommentOrder: source.tempCommentOrder.slice(),
     embedCode: source.embedCode,
     voiceLiveOutput: source.voiceLiveOutput,
     tabClear: source.tabClear,
@@ -246,13 +279,29 @@ export function clampSettingNumber(value: number, fallback: number, minimum: num
 }
 
 export function normalizeSettings(input: ImeSettings): ImeSettings {
+  const legacyCommentEnabled = input.showComment === true;
+  const commentPinyin = input.commentPinyin === undefined ? legacyCommentEnabled : input.commentPinyin === true;
+  const commentSplit = input.commentSplit === undefined ? legacyCommentEnabled : input.commentSplit === true;
+  const commentUnicode = input.commentUnicode === undefined ? legacyCommentEnabled : input.commentUnicode === true;
+  const legacyFullCode = input.commentFullCode === undefined
+    ? legacyCommentEnabled : input.commentFullCode === true;
   return {
     schemeId: normalizeSchemeId(input.schemeId),
     maxCodeLength: clampSettingNumber(input.maxCodeLength, DEFAULT_SETTINGS.maxCodeLength, 1, 16),
     pageSize: clampSettingNumber(input.pageSize, DEFAULT_SETTINGS.pageSize, 1, 10),
     shiftToggle: input.shiftToggle === true,
     englishPunctuation: input.englishPunctuation === true,
-    showComment: input.showComment === true,
+    commentPinyin: commentPinyin,
+    commentSplit: commentSplit,
+    commentUnicode: commentUnicode,
+    commentOrder: normalizeNormalCommentOrder(input.commentOrder),
+    tempCommentPinyin: input.tempCommentPinyin === undefined ? commentPinyin : input.tempCommentPinyin === true,
+    tempCommentSplit: input.tempCommentSplit === undefined ? commentSplit : input.tempCommentSplit === true,
+    tempCommentFullCode: input.tempCommentFullCode === undefined
+      ? legacyFullCode : input.tempCommentFullCode === true,
+    tempCommentUnicode: input.tempCommentUnicode === undefined ? commentUnicode : input.tempCommentUnicode === true,
+    tempCommentOrder: input.tempCommentOrder === undefined
+      ? normalizeCommentOrder(input.commentOrder) : normalizeCommentOrder(input.tempCommentOrder),
     embedCode: input.embedCode === true,
     voiceLiveOutput: input.voiceLiveOutput === true,
     tabClear: input.tabClear === true,
