@@ -40,7 +40,8 @@
 
 - 整句模型 `sentence-fivegram-mobile.bin`（`TCSKNM03`，约 387 MiB）不随 HAP
   打包，而是在用户授权后从 `ModelConfig.ets` 中配置的地址下载：原始地址为
-  <https://github.com/wallleap/huma-rime-config/releases/download/LTS/sentence-fivegram-mobile.bin>，
+  <https://github.com/wallleap/harmony-tiger-ime/releases/download/lts/sentence-fivegram-mobile.bin>
+  （tigirl 开发者修改版，托管于本项目 `lts` Release），
   下载时优先使用常用 GitHub 镜像并在失败时回退原始地址。再分发前应确认该模型
   权重、训练与评测语料、码表及其他外部资源的许可与来源。
 

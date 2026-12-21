@@ -14,6 +14,9 @@ import { DEFAULT_MODEL_VIEW, ModelView } from './ImeTypes';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'TigerModel';
+const SEGMENT_BYTES: number = 8 * 1024 * 1024;
+const SEGMENT_MAX_ATTEMPTS: number = 4;
+const SEGMENT_RETRY_DELAY_MS: number = 800;
 
 function delay(milliseconds: number): Promise<void> {
   return new Promise<void>((resolve) => {
@@ -30,11 +33,18 @@ function errorText(error: Error): string {
   return JSON.stringify(error);
 }
 
-interface DownloadAttempt {
-  complete: boolean;
+interface SegmentResult {
+  ok: boolean;
   cancelled: boolean;
-  retryable: boolean;
   error: string;
+}
+
+interface ParsedContentRange {
+  hasValue: boolean;
+  valid: boolean;
+  start: number;
+  end: number;
+  total: number;
 }
 
 export class ModelManager {
@@ -223,6 +233,9 @@ export class ModelManager {
     if (startOffset > MODEL_SIZE_BYTES) {
       this.unlinkIfExists(this.partPath);
       startOffset = 0;
+    } else if (startOffset > 0 && !this.hasValidMagic(this.partPath)) {
+      this.unlinkIfExists(this.partPath);
+      startOffset = 0;
     }
     this.downloaded = startOffset;
     this.publish();
@@ -240,21 +253,62 @@ export class ModelManager {
         if (job !== this.generation) {
           return;
         }
-        this.message = sourceIndex === 0
-          ? '正在下载整句模型…'
-          : `正在尝试备用下载源（${sourceIndex + 1}/${sources.length}）…`;
-        this.publish();
-        const attempt = await this.attemptDownload(sources[sourceIndex], job, this.downloaded);
-        if (job !== this.generation || attempt.cancelled) {
+        const source = sources[sourceIndex];
+        if (sourceIndex > 0) {
+          this.message = `正在尝试备用下载源（${sourceIndex + 1}/${sources.length}）…`;
+          this.publish();
+        }
+        let sourceFailed = false;
+        while (this.downloaded < MODEL_SIZE_BYTES) {
+          if (job !== this.generation) {
+            return;
+          }
+          let segmentDone = false;
+          for (let attempt = 0; attempt < SEGMENT_MAX_ATTEMPTS; attempt++) {
+            if (attempt > 0) {
+              this.message = `下载重试中（第 ${attempt + 1}/${SEGMENT_MAX_ATTEMPTS} 次）…`;
+              this.publish();
+              await delay(SEGMENT_RETRY_DELAY_MS * attempt);
+              if (job !== this.generation) {
+                return;
+              }
+            }
+            const result = await this.fetchSegment(source, job);
+            if (job !== this.generation || result.cancelled) {
+              return;
+            }
+            if (result.ok) {
+              segmentDone = true;
+              break;
+            }
+            lastError = result.error;
+            hilog.warn(
+              DOMAIN,
+              TAG,
+              'segment attempt failed: source=%{public}d attempt=%{public}d downloaded=%{public}d error=%{public}s',
+              sourceIndex + 1,
+              attempt + 1,
+              this.downloaded,
+              result.error
+            );
+          }
+          if (!segmentDone) {
+            sourceFailed = true;
+            break;
+          }
+        }
+        if (job !== this.generation) {
           return;
         }
-        if (attempt.complete) {
-          lastError = '';
-          break;
-        }
-        lastError = attempt.error;
-        if (!attempt.retryable) {
-          break;
+        if (sourceFailed) {
+          hilog.warn(
+            DOMAIN,
+            TAG,
+            'download source exhausted: source=%{public}d downloaded=%{public}d',
+            sourceIndex + 1,
+            this.downloaded
+          );
+          continue;
         }
       }
       if (job !== this.generation) {
@@ -290,189 +344,156 @@ export class ModelManager {
     }
   }
 
-  private async attemptDownload(url: string, job: number, startOffset: number): Promise<DownloadAttempt> {
-    const resumeRequested = startOffset > 0;
-    let rangeHonored = !resumeRequested;
-    let restarted = false;
-    let ended = false;
-    let overrun = false;
-    let streamError = '';
-    let doneResolve: (() => void) | null = null;
-    const endSignal = new Promise<void>((resolve) => {
-      doneResolve = resolve;
-    });
-    let fd = -1;
+  private async fetchSegment(url: string, job: number): Promise<SegmentResult> {
+    const startOffset = this.downloaded;
+    const requestedBytes = Math.min(SEGMENT_BYTES, MODEL_SIZE_BYTES - startOffset);
+    const endOffset = startOffset + requestedBytes - 1;
     const request = http.createHttp();
     this.request = request;
-    let lastReport = 0;
-
-    const closePart = (): void => {
-      if (fd >= 0) {
-        try {
-          fs.fsyncSync(fd);
-        } catch (error) {
-          hilog.warn(DOMAIN, TAG, 'fsync failed: %{public}s', errorText(error as Error));
-        }
-        try {
-          fs.closeSync(fd);
-        } catch (error) {
-          hilog.warn(DOMAIN, TAG, 'close part failed: %{public}s', errorText(error as Error));
-        }
-        fd = -1;
-      }
-    };
-
-    request.on('headersReceive', (headers: Object) => {
-      if (job !== this.generation) {
-        return;
-      }
-      const contentRange = this.headerValue(headers, 'content-range');
-      if (resumeRequested && contentRange.length > 0) {
-        const prefix = `bytes ${startOffset}-`;
-        rangeHonored = contentRange.trim().toLowerCase().startsWith(prefix);
-      }
-    });
-
-    request.on('dataReceive', (chunk: ArrayBuffer) => {
-      if (job !== this.generation || fd < 0 || chunk.byteLength === 0) {
-        return;
-      }
-      try {
-        if (resumeRequested && !rangeHonored && !restarted) {
-          closePart();
-          const restartedFile = fs.openSync(
-            this.partPath,
-            fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | fs.OpenMode.TRUNC
-          );
-          fd = restartedFile.fd;
-          this.downloaded = 0;
-          restarted = true;
-        }
-        if (this.downloaded + chunk.byteLength > MODEL_SIZE_BYTES) {
-          overrun = true;
-          request.destroy();
-          return;
-        }
-        let offset = 0;
-        while (offset < chunk.byteLength) {
-          const written = fs.writeSync(fd, chunk.slice(offset));
-          if (written <= 0) {
-            throw new Error('写入模型文件失败');
-          }
-          offset += written;
-          this.downloaded += written;
-        }
-        const now = Date.now();
-        if (now - lastReport >= 200 || this.downloaded === MODEL_SIZE_BYTES) {
-          lastReport = now;
-          this.state = 'downloading';
-          this.publish();
-        }
-      } catch (error) {
-        streamError = errorText(error as Error);
-        hilog.error(DOMAIN, TAG, 'stream write failed: %{public}s', streamError);
-        request.destroy();
-      }
-    });
-
-    request.on('dataEnd', () => {
-      ended = true;
-      if (doneResolve !== null) {
-        doneResolve();
-        doneResolve = null;
-      }
-    });
-
     try {
-      const file = fs.openSync(
-        this.partPath,
-        fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE |
-          (resumeRequested ? fs.OpenMode.APPEND : fs.OpenMode.TRUNC)
-      );
-      fd = file.fd;
-      const headers: Record<string, string> = {
-        'Accept-Encoding': 'identity'
-      };
-      if (resumeRequested) {
-        headers['Range'] = `bytes=${startOffset}-`;
-      }
       const options: http.HttpRequestOptions = {
         method: http.RequestMethod.GET,
-        header: headers,
-        connectTimeout: 30000,
-        readTimeout: 120000,
-        usingCache: false
+        header: {
+          'Accept-Encoding': 'identity',
+          'Range': `bytes=${startOffset}-${endOffset}`
+        },
+        expectDataType: http.HttpDataType.ARRAY_BUFFER,
+        connectTimeout: 20000,
+        readTimeout: 60000,
+        usingCache: false,
+        maxLimit: requestedBytes + 1024 * 1024
       };
-      const status = await request.requestInStream(url, options);
-      if ((status === 200 || status === 206) && !ended) {
-        await Promise.race<void>([endSignal, delay(1500)]);
-      }
+      const response = await request.request(url, options);
       if (job !== this.generation) {
-        return { complete: false, cancelled: true, retryable: false, error: '' };
+        return { ok: false, cancelled: true, error: '' };
       }
-      if (overrun) {
+      const status = response.responseCode as number;
+      if (status === 416) {
+        this.unlinkIfExists(this.partPath);
+        this.downloaded = 0;
+        return { ok: false, cancelled: false, error: 'HTTP 416，已重置下载' };
+      }
+      if (status !== 206) {
+        return { ok: false, cancelled: false, error: `HTTP ${status}` };
+      }
+      const contentRange = this.parseContentRange(this.headerValue(response.header, 'content-range'));
+      if (contentRange.hasValue && !contentRange.valid) {
+        return { ok: false, cancelled: false, error: '下载源返回的 Content-Range 无法解析' };
+      }
+      if (contentRange.hasValue && contentRange.start !== startOffset) {
         return {
-          complete: false,
+          ok: false,
           cancelled: false,
-          retryable: true,
-          error: '服务器返回的数据超过模型声明大小'
+          error: `下载源分段位置不一致（期望 ${startOffset}，返回 ${contentRange.start}）`
         };
       }
-      if (streamError.length > 0) {
-        return { complete: false, cancelled: false, retryable: false, error: streamError };
-      }
-      if (status !== 200 && status !== 206) {
-        if (status === 416 && this.downloaded === MODEL_SIZE_BYTES) {
-          return { complete: true, cancelled: false, retryable: false, error: '' };
-        }
+      if (contentRange.hasValue && contentRange.total > 0 &&
+        contentRange.total !== MODEL_SIZE_BYTES) {
         return {
-          complete: false,
+          ok: false,
           cancelled: false,
-          retryable: true,
-          error: `HTTP ${status}`
+          error: `下载源文件大小不一致（${contentRange.total} 字节）`
         };
       }
-      if (this.downloaded === MODEL_SIZE_BYTES) {
-        return { complete: true, cancelled: false, retryable: false, error: '' };
+      const result = response.result;
+      if (!(result instanceof ArrayBuffer)) {
+        return { ok: false, cancelled: false, error: '下载源返回了非二进制数据' };
       }
-      return {
-        complete: false,
-        cancelled: false,
-        retryable: true,
-        error: this.downloaded > startOffset
-          ? `下载中断（${this.downloaded} / ${MODEL_SIZE_BYTES} 字节）`
-          : '下载源未返回完整数据'
-      };
+      const chunk = result as ArrayBuffer;
+      if (chunk.byteLength <= 0 || chunk.byteLength > requestedBytes) {
+        return { ok: false, cancelled: false, error: `分段大小异常（${chunk.byteLength} 字节）` };
+      }
+      if (contentRange.hasValue && contentRange.valid &&
+        chunk.byteLength !== contentRange.end - contentRange.start + 1) {
+        return {
+          ok: false,
+          cancelled: false,
+          error: `分段长度与 Content-Range 不一致（${chunk.byteLength} 字节）`
+        };
+      }
+      this.appendPart(chunk);
+      this.downloaded = startOffset + chunk.byteLength;
+      this.state = 'downloading';
+      this.message = '正在下载整句模型…';
+      this.publish();
+      return { ok: true, cancelled: false, error: '' };
     } catch (error) {
       if (job !== this.generation) {
-        return { complete: false, cancelled: true, retryable: false, error: '' };
+        return { ok: false, cancelled: true, error: '' };
       }
-      if (overrun) {
-        return {
-          complete: false,
-          cancelled: false,
-          retryable: true,
-          error: '服务器返回的数据超过模型声明大小'
-        };
-      }
-      if (streamError.length > 0) {
-        return { complete: false, cancelled: false, retryable: false, error: streamError };
-      }
-      return { complete: false, cancelled: false, retryable: true, error: errorText(error as Error) };
+      this.reconcilePartSize();
+      return { ok: false, cancelled: false, error: errorText(error as Error) };
     } finally {
-      closePart();
+      if (this.request === request) {
+        this.request = null;
+      }
       try {
-        request.off('headersReceive');
-        request.off('dataReceive');
-        request.off('dataEnd');
         request.destroy();
       } catch (error) {
         hilog.warn(DOMAIN, TAG, 'request cleanup failed: %{public}s', errorText(error as Error));
       }
-      if (this.request === request) {
-        this.request = null;
-      }
     }
+  }
+
+  private appendPart(chunk: ArrayBuffer): void {
+    const currentSize = fs.accessSync(this.partPath) ? this.fileSize(this.partPath) : 0;
+    if (currentSize !== this.downloaded) {
+      throw new Error(`模型临时文件大小异常（${currentSize} / ${this.downloaded}）`);
+    }
+    const file = fs.openSync(
+      this.partPath,
+      fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | fs.OpenMode.APPEND
+    );
+    try {
+      let offset = 0;
+      while (offset < chunk.byteLength) {
+        const written = fs.writeSync(file.fd, chunk.slice(offset));
+        if (written <= 0) {
+          throw new Error('写入模型文件失败');
+        }
+        offset += written;
+      }
+      fs.fsyncSync(file.fd);
+    } finally {
+      fs.closeSync(file);
+    }
+  }
+
+  private reconcilePartSize(): void {
+    if (!fs.accessSync(this.partPath)) {
+      this.downloaded = 0;
+      return;
+    }
+    const size = this.fileSize(this.partPath);
+    if (size > MODEL_SIZE_BYTES) {
+      this.unlinkIfExists(this.partPath);
+      this.downloaded = 0;
+      return;
+    }
+    this.downloaded = size;
+    if (size > 0) {
+      this.state = 'downloading';
+    }
+    this.publish();
+  }
+
+  private parseContentRange(value: string): ParsedContentRange {
+    const text = value.trim();
+    if (text.length === 0) {
+      return { hasValue: false, valid: false, start: 0, end: 0, total: 0 };
+    }
+    const match = text.match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
+    if (match === null) {
+      return { hasValue: true, valid: false, start: 0, end: 0, total: 0 };
+    }
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    const total = match[3] === '*' ? 0 : Number(match[3]);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start ||
+      !Number.isFinite(total)) {
+      return { hasValue: true, valid: false, start: 0, end: 0, total: 0 };
+    }
+    return { hasValue: true, valid: true, start, end, total };
   }
 
   private downloadSources(): string[] {
@@ -839,6 +860,9 @@ export class ModelManager {
         const value = record[key];
         if (typeof value === 'string') {
           return value as string;
+        }
+        if (Array.isArray(value) && value.length > 0 && typeof value[0] === 'string') {
+          return value[0] as string;
         }
       }
     } catch (error) {

@@ -155,6 +155,7 @@ UI/UX 规范。新增或修改界面时应遵循本规范，并结合
 | `danger_soft` | `#FEECEA` | `#3A1F1D` |
 | `success_soft` | `#E9F7EC` | `#193323` |
 | `warning_soft` | `#FDF2E3` | `#3A2A16` |
+| `success_primary` | `#2E7D32` | `#2E7D32` |
 
 语义状态不能只靠颜色表达，必须同时有文字、图标或状态标签。
 

@@ -198,6 +198,10 @@
       "value": "#193323"
     },
     {
+      "name": "success_primary",
+      "value": "#2E7D32"
+    },
+    {
       "name": "warning_soft",
       "value": "#3A2A16"
     }

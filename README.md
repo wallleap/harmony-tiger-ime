@@ -136,15 +136,17 @@ cmake --build /tmp/tiger-host-build -j 8
 | 文件名 | `sentence-fivegram-mobile.bin` |
 | 大小 | `405663171` 字节（约 387 MiB） |
 | 文件头 | `TCSKNM03` |
-| SHA-256 | `756f6c92cf43ad6e8e3087ce66b711ac6ad0fc41e6f3fb82b3766e35ecab8681` |
-| 原始下载地址 | `https://github.com/wallleap/huma-rime-config/releases/download/LTS/sentence-fivegram-mobile.bin` |
+| SHA-256 | `cb13033f6848c8769a40b7a763c132bc3315f799a155db7369b08b51cd053806` |
+| 原始下载地址 | `https://github.com/wallleap/harmony-tiger-ime/releases/download/lts/sentence-fivegram-mobile.bin` |
 | 下载镜像 | `https://gh-proxy.com/…`、`https://ghproxy.net/…` |
 
+模型由 tigirl 开发者修改后托管在本项目 `lts` Release。
 `MODEL_DOWNLOAD_URL` 保留 GitHub 原始地址；实际下载时优先使用
-`MODEL_DOWNLOAD_MIRRORS` 中的常用 GitHub 加速镜像，镜像失败、超时或数据未完成时
-自动回退到原始地址，并支持跨源 Range 续传。两个镜像均已确认支持 `Range` 与
-`Content-Range`。如替换模型文件，需同步更新 `MODEL_SIZE_BYTES`、`MODEL_SHA256`
-与下载地址，否则下载后会校验失败。
+`MODEL_DOWNLOAD_MIRRORS` 中的常用 GitHub 加速镜像。下载按 8 MiB 分段请求，
+同一段在同一来源内最多重试 4 次，仍失败才切换到下一个镜像或原始地址；
+支持断点续传与跨源续传。两个镜像均已确认支持 `Range` 与 `Content-Range`。
+如替换模型文件，需同步更新 `MODEL_SIZE_BYTES`、`MODEL_SHA256` 与下载地址，
+否则下载后会校验失败。
 
 下载入口只在系统授予输入法 `SecurityMode.FULL`（完全访问）时可用；基础模式下
 只使用离线字词输入，不能下载模型。模型文件不会打入 HAP，也不会上传到任何
@@ -175,7 +177,8 @@ cmake --build /tmp/tiger-host-build -j 8
    虎码字词沿用升级前的数据路径。
 5. 在主应用设置页的「模型管理」或输入法面板的「设置 > 模型管理」下载整句模型；
    下载完成后会自动校验，输入法在下一次弹出键盘时加载模型，切换到整句方案时
-   自动使用已下载的模型，状态变为「已就绪」。
+   自动使用已下载的模型，状态变为「已就绪」。在输入法面板中，已下载模型可通过
+   校验按钮右侧的圆形删除按钮移除，点击后展开「取消 / 确认删除」。
 6. 在「学习管理」可关闭整句自学习或清空已有学习记录（清空需二次确认）。
 7. 如需云语音输入，先在系统输入法设置中开启「完整体验模式」。首次长按空格键
    或物理键盘左 Alt 时会检查麦克风权限；未授权会打开主应用请求授权。首次拒绝后

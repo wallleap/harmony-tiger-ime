@@ -1123,7 +1123,7 @@ struct VoiceWaveBars {
 struct ImePanel {
   @StorageLink('imeSnapshot') @Watch('onCandidateSnapshotChanged') snapshot: SnapshotView = EMPTY_SNAPSHOT;
   @StorageLink('imeSettings') settings: ImeSettings = cloneSettings(DEFAULT_SETTINGS);
-  @StorageLink('imeModel') model: ModelView = DEFAULT_MODEL_VIEW;
+  @StorageLink('imeModel') @Watch('onModelChanged') model: ModelView = DEFAULT_MODEL_VIEW;
   @StorageLink('imeStatus') status: StatusView = DEFAULT_STATUS_VIEW;
   @StorageLink('imeReady') @Watch('onReadyChanged') ready: boolean = false;
   @StorageLink('imeInitError') initError: string = '';
@@ -1178,6 +1178,10 @@ struct ImePanel {
   @State phraseEditorVisible: boolean = false;
   @State phraseEditorId: string = '';
   @State phraseEditorText: string = '';
+  @State modelJustReady: boolean = false;
+  @State modelCheckScale: number = 0.4;
+  private lastModelState: string = '';
+  private modelReadyTimer: number = -1;
   @State phraseEditorCode: string = '';
   @State phraseEditorField: string = '';
   @State phraseEditorError: string = '';
@@ -1231,6 +1235,7 @@ struct ImePanel {
 
   aboutToAppear(): void {
     this.previousPanelView = this.panelView;
+    this.lastModelState = this.model.state;
     this.refreshPhraseCandidates();
     this.presentClipboardCandidateIfNeeded();
     const listener = this.getUIContext().getMediaQuery().matchMediaSync('(dark-mode: true)');
@@ -1266,6 +1271,7 @@ struct ImePanel {
       clearTimeout(this.panelNoticeTimer);
       this.panelNoticeTimer = -1;
     }
+    this.cancelModelReadyAnimation();
     this.stopVoiceWaveTimer();
   }
 
@@ -2407,6 +2413,125 @@ struct ImePanel {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
   }
 
+  onModelChanged(): void {
+    const previous = this.lastModelState;
+    this.lastModelState = this.model.state;
+    if (this.model.state !== 'ready') {
+      this.cancelModelReadyAnimation();
+      return;
+    }
+    if (previous === 'downloading' || previous === 'verifying' || previous === 'paused') {
+      this.playModelReadyAnimation();
+    }
+  }
+
+  private playModelReadyAnimation(): void {
+    if (this.modelReadyTimer >= 0) {
+      clearTimeout(this.modelReadyTimer);
+    }
+    this.modelJustReady = true;
+    this.modelCheckScale = 0.4;
+    setTimeout(() => {
+      this.modelCheckScale = 1.0;
+    }, 20);
+    this.modelReadyTimer = setTimeout(() => {
+      this.modelReadyTimer = -1;
+      this.modelJustReady = false;
+    }, 1000);
+  }
+
+  private cancelModelReadyAnimation(): void {
+    if (this.modelReadyTimer >= 0) {
+      clearTimeout(this.modelReadyTimer);
+      this.modelReadyTimer = -1;
+    }
+    if (this.modelJustReady) {
+      this.modelJustReady = false;
+    }
+  }
+
+  private modelProgressMode(): boolean {
+    return this.model.state === 'downloading' || this.model.state === 'paused' ||
+      this.model.state === 'verifying';
+  }
+
+  private modelPrimaryEnabled(): boolean {
+    if (this.model.state === 'ready' || this.model.state === 'verifying') {
+      return true;
+    }
+    return this.securityFull;
+  }
+
+  private modelDeleteAvailable(): boolean {
+    return this.model.state === 'paused' || this.model.state === 'ready' ||
+      this.model.state === 'corrupt';
+  }
+
+  private modelDeleteLabel(): string {
+    if (this.model.state === 'paused') {
+      return '删除未完成文件';
+    }
+    if (this.model.state === 'corrupt') {
+      return '删除损坏文件';
+    }
+    return '删除模型';
+  }
+
+  private modelPrimaryLabel(): string {
+    switch (this.model.state) {
+      case 'downloading':
+        return `下载中 ${this.model.progress}% · ${this.formatMiB(this.model.downloaded)} / ${this.formatMiB(this.model.total)}`;
+      case 'paused':
+        return `继续下载 · ${this.model.progress}%`;
+      case 'verifying':
+        return '正在校验文件完整性…';
+      case 'ready':
+        return '重新校验';
+      case 'corrupt':
+        return '重新下载';
+      default:
+        return '下载整句模型';
+    }
+  }
+
+  private modelPrimaryBackground(): Resource {
+    if (!this.modelPrimaryEnabled()) {
+      return $r('app.color.bg_disabled');
+    }
+    if (this.modelJustReady) {
+      return $r('app.color.success_primary');
+    }
+    if (this.modelProgressMode()) {
+      return $r('app.color.brand_soft');
+    }
+    return $r('app.color.brand_primary');
+  }
+
+  private modelPrimaryTextColor(): Resource {
+    if (!this.modelPrimaryEnabled()) {
+      return $r('app.color.text_disabled');
+    }
+    if (this.modelProgressMode()) {
+      return $r('app.color.brand_primary');
+    }
+    return $r('app.color.text_inverse');
+  }
+
+  private onModelPrimaryTap(): void {
+    if (this.modelJustReady || !this.modelPrimaryEnabled()) {
+      return;
+    }
+    if (this.model.state === 'downloading') {
+      this.pauseDownload();
+    } else if (this.model.state === 'verifying') {
+      return;
+    } else if (this.model.state === 'ready') {
+      this.verifyModel();
+    } else {
+      this.startDownload();
+    }
+  }
+
   private pressLetter(letter: string): void {
     const controller = this.controller();
     if (controller !== null) {
@@ -3265,10 +3390,6 @@ struct ImePanel {
   }
 
   private removeModel(): void {
-    if (!this.confirmRemove) {
-      this.confirmRemove = true;
-      return;
-    }
     const controller = this.controller();
     this.confirmRemove = false;
     if (controller !== null) {
@@ -7237,6 +7358,128 @@ struct ImePanel {
   }
 
   @Builder
+  ModelPrimaryButton() {
+    Stack({ alignContent: Alignment.Center }) {
+      Stack({ alignContent: Alignment.Start }) {
+        Stack()
+          .width('100%')
+          .height('100%')
+          .borderRadius(24)
+          .backgroundColor(this.modelPrimaryBackground())
+        if (this.modelProgressMode() && !this.modelJustReady) {
+          Row()
+            .width(`${Math.max(0, Math.min(100, this.model.progress))}%`)
+            .height('100%')
+            .linearGradient({
+              angle: 90,
+              colors: [[$r('app.color.brand_muted'), 0], [$r('app.color.brand_muted'), 1]]
+            })
+        }
+      }
+      .width(this.modelJustReady ? '48vp' : '100%')
+      .height(48)
+      .borderRadius(24)
+      .clip(true)
+      .animation({ duration: 280, curve: Curve.EaseInOut })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+
+      Row({ space: 8 }) {
+        if (this.modelJustReady) {
+          KeyboardIcon({
+            icon: $r('app.media.ic_check_line'),
+            tint: $r('app.color.text_inverse'),
+            iconSize: 24
+          })
+            .scale({ x: this.modelCheckScale, y: this.modelCheckScale })
+            .animation({ duration: 260, curve: Curve.EaseOut })
+        } else {
+          if (this.model.state === 'verifying') {
+            LoadingProgress()
+              .width(18)
+              .height(18)
+              .color($r('app.color.brand_primary'))
+          }
+          Text(this.modelPrimaryLabel())
+            .fontSize(16)
+            .lineHeight(24)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.modelPrimaryTextColor())
+            .textAlign(TextAlign.Center)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ left: this.modelJustReady ? 0 : 20, right: this.modelJustReady ? 0 : 20 })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .height(48)
+    .accessibilityText(this.modelJustReady ? '整句模型下载完成' : this.modelPrimaryLabel())
+    .onClick(() => {
+      this.onModelPrimaryTap();
+    })
+  }
+
+  @Builder
+  ModelDeleteButton() {
+    Button({ type: ButtonType.Normal, stateEffect: true }) {
+      if (this.confirmRemove) {
+        Text('确认删除')
+          .fontSize(14)
+          .lineHeight(21)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_danger'))
+          .textAlign(TextAlign.Center)
+      } else {
+        KeyboardIcon({
+          icon: $r('app.media.ic_delete_line'),
+          tint: $r('app.color.text_danger'),
+          iconSize: 20
+        })
+      }
+    }
+    .width(this.confirmRemove ? 128 : 48)
+    .height(48)
+    .borderRadius(24)
+    .backgroundColor($r('app.color.danger_soft'))
+    .animation({ duration: 220, curve: Curve.EaseInOut })
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .accessibilityText(this.confirmRemove ? '确认删除' : this.modelDeleteLabel())
+    .onClick(() => {
+      if (this.confirmRemove) {
+        this.removeModel();
+      } else {
+        this.confirmRemove = true;
+      }
+    })
+  }
+
+  @Builder
+  ModelCancelButton() {
+    Button({ type: ButtonType.Normal, stateEffect: true }) {
+      Text('取消')
+        .fontSize(16)
+        .lineHeight(24)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+        .textAlign(TextAlign.Center)
+    }
+    .width('100%')
+    .height(48)
+    .backgroundColor($r('app.color.bg_control'))
+    .border({ width: 1, color: $r('app.color.divider') })
+    .borderRadius(24)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+    .accessibilityText('取消删除')
+    .onClick(() => {
+      this.confirmRemove = false;
+    })
+  }
+
+  @Builder
   ModelManagementView() {
     Scroll() {
       Column({ space: 16 }) {
@@ -7278,18 +7521,25 @@ struct ImePanel {
               .width('100%')
           }
 
-          if (this.model.state === 'downloading' || this.model.state === 'verifying' ||
-            this.model.state === 'paused') {
-            Progress({ value: this.model.progress, total: 100, type: ProgressType.Linear })
-              .width('100%')
-              .color($r('app.color.brand_primary'))
-              .backgroundColor($r('app.color.bg_surface_nested'))
-            Text(`${this.formatMiB(this.model.downloaded)} / ${this.formatMiB(this.model.total)} · ${this.model.progress}%`)
-              .fontSize(12)
-              .lineHeight(18)
-              .fontColor($r('app.color.text_secondary'))
-              .width('100%')
+          Row({ space: 12 }) {
+            if (this.confirmRemove && this.modelDeleteAvailable()) {
+              Column() {
+                this.ModelCancelButton()
+              }
+              .layoutWeight(1)
+            } else {
+              Column() {
+                this.ModelPrimaryButton()
+              }
+              .layoutWeight(1)
+            }
+
+            if (this.modelDeleteAvailable()) {
+              this.ModelDeleteButton()
+            }
           }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
 
           if (this.model.message.length > 0) {
             Text(this.model.message)
@@ -7300,6 +7550,7 @@ struct ImePanel {
                 : $r('app.color.text_secondary'))
               .width('100%')
           }
+
         }
         .width('100%')
         .padding(16)
@@ -7363,98 +7614,16 @@ struct ImePanel {
         .backgroundColor($r('app.color.bg_surface'))
         .borderRadius(16)
 
-        if (this.model.state === 'downloading') {
-          ActionButton({
-            label: '暂停下载',
-            onTap: () => {
-              this.pauseDownload();
-            }
-          })
-        } else if (this.model.state === 'verifying') {
-          Row({ space: 8 }) {
-            LoadingProgress()
-              .width(18)
-              .height(18)
-              .color($r('app.color.brand_primary'))
-            Text('正在校验文件完整性…')
-              .fontSize(14)
-              .lineHeight(21)
-              .fontColor($r('app.color.text_secondary'))
-          }
-          .width('100%')
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
-          .padding({ top: 8, bottom: 8 })
-        } else if (this.model.state === 'paused') {
-          ActionButton({
-            label: '继续下载',
-            isEnabled: this.securityFull,
-            onTap: () => {
-              this.startDownload();
-            }
-          })
-          ActionButton({
-            label: '删除未完成文件',
-            danger: true,
-            onTap: () => {
-              this.removeModel();
-            }
-          })
-          if (this.confirmRemove) {
-            this.RemoveConfirmRow()
-          }
-        } else if (this.model.state === 'ready') {
+        if (this.model.state === 'corrupt') {
           ActionButton({
             label: '重新校验',
             onTap: () => {
               this.verifyModel();
-            }
-          })
-          ActionButton({
-            label: this.confirmRemove ? '确认删除模型' : '删除模型',
-            danger: true,
-            onTap: () => {
-              this.removeModel();
-            }
-          })
-          if (this.confirmRemove) {
-            this.CancelConfirmRow()
-          }
-        } else if (this.model.state === 'corrupt') {
-          ActionButton({
-            label: '重新下载',
-            isEnabled: this.securityFull,
-            onTap: () => {
-              this.startDownload();
-            }
-          })
-          ActionButton({
-            label: '重新校验',
-            onTap: () => {
-              this.verifyModel();
-            }
-          })
-          ActionButton({
-            label: this.confirmRemove ? '确认删除损坏文件' : '删除损坏文件',
-            danger: true,
-            onTap: () => {
-              this.removeModel();
-            }
-          })
-          if (this.confirmRemove) {
-            this.CancelConfirmRow()
-          }
-        } else {
-          ActionButton({
-            label: '下载整句模型',
-            isEnabled: this.securityFull,
-            onTap: () => {
-              this.startDownload();
             }
           })
         }
 
-        Text('模型优先从常用 GitHub 镜像下载，失败时回退到 GitHub 原始地址；并校验文件大小、文件头与 SHA-256。下载中断后支持继续下载。')
+        Text('模型优先从常用 GitHub 镜像分段下载；单个下载源失败时会重试并断点续传，连续失败后才切换到下一个源。下载完成后校验文件大小、文件头与 SHA-256。')
           .fontSize(12)
           .lineHeight(18)
           .fontColor($r('app.color.text_secondary'))
@@ -7469,79 +7638,6 @@ struct ImePanel {
     .scrollable(ScrollDirection.Vertical)
     .scrollBar(BarState.Auto)
     .align(Alignment.Top)
-  }
-
-  @Builder
-  RemoveConfirmRow() {
-    Row({ space: 16 }) {
-      Button({ type: ButtonType.Normal, stateEffect: true }) {
-        Text('取消')
-          .fontSize(14)
-          .lineHeight(21)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.text_primary'))
-          .textAlign(TextAlign.Center)
-      }
-        .layoutWeight(1)
-        .constraintSize({ minHeight: 40 })
-        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-        .backgroundColor($r('app.color.bg_control'))
-        .border({ width: 1, color: $r('app.color.divider') })
-        .borderRadius(20)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-        .responseRegion({ x: 0, y: -4, width: '100%', height: 48 })
-        .accessibilityText('取消')
-        .onClick(() => {
-          this.confirmRemove = false;
-        })
-      Button({ type: ButtonType.Normal, stateEffect: true }) {
-        Text('确认删除')
-          .fontSize(14)
-          .lineHeight(21)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.text_danger'))
-          .textAlign(TextAlign.Center)
-      }
-        .layoutWeight(1)
-        .constraintSize({ minHeight: 40 })
-        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-        .backgroundColor($r('app.color.danger_soft'))
-        .borderRadius(20)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-        .responseRegion({ x: 0, y: -4, width: '100%', height: 48 })
-        .accessibilityText('确认删除')
-        .onClick(() => {
-          this.removeModel();
-        })
-    }
-    .width('100%')
-  }
-
-  @Builder
-  CancelConfirmRow() {
-    Row() {
-      Button({ type: ButtonType.Normal, stateEffect: true }) {
-        Text('取消')
-          .fontSize(14)
-          .lineHeight(21)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.text_primary'))
-          .textAlign(TextAlign.Center)
-      }
-        .layoutWeight(1)
-        .constraintSize({ minHeight: 40 })
-        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-        .backgroundColor($r('app.color.bg_control'))
-        .border({ width: 1, color: $r('app.color.divider') })
-        .borderRadius(20)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-        .responseRegion({ x: 0, y: -4, width: '100%', height: 48 })
-        .accessibilityText('取消')
-        .onClick(() => {
-          this.confirmRemove = false;
-        })
-    }
-    .width('100%')
   }
 
   @Builder

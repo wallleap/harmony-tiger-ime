@@ -43,7 +43,7 @@
 | `ic_chevron_left_line.svg` | 演示页返回（已改用系统 Symbol，保留备用） | 24 vp | `text_primary` | 新增 |
 | `ic_chevron_right_line.svg` | 列表项进入 | 14 vp | `text_secondary` | 新增 |
 | `ic_chevron_right_line.svg` | 引导按钮进入 | 22 vp | 可用时白色，禁用时 `text_secondary` | 新增 |
-| `ic_check_line.svg` | 第一步已完成状态、演示卡片选择态勾选、下拉菜单选中勾选 | 16–20 vp | `text_secondary` / `text_inverse` / `brand_primary` | 新增 |
+| `ic_check_line.svg` | 第一步已完成状态、演示卡片选择态勾选、下拉菜单选中勾选、模型下载完成态 | 16–20 vp（模型完成态 24 vp） | `text_secondary` / `text_inverse` / `brand_primary` | 新增 |
 
 ## 默认键盘图标清单
 
