@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <zlib.h>
 
 using namespace tiger;
 
@@ -99,9 +100,13 @@ std::vector<SentenceSupplementEntry> parseSupplements(std::u16string_view text) 
 }
 
 void writeBytes(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes) {
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
-    output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    if (!output) throw std::runtime_error("Cannot write " + path.string());
+    gzFile output = gzopen(path.string().c_str(), "wb9");
+    if (output == nullptr) throw std::runtime_error("Cannot write " + path.string());
+    const auto written = gzwrite(output, bytes.data(), static_cast<unsigned>(bytes.size()));
+    const auto closed = gzclose(output);
+    if (written != static_cast<int>(bytes.size()) || closed != Z_OK) {
+        throw std::runtime_error("Cannot write " + path.string());
+    }
 }
 
 }
@@ -118,7 +123,7 @@ int main(int argc, char** argv) {
         std::filesystem::create_directories(output);
 
         const auto imported = importLexiconDirectory(schema, pinyin, "zh-CN");
-        writeBytes(output / "main.tcd", serializeImportedLexicon(imported));
+        writeBytes(output / "main.tcd.gz", serializeImportedLexicon(imported));
 
         auto entries = imported.main;
         for (auto& entry : entries) {
@@ -127,14 +132,14 @@ int main(int argc, char** argv) {
                 if (split != value.npos) value = value.substr(split + 1);
             }
         }
-        writeBytes(output / "main.tcd.sentence.tcd",
+        writeBytes(output / "main.tcd.sentence.tcd.gz",
             serializeImportedLexicon(prepareSentenceLexicon(entries)));
 
         const auto supplementPath = schema / std::filesystem::path(u"补充语料.txt");
         const auto supplementText = std::filesystem::is_regular_file(supplementPath)
             ? readUnicodeFile(supplementPath) : std::u16string{};
         const auto graph = SentenceSupplementMatcher(parseSupplements(supplementText)).serializeGraph();
-        writeBytes(output / "main.tcd.supplement.tcd", serializeImportedLexicon(graph));
+        writeBytes(output / "main.tcd.supplement.tcd.gz", serializeImportedLexicon(graph));
 
         std::cout << "dictionary=" << imported.main.size()
                   << " sentence=" << entries.size()

@@ -112,7 +112,7 @@ function schemeContent(): InfoContent {
       {
         heading: '码表资源',
         lines: [
-          '五套码表位于 rawfile/schemes/，首次使用对应方案时会复制到输入法扩展沙箱。',
+          '五套码表以 gzip 压缩形式位于 rawfile/schemes/，首次使用对应方案时会解压到输入法扩展沙箱。',
           '各方案分别保存用户词记录与整句学习记录，默认虎码字词沿用升级前的数据路径。'
         ]
       }

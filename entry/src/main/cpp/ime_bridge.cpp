@@ -26,6 +26,7 @@
 #include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <zlib.h>
 
 namespace tigerime {
 namespace {
@@ -730,6 +731,116 @@ bool copyRawFile(
     }
     ::close(output);
     return ok && copied == length;
+}
+
+std::int64_t gzipRawFileSize(
+    int sourceFd,
+    std::uint64_t offset,
+    std::uint64_t length) {
+    if (sourceFd < 0 || length < 18) {
+        return -1;
+    }
+    std::uint8_t header[2];
+    if (::pread(sourceFd, header, sizeof(header), static_cast<off_t>(offset)) !=
+        static_cast<ssize_t>(sizeof(header))) {
+        return -1;
+    }
+    if (header[0] != 0x1f || header[1] != 0x8b) {
+        return -1;
+    }
+    std::uint8_t trailer[4];
+    if (::pread(
+            sourceFd,
+            trailer,
+            sizeof(trailer),
+            static_cast<off_t>(offset + length - sizeof(trailer))) !=
+        static_cast<ssize_t>(sizeof(trailer))) {
+        return -1;
+    }
+    const auto size = static_cast<std::uint64_t>(trailer[0]) |
+        (static_cast<std::uint64_t>(trailer[1]) << 8) |
+        (static_cast<std::uint64_t>(trailer[2]) << 16) |
+        (static_cast<std::uint64_t>(trailer[3]) << 24);
+    return static_cast<std::int64_t>(size);
+}
+
+std::int64_t inflateRawFile(
+    int sourceFd,
+    std::uint64_t offset,
+    std::uint64_t length,
+    const std::string& destination) {
+    if (sourceFd < 0 || length == 0) {
+        return -1;
+    }
+    const auto target = pathFromUtf8(destination);
+    std::error_code error;
+    if (target.has_parent_path()) {
+        std::filesystem::create_directories(target.parent_path(), error);
+    }
+    const int output = ::open(target.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (output < 0) {
+        return -1;
+    }
+
+    z_stream stream{};
+    if (inflateInit2(&stream, 15 + 16) != Z_OK) {
+        ::close(output);
+        return -1;
+    }
+
+    char input[64 * 1024];
+    char buffer[64 * 1024];
+    std::uint64_t consumed = 0;
+    std::int64_t written = 0;
+    int status = Z_OK;
+    bool ok = true;
+    while (status != Z_STREAM_END) {
+        if (stream.avail_in == 0) {
+            if (consumed >= length) {
+                ok = false;
+                break;
+            }
+            const auto chunk = static_cast<std::size_t>(
+                std::min<std::uint64_t>(sizeof(input), length - consumed));
+            const auto count = ::pread(
+                sourceFd, input, chunk, static_cast<off_t>(offset + consumed));
+            if (count <= 0) {
+                ok = false;
+                break;
+            }
+            consumed += static_cast<std::uint64_t>(count);
+            stream.next_in = reinterpret_cast<Bytef*>(input);
+            stream.avail_in = static_cast<uInt>(count);
+        }
+        stream.next_out = reinterpret_cast<Bytef*>(buffer);
+        stream.avail_out = static_cast<uInt>(sizeof(buffer));
+        status = inflate(&stream, Z_NO_FLUSH);
+        if (status != Z_OK && status != Z_STREAM_END) {
+            ok = false;
+            break;
+        }
+        const auto produced = sizeof(buffer) - stream.avail_out;
+        std::size_t done = 0;
+        while (done < produced) {
+            const auto result = ::write(output, buffer + done, produced - done);
+            if (result <= 0) {
+                ok = false;
+                break;
+            }
+            done += static_cast<std::size_t>(result);
+        }
+        if (!ok) {
+            break;
+        }
+        written += static_cast<std::int64_t>(produced);
+    }
+    inflateEnd(&stream);
+    ::close(output);
+    if (!ok || status != Z_STREAM_END) {
+        std::filesystem::remove(target, error);
+        return -1;
+    }
+    return written;
 }
 
 } // namespace tigerime

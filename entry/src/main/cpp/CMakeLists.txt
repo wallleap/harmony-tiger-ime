@@ -38,5 +38,5 @@ add_library(tiger_ime SHARED
     ${TIGIRL_CORE}/UserStore.cpp
 )
 target_compile_features(tiger_ime PRIVATE cxx_std_20)
-target_link_libraries(tiger_ime PUBLIC libace_napi.z.so)
+target_link_libraries(tiger_ime PUBLIC libace_napi.z.so z)
 

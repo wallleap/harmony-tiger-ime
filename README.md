@@ -26,7 +26,7 @@
   表情和剪贴板入口，隐藏符号与显示软键盘入口。
 - **五套内置输入方案**：支持五笔86、五笔86整句、虎码单字、虎码字词、虎码整句，
   默认使用虎码整句。方案资源位于 `entry/src/main/resources/rawfile/schemes/<id>/`，
-  首次切换时复制到输入法扩展沙箱。各方案包含候选注释、拼音与 U 区/Unicode 分区
+  以 gzip 压缩存放，首次切换时解压到输入法扩展沙箱。各方案包含候选注释、拼音与 U 区/Unicode 分区
   注释，虎码单字、虎码字词、虎码整句额外包含拆分；五笔86与五笔86整句暂不包含拆分。
 - **整句输入**：五笔86整句、虎码整句加载本地五阶 `TCSKNM03` Q8 模型后启用整句
   解码、候选切换、自学习与学习记录清理；按 Tab / 方向键 / `-` `=` 切换候选，
@@ -118,7 +118,7 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default -p 
 ### 主机测试（C++ 核心与桥接）
 
 主机测试覆盖普通输入与候选、用户词库重排持久化、快捷键配置、整句解码与
-选择、自学习与清除、私密输入不学习、缺失模型拒绝加载、rawfile 区间复制等：
+选择、自学习与清除、私密输入不学习、缺失模型拒绝加载、rawfile 区间复制与 gzip 解压等：
 
 ```bash
 cmake -S host-tests -B /tmp/tiger-host-build
@@ -231,7 +231,8 @@ python3 tools/import_celia_skin.py /path/to/skin.zip --background-name keyboard_
   中的整句模型，支持下载、暂停、继续、校验与删除。
 - `entry/src/main/ets/pages/InfoPage.ets`：使用说明、模型下载说明、隐私说明与
   开源许可的简单详情页。
-- `entry/src/main/resources/rawfile/schemes/`：五套内置输入方案码表与整句伴随文件。
+- `entry/src/main/resources/rawfile/schemes/`：五套内置输入方案码表与整句伴随文件，
+  均以 gzip 压缩存放，首次使用时解压到输入法扩展沙箱。
 - `host-tests/`：Linux / macOS 主机核心与桥接测试。
 
 ## 当前限制

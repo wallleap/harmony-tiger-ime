@@ -12,13 +12,14 @@ import {
   cancel as nativeCancel,
   clearLearning as nativeClearLearning,
   configureShortcut,
-  copyRawFile,
   createEngine,
   decodeSentence,
   destroyEngine,
   focusChanged,
+  gzipRawFileSize,
   getSnapshot,
   getStatus,
+  inflateRawFile,
   processKey,
   selectCandidate as nativeSelectCandidate,
   setChinese as nativeSetChinese,
@@ -2531,22 +2532,33 @@ export class ImeController {
     }
     for (let index = 0; index < scheme.resources.length; index++) {
       const name = scheme.resources[index];
-      const rawName = `schemes/${scheme.id}/${name}`;
+      const rawName = `schemes/${scheme.id}/${name}.gz`;
       const destination = `${schemeDirectory}/${name}`;
       const raw = this.context.resourceManager.getRawFdSync(rawName);
       try {
+        const expectedSize = gzipRawFileSize(raw.fd, raw.offset, raw.length);
+        if (expectedSize < 0) {
+          throw new Error(`内置码表格式无效：${scheme.name}/${name}`);
+        }
         let needsCopy = !fs.accessSync(destination);
         if (!needsCopy) {
           try {
-            needsCopy = fs.statSync(destination).size !== raw.length;
+            needsCopy = fs.statSync(destination).size !== expectedSize;
           } catch (error) {
             needsCopy = true;
           }
         }
         if (needsCopy) {
           const temporary = `${this.tmpDirectory}/${scheme.id}-${name}.copy`;
-          const copied = copyRawFile(raw.fd, raw.offset, raw.length, temporary);
-          if (!copied) {
+          const inflated = inflateRawFile(raw.fd, raw.offset, raw.length, temporary);
+          if (inflated !== expectedSize) {
+            try {
+              if (fs.accessSync(temporary)) {
+                fs.unlinkSync(temporary);
+              }
+            } catch (error) {
+              hilog.warn(DOMAIN, TAG, 'remove failed scheme copy: %{public}s', errorText(error as Error));
+            }
             throw new Error(`复制内置码表失败：${scheme.name}/${name}`);
           }
           if (fs.accessSync(destination)) {

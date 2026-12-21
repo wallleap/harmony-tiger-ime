@@ -506,6 +506,49 @@ napi_value CopyRawFile(napi_env env, napi_callback_info info) {
     });
 }
 
+napi_value GzipRawFileSize(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 3);
+        const auto fd = int64Value(env, args[0], "source fd");
+        const auto offset = int64Value(env, args[1], "offset");
+        const auto length = int64Value(env, args[2], "length");
+        if (fd < 0 || offset < 0 || length < 0) {
+            throw std::runtime_error("file range must be non-negative");
+        }
+        napi_value result = nullptr;
+        napi_create_double(
+            env,
+            static_cast<double>(gzipRawFileSize(
+                static_cast<int>(fd),
+                static_cast<std::uint64_t>(offset),
+                static_cast<std::uint64_t>(length))),
+            &result);
+        return result;
+    });
+}
+
+napi_value InflateRawFile(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 4);
+        const auto fd = int64Value(env, args[0], "source fd");
+        const auto offset = int64Value(env, args[1], "offset");
+        const auto length = int64Value(env, args[2], "length");
+        if (fd < 0 || offset < 0 || length < 0) {
+            throw std::runtime_error("file range must be non-negative");
+        }
+        napi_value result = nullptr;
+        napi_create_double(
+            env,
+            static_cast<double>(inflateRawFile(
+                static_cast<int>(fd),
+                static_cast<std::uint64_t>(offset),
+                static_cast<std::uint64_t>(length),
+                stringFromValue(env, args[3], "destination"))),
+            &result);
+        return result;
+    });
+}
+
 } // namespace
 
 EXTERN_C_START
@@ -529,7 +572,9 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "setPrivateInput", nullptr, SetPrivateInput, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "clearLearning", nullptr, ClearLearning, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getLearningCount", nullptr, GetLearningCount, nullptr, nullptr, nullptr, napi_default, nullptr },
-        { "copyRawFile", nullptr, CopyRawFile, nullptr, nullptr, nullptr, napi_default, nullptr }
+        { "copyRawFile", nullptr, CopyRawFile, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "gzipRawFileSize", nullptr, GzipRawFileSize, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "inflateRawFile", nullptr, InflateRawFile, nullptr, nullptr, nullptr, napi_default, nullptr }
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

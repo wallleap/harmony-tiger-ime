@@ -79,6 +79,14 @@ SessionStatus status(std::intptr_t handle);
 
 bool copyRawFile(int sourceFd, std::uint64_t offset, std::uint64_t length, const std::string& destination);
 
+std::int64_t gzipRawFileSize(int sourceFd, std::uint64_t offset, std::uint64_t length);
+
+std::int64_t inflateRawFile(
+    int sourceFd,
+    std::uint64_t offset,
+    std::uint64_t length,
+    const std::string& destination);
+
 bool configureShortcut(
     std::intptr_t handle,
     int maxCodeLength,

@@ -19,6 +19,7 @@
 #include <string>
 #include <fcntl.h>
 #include <unistd.h>
+#include <zlib.h>
 
 using namespace tiger;
 
@@ -383,6 +384,59 @@ void testBridgeRawCopy(const std::filesystem::path& directory) {
     std::string content((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     require(content == "bcd", "raw copy range");
 }
+
+std::vector<std::uint8_t> gzipBytes(const std::string& data) {
+    z_stream stream{};
+    require(deflateInit2(&stream, Z_BEST_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) == Z_OK,
+        "gzip init");
+    std::vector<std::uint8_t> output(deflateBound(&stream, data.size()));
+    stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(data.data()));
+    stream.avail_in = static_cast<uInt>(data.size());
+    stream.next_out = output.data();
+    stream.avail_out = static_cast<uInt>(output.size());
+    const int status = deflate(&stream, Z_FINISH);
+    const auto written = static_cast<std::size_t>(stream.total_out);
+    deflateEnd(&stream);
+    require(status == Z_STREAM_END, "gzip deflate");
+    output.resize(written);
+    return output;
+}
+
+void testBridgeRawInflate(const std::filesystem::path& directory) {
+    const auto root = directory / "bridge-inflate";
+    std::filesystem::create_directories(root);
+    std::string expected;
+    for (int i = 0; i < 4096; i++) {
+        expected += "虎码输入法 gzip raw file ";
+    }
+    const auto compressed = gzipBytes(expected);
+    const auto prefix = std::uint64_t{7};
+    const auto source = root / "source.bin";
+    {
+        std::ofstream output(source, std::ios::binary);
+        output << "prefix!";
+        output.write(reinterpret_cast<const char*>(compressed.data()),
+            static_cast<std::streamsize>(compressed.size()));
+    }
+    const int fd = ::open(source.c_str(), O_RDONLY);
+    require(fd >= 0, "gzip source open");
+    require(tigerime::gzipRawFileSize(fd, prefix, compressed.size()) ==
+        static_cast<std::int64_t>(expected.size()), "gzip raw size");
+    const auto destination = root / "destination.tcd";
+    require(tigerime::inflateRawFile(fd, prefix, compressed.size(), destination.string()) ==
+        static_cast<std::int64_t>(expected.size()), "inflate raw file");
+    std::ifstream input(destination, std::ios::binary);
+    std::string content((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    require(content == expected, "inflate content");
+    require(tigerime::gzipRawFileSize(fd, prefix, 4) < 0, "short gzip rejected");
+    require(tigerime::gzipRawFileSize(fd, prefix, compressed.size() - 4) !=
+        static_cast<std::int64_t>(expected.size()), "truncated gzip size mismatch");
+    const auto failed = root / "failed.tcd";
+    require(tigerime::inflateRawFile(fd, prefix, compressed.size() - 4, failed.string()) < 0,
+        "truncated inflate rejected");
+    require(!std::filesystem::exists(failed), "failed inflate leaves no file");
+    ::close(fd);
+}
 }
 
 int main() {
@@ -399,6 +453,7 @@ int main() {
         testBridgeUserStorePersistence(temp);
         testBridgeSentenceLearningAndPrivacy(temp);
         testBridgeRawCopy(temp);
+        testBridgeRawInflate(temp);
         std::cout << "All host core tests passed\n";
         return 0;
     } catch (const std::exception& error) {

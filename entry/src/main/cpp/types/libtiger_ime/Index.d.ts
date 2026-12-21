@@ -95,3 +95,14 @@ export const copyRawFile: (
   length: number,
   destination: string
 ) => boolean;
+export const gzipRawFileSize: (
+  sourceFd: number,
+  offset: number,
+  length: number
+) => number;
+export const inflateRawFile: (
+  sourceFd: number,
+  offset: number,
+  length: number,
+  destination: string
+) => number;

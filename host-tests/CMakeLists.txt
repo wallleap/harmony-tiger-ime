@@ -35,6 +35,7 @@ add_library(tigirl_core STATIC
     ${TIGIRL_CORE}/UserStore.cpp
 )
 target_include_directories(tigirl_core PUBLIC "${TIGIRL_CORE}" "${NATIVE_ROOT}")
+target_link_libraries(tigirl_core PUBLIC z)
 
 add_executable(tiger_core_tests core_tests.cpp)
 target_link_libraries(tiger_core_tests PRIVATE tigirl_core)
