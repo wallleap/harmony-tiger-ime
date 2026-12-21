@@ -447,6 +447,15 @@ KeyOutcome setChinese(std::intptr_t handle, bool chinese) {
     return outcomeFromResult(result);
 }
 
+bool setCompositionRaw(std::intptr_t handle, const std::u16string& raw) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->engine) {
+        throw std::runtime_error("IME engine is not initialized");
+    }
+    return session->engine->setCompositionRaw(raw);
+}
+
 bool decodeSentence(std::intptr_t handle) {
     auto session = findSession(handle);
     std::lock_guard<std::mutex> decodeLock(session->decodeMutex);

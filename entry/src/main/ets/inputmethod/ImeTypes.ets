@@ -70,6 +70,7 @@ export interface SnapshotView {
   total: number;
   selectedCandidate: number;
   sentenceDecodePending: boolean;
+  compositionCursor: number;
   candidates: CandidateView[];
 }
 
@@ -88,6 +89,8 @@ export interface ImeSettings {
   autoCommit: boolean;
   selfLearning: boolean;
   clipboardCandidateDisplay: boolean;
+  keySwipeUpEnabled: boolean;
+  keySwipeDownEnabled: boolean;
 }
 
 export interface ModelView {
@@ -138,6 +141,7 @@ export const EMPTY_SNAPSHOT: SnapshotView = {
   total: 0,
   selectedCandidate: -1,
   sentenceDecodePending: false,
+  compositionCursor: 0,
   candidates: []
 };
 
@@ -155,7 +159,9 @@ export const DEFAULT_SETTINGS: ImeSettings = {
   mixedInput: false,
   autoCommit: true,
   selfLearning: true,
-  clipboardCandidateDisplay: true
+  clipboardCandidateDisplay: true,
+  keySwipeUpEnabled: true,
+  keySwipeDownEnabled: false
 };
 
 export const DEFAULT_MODEL_VIEW: ModelView = {
@@ -225,7 +231,9 @@ export function cloneSettings(source: ImeSettings): ImeSettings {
     mixedInput: source.mixedInput,
     autoCommit: source.autoCommit,
     selfLearning: source.selfLearning,
-    clipboardCandidateDisplay: source.clipboardCandidateDisplay
+    clipboardCandidateDisplay: source.clipboardCandidateDisplay,
+    keySwipeUpEnabled: source.keySwipeUpEnabled,
+    keySwipeDownEnabled: source.keySwipeDownEnabled
   };
 }
 
@@ -252,6 +260,8 @@ export function normalizeSettings(input: ImeSettings): ImeSettings {
     mixedInput: input.mixedInput === true,
     autoCommit: input.autoCommit === true,
     selfLearning: input.selfLearning === true,
-    clipboardCandidateDisplay: input.clipboardCandidateDisplay !== false
+    clipboardCandidateDisplay: input.clipboardCandidateDisplay !== false,
+    keySwipeUpEnabled: input.keySwipeUpEnabled !== false,
+    keySwipeDownEnabled: input.keySwipeDownEnabled === true
   };
 }

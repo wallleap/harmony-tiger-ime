@@ -22,6 +22,7 @@ import {
   processKey,
   selectCandidate as nativeSelectCandidate,
   setChinese as nativeSetChinese,
+  setCompositionRaw as nativeSetCompositionRaw,
   setPrivateInput,
   ConfigureOptions as NativeConfigureOptions,
   KeyInput as NativeKeyInput,
@@ -118,6 +119,13 @@ export interface LocalTextTarget {
   submit(): void;
 }
 
+interface UndoEntry {
+  kind: string;
+  text: string;
+  position: number;
+  replacement: string;
+}
+
 export const STORAGE_INPUT_SESSION = 'imeInputSession';
 export const STORAGE_VOICE_CONTINUOUS = 'imeVoiceContinuous';
 export const EMPTY_KEYBOARD_INSETS: KeyboardPanelInsets = { extended: false, left: 0, right: 0, bottom: 0 };
@@ -129,6 +137,8 @@ const DELETE_UNDO_MAX_ENTRIES = 50;
 const DELETE_UNDO_MAX_CHARS = 32 * 1024;
 const CLEAR_AFTER_CURSOR_MAX_CHARS = 64 * 1024;
 const CLIPBOARD_ENTRY_MAX_CHARS = 64 * 1024;
+const UNDO_MAX_ENTRIES = 100;
+const UNDO_MAX_CHARS = 64 * 1024;
 
 let sharedController: ImeController | null = null;
 
@@ -193,6 +203,7 @@ function toSnapshotView(data: NativeSnapshotData): SnapshotView {
     total: data.total,
     selectedCandidate: data.selectedCandidate,
     sentenceDecodePending: data.sentenceDecodePending,
+    compositionCursor: data.raw.length,
     candidates: candidates
   };
 }
@@ -278,9 +289,15 @@ export class ImeController {
   private previewSupported: boolean = false;
   private previewActive: boolean = false;
   private fallbackPreviewLength: number = 0;
-  private undoDeleteHistory: string[] = [];
+  private previewStart: number = -1;
+  private undoHistory: UndoEntry[] = [];
+  private redoHistory: UndoEntry[] = [];
   private activeDeleteRunText: string = '';
   private deleteRunActive: boolean = false;
+  private deleteRunStartCursor: number = -1;
+  private compositionCursor: number = 0;
+  private selectionBegin: number = -1;
+  private selectionEnd: number = -1;
   private privateInput: boolean = false;
   private softShift: boolean = false;
   private shiftLocked: boolean = false;
@@ -338,9 +355,15 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_INPUT_SESSION, (session === undefined ? 0 : session) + 1);
     this.previewActive = false;
     this.fallbackPreviewLength = 0;
-    this.undoDeleteHistory = [];
+    this.previewStart = -1;
+    this.undoHistory = [];
+    this.redoHistory = [];
+    this.compositionCursor = 0;
+    this.selectionBegin = -1;
+    this.selectionEnd = -1;
     this.activeDeleteRunText = '';
     this.deleteRunActive = false;
+    this.deleteRunStartCursor = -1;
     if (this.panel === null) {
       this.initializePanel().catch((error: Error) => {
         hilog.error(DOMAIN, TAG, 'late panel initialization failed: %{public}s', errorText(error));
@@ -401,9 +424,15 @@ export class ImeController {
     this.editorAttribute = null;
     this.previewSupported = false;
     this.previewActive = false;
-    this.undoDeleteHistory = [];
+    this.previewStart = -1;
+    this.undoHistory = [];
+    this.redoHistory = [];
+    this.compositionCursor = 0;
+    this.selectionBegin = -1;
+    this.selectionEnd = -1;
     this.activeDeleteRunText = '';
     this.deleteRunActive = false;
+    this.deleteRunStartCursor = -1;
     this.setTemporarySoftKeyboard(false);
     this.hideFloatingToolbar().catch((error: Error) => {
       hilog.warn(DOMAIN, TAG, 'hide floating toolbar failed: %{public}s', errorText(error));
@@ -539,6 +568,16 @@ export class ImeController {
         hilog.warn(DOMAIN, TAG, 'position candidate failed: %{public}s', errorText(error));
       });
     }
+  };
+
+  private readonly onSelectionChanged = (
+    _oldBegin: number,
+    _oldEnd: number,
+    newBegin: number,
+    newEnd: number
+  ): void => {
+    this.selectionBegin = newBegin;
+    this.selectionEnd = newEnd;
   };
 
   private readonly onClipboardUpdate = (): void => {
@@ -716,6 +755,101 @@ export class ImeController {
     return this.localTarget !== null;
   }
 
+  private compositionMinCursor(): number {
+    return this.snapshot.raw.startsWith('·') ? 1 : 0;
+  }
+
+  private replaceCompositionRaw(raw: string, cursor: number): void {
+    if (!this.ready || this.handle <= 0) {
+      return;
+    }
+    const minimum = raw.startsWith('·') ? 1 : 0;
+    if (raw.length <= minimum) {
+      try {
+        nativeCancel(this.handle);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'cancel composition failed: %{public}s', errorText(error as Error));
+      }
+      this.compositionCursor = 0;
+      const emptyView = this.readSnapshotView();
+      this.applyEditorState('', emptyView, true);
+      return;
+    }
+    this.compositionCursor = Math.max(minimum, Math.min(cursor, raw.length));
+    try {
+      nativeSetCompositionRaw(this.handle, raw);
+      this.ensureSentenceDecoded();
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'set composition raw failed: %{public}s', errorText(error as Error));
+      return;
+    }
+    const view = this.readSnapshotView();
+    this.applyEditorState('', view, true, this.compositionCursor);
+  }
+
+  private insertCompositionText(text: string): void {
+    if (this.snapshot.raw.length === 0 || text.length === 0) {
+      return;
+    }
+    const cursor = Math.max(this.compositionMinCursor(), Math.min(this.compositionCursor, this.snapshot.raw.length));
+    const next = this.snapshot.raw.slice(0, cursor) + text + this.snapshot.raw.slice(cursor);
+    this.replaceCompositionRaw(next, cursor + text.length);
+  }
+
+  private deleteCompositionBeforeCursor(): void {
+    const raw = this.snapshot.raw;
+    if (raw.length === 0) {
+      return;
+    }
+    const minimum = this.compositionMinCursor();
+    const cursor = Math.max(minimum, Math.min(this.compositionCursor, raw.length));
+    if (cursor <= minimum) {
+      return;
+    }
+    const next = raw.slice(0, cursor - 1) + raw.slice(cursor);
+    this.replaceCompositionRaw(next, cursor - 1);
+  }
+
+  moveCursor(delta: number): void {
+    if (delta === 0 || !this.ready || this.handle <= 0) {
+      return;
+    }
+    if (this.snapshot.raw.length > 0) {
+      const minimum = this.compositionMinCursor();
+      const next = Math.max(minimum, Math.min(this.compositionCursor + delta, this.snapshot.raw.length));
+      if (next !== this.compositionCursor) {
+        this.compositionCursor = next;
+        this.publishSnapshot(this.snapshot);
+      }
+      return;
+    }
+    if (this.localTarget !== null || this.inputClient === null) {
+      return;
+    }
+    try {
+      this.inputClient.moveCursorSync(delta < 0 ? 3 : 4);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'moveCursorSync failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  pressSwipeSymbol(symbol: string): void {
+    if (symbol.length === 0) {
+      return;
+    }
+    if (symbol === "'") {
+      this.pressMappedKey(222, false, false, false, "'");
+    } else if (symbol === ';') {
+      this.pressMappedKey(186, false, false, false, ';');
+    } else if (symbol === '/') {
+      this.pressMappedKey(191, false, false, false, '/');
+    } else if (symbol === '`') {
+      this.pressMappedKey(192, false, false, false, '`');
+    } else {
+      this.insertSymbol(symbol);
+    }
+  }
+
   pressLetter(letter: string, uppercase: boolean): void {
     if (!this.ready || this.handle <= 0 || letter.length === 0 || this.inputClient === null) {
       return;
@@ -723,6 +857,16 @@ export class ImeController {
     const upper = letter.toUpperCase();
     if (this.localTarget !== null && this.localLiteralMode) {
       this.insertTextDirect(uppercase ? upper : letter.toLowerCase());
+      if (uppercase && !this.shiftLocked) {
+        this.lastShiftTapAt = 0;
+        this.setSoftShift(false);
+      }
+      return;
+    }
+    if (this.snapshot.raw.length > 0 && this.compositionCursor < this.snapshot.raw.length) {
+      const mixed = this.snapshot.surface.length > 0 && this.snapshot.mode !== 5;
+      const text = uppercase && mixed ? upper : letter.toLowerCase();
+      this.insertCompositionText(text);
       if (uppercase && !this.shiftLocked) {
         this.lastShiftTapAt = 0;
         this.setSoftShift(false);
@@ -813,6 +957,8 @@ export class ImeController {
       symbol === '"' || symbol === "'") {
       this.pressMappedKey(222, symbol === '“' || symbol === '”', false, false,
         symbol === '"' || symbol === '“' || symbol === '”' ? '"' : "'");
+    } else if (symbol === '`') {
+      this.pressMappedKey(192, false, false, false, '`');
     } else {
       this.commitLiteral(symbol);
     }
@@ -845,20 +991,35 @@ export class ImeController {
       return;
     }
     const composing = this.snapshot.raw.length > 0;
+    if (composing) {
+      const minimum = this.compositionMinCursor();
+      if (this.compositionCursor < this.snapshot.raw.length) {
+        this.deleteCompositionBeforeCursor();
+        return;
+      }
+      if (this.compositionCursor <= minimum) {
+        return;
+      }
+    }
+    const cursorBefore = this.readEditorCursorIndex();
     const deletedText = composing ? '' : this.readLastCharacterBeforeCursor();
     this.pressMappedKey(8, false, false, false, '', false);
     if (deletedText.length > 0) {
+      const cursorAfter = Math.max(0, cursorBefore - deletedText.length);
       if (this.deleteRunActive) {
         this.activeDeleteRunText = deletedText + this.activeDeleteRunText;
       } else {
-        this.rememberDeletedText(deletedText);
+        this.rememberDeletedText(deletedText, cursorAfter);
       }
+      this.selectionBegin = cursorAfter;
+      this.selectionEnd = cursorAfter;
     }
   }
 
   beginDeleteRun(): void {
     this.activeDeleteRunText = '';
     this.deleteRunActive = true;
+    this.deleteRunStartCursor = this.readEditorCursorIndex();
   }
 
   endDeleteRun(): void {
@@ -866,8 +1027,13 @@ export class ImeController {
       return;
     }
     this.deleteRunActive = false;
-    this.rememberDeletedText(this.activeDeleteRunText);
+    const start = this.deleteRunStartCursor >= 0
+      ? this.deleteRunStartCursor
+      : this.readEditorCursorIndex();
+    this.rememberDeletedText(this.activeDeleteRunText,
+      Math.max(0, start - this.activeDeleteRunText.length));
     this.activeDeleteRunText = '';
+    this.deleteRunStartCursor = -1;
   }
 
   clearFromCursor(): void {
@@ -881,12 +1047,15 @@ export class ImeController {
       nativeCancel(this.handle);
       const view = this.readSnapshotView();
       this.applyEditorState('', view, true);
-      const beforeLength = this.inputClient.getTextIndexAtCursorSync();
+      const beforeLength = this.readEditorCursorIndex();
       if (beforeLength > 0) {
         const beforeText = this.inputClient.getForwardSync(beforeLength);
         if (beforeText.length > 0) {
           this.inputClient.deleteForwardSync(beforeText.length);
-          this.rememberDeletedText(beforeText);
+          const cursorAfter = Math.max(0, beforeLength - beforeText.length);
+          this.rememberDeletedText(beforeText, cursorAfter);
+          this.selectionBegin = cursorAfter;
+          this.selectionEnd = cursorAfter;
           this.refreshStatus();
         }
         return;
@@ -895,7 +1064,9 @@ export class ImeController {
       const afterText = this.inputClient.getBackwardSync(CLEAR_AFTER_CURSOR_MAX_CHARS);
       if (afterText.length > 0) {
         this.inputClient.deleteBackwardSync(afterText.length);
-        this.rememberDeletedText(afterText);
+        this.rememberDeletedText(afterText, 0);
+        this.selectionBegin = 0;
+        this.selectionEnd = 0;
         this.refreshStatus();
       }
     } catch (error) {
@@ -904,17 +1075,282 @@ export class ImeController {
   }
 
   undoClear(): void {
-    if (!this.ready || this.handle <= 0 || this.inputClient === null ||
-      this.undoDeleteHistory.length === 0) {
+    if (!this.ready || this.handle <= 0 || this.inputClient === null) {
       return;
     }
     if (this.localTarget !== null) {
       return;
     }
-    const clearedText = this.undoDeleteHistory.pop();
-    if (clearedText !== undefined && clearedText.length > 0) {
-      this.insertTextDirect(clearedText);
+    for (let index = this.undoHistory.length - 1; index >= 0; index--) {
+      if (this.undoHistory[index].kind !== 'delete') {
+        continue;
+      }
+      const removed = this.undoHistory.splice(index, 1);
+      if (removed.length > 0) {
+        this.applyUndoEntry(removed[0]);
+        this.redoHistory.push(removed[0]);
+      }
+      return;
     }
+  }
+
+  undo(): void {
+    if (!this.ready || this.handle <= 0 || this.inputClient === null) {
+      return;
+    }
+    if (this.localTarget !== null) {
+      return;
+    }
+    if (this.snapshot.raw.length > 0) {
+      const minimum = this.compositionMinCursor();
+      if (this.compositionCursor > minimum) {
+        this.deleteCompositionBeforeCursor();
+      } else {
+        this.cancelComposition();
+      }
+      return;
+    }
+    const entry = this.undoHistory.pop();
+    if (entry !== undefined) {
+      this.applyUndoEntry(entry);
+      this.redoHistory.push(entry);
+    }
+  }
+
+  redo(): void {
+    if (!this.ready || this.handle <= 0 || this.inputClient === null) {
+      return;
+    }
+    if (this.localTarget !== null) {
+      return;
+    }
+    if (this.snapshot.raw.length > 0) {
+      return;
+    }
+    const entry = this.redoHistory.pop();
+    if (entry !== undefined) {
+      this.applyRedoEntry(entry);
+      this.appendUndo(entry);
+    }
+  }
+
+  private applyUndoEntry(entry: UndoEntry): void {
+    if (this.inputClient === null) {
+      return;
+    }
+    try {
+      let cursor = this.readEditorCursorIndex();
+      if (entry.kind === 'insert') {
+        cursor = this.moveEditorCursorTo(entry.position + entry.text.length, cursor);
+        this.inputClient.deleteForwardSync(entry.text.length);
+        cursor = entry.position;
+      } else if (entry.kind === 'delete') {
+        cursor = this.moveEditorCursorTo(entry.position, cursor);
+        this.inputClient.insertTextSync(entry.text);
+        cursor = entry.position + entry.text.length;
+      } else if (entry.kind === 'replace') {
+        if (entry.replacement.length > 0) {
+          cursor = this.moveEditorCursorTo(entry.position + entry.replacement.length, cursor);
+          this.inputClient.deleteForwardSync(entry.replacement.length);
+          cursor = entry.position;
+        }
+        if (entry.text.length > 0) {
+          cursor = this.moveEditorCursorTo(entry.position, cursor);
+          this.inputClient.insertTextSync(entry.text);
+          cursor = entry.position + entry.text.length;
+        }
+      }
+      this.selectionBegin = cursor;
+      this.selectionEnd = cursor;
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'undo input failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  private applyRedoEntry(entry: UndoEntry): void {
+    if (this.inputClient === null) {
+      return;
+    }
+    try {
+      let cursor = this.readEditorCursorIndex();
+      if (entry.kind === 'insert') {
+        cursor = this.moveEditorCursorTo(entry.position, cursor);
+        this.inputClient.insertTextSync(entry.text);
+        cursor = entry.position + entry.text.length;
+      } else if (entry.kind === 'delete') {
+        cursor = this.moveEditorCursorTo(entry.position + entry.text.length, cursor);
+        this.inputClient.deleteForwardSync(entry.text.length);
+        cursor = entry.position;
+      } else if (entry.kind === 'replace') {
+        if (entry.text.length > 0) {
+          cursor = this.moveEditorCursorTo(entry.position + entry.text.length, cursor);
+          this.inputClient.deleteForwardSync(entry.text.length);
+          cursor = entry.position;
+        }
+        if (entry.replacement.length > 0) {
+          cursor = this.moveEditorCursorTo(entry.position, cursor);
+          this.inputClient.insertTextSync(entry.replacement);
+          cursor = entry.position + entry.replacement.length;
+        }
+      }
+      this.selectionBegin = cursor;
+      this.selectionEnd = cursor;
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'redo input failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  private moveEditorCursorTo(position: number, from: number = -1): number {
+    if (this.inputClient === null) {
+      return Math.max(0, from);
+    }
+    try {
+      const current = from >= 0 ? from : this.readEditorCursorIndex();
+      const delta = position - current;
+      const direction = delta > 0 ? 4 : 3;
+      const steps = Math.min(Math.abs(delta), 4096);
+      for (let step = 0; step < steps; step++) {
+        this.inputClient.moveCursorSync(direction);
+      }
+      return position;
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'move editor cursor failed: %{public}s', errorText(error as Error));
+      return from >= 0 ? from : 0;
+    }
+  }
+
+  private readEditorCursorIndex(): number {
+    if (this.selectionBegin >= 0 && this.selectionBegin === this.selectionEnd) {
+      return this.selectionBegin;
+    }
+    if (this.inputClient === null) {
+      return 0;
+    }
+    try {
+      return Math.max(0, this.inputClient.getTextIndexAtCursorSync());
+    } catch (_error) {
+      return 0;
+    }
+  }
+
+  private sendExtendAction(action: inputMethodEngine.ExtendAction, onSuccess?: () => void): boolean {
+    if (this.inputClient === null || this.localTarget !== null) {
+      return false;
+    }
+    try {
+      this.inputClient.sendExtendAction(action).then(() => {
+        if (onSuccess !== undefined) {
+          onSuccess();
+        }
+      }).catch((error: Error) => {
+        hilog.warn(DOMAIN, TAG, 'sendExtendAction failed: %{public}s', errorText(error));
+      });
+      return true;
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'sendExtendAction failed: %{public}s', errorText(error as Error));
+      return false;
+    }
+  }
+
+  private selectionBounds(): number[] {
+    if (this.selectionBegin < 0 || this.selectionEnd < 0) {
+      return [];
+    }
+    const begin = Math.min(this.selectionBegin, this.selectionEnd);
+    const end = Math.max(this.selectionBegin, this.selectionEnd);
+    return begin === end ? [] : [begin, end];
+  }
+
+  private readSelectedText(begin: number, end: number): string {
+    if (this.inputClient === null || end <= begin) {
+      return '';
+    }
+    try {
+      const cursors: number[] = [this.selectionEnd, this.selectionBegin];
+      try {
+        cursors.push(this.inputClient.getTextIndexAtCursorSync());
+      } catch (_error) {
+        // Fall back to the selection endpoints when the cursor index is unavailable.
+      }
+      for (let index = 0; index < cursors.length; index++) {
+        const cursor = cursors[index];
+        if (cursor === end) {
+          return this.inputClient.getForwardSync(end - begin);
+        }
+        if (cursor === begin) {
+          return this.inputClient.getBackwardSync(end - begin);
+        }
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'read selected text failed: %{public}s', errorText(error as Error));
+    }
+    return '';
+  }
+
+  selectAll(): void {
+    this.sendExtendAction(inputMethodEngine.ExtendAction.SELECT_ALL);
+  }
+
+  copySelection(): void {
+    this.sendExtendAction(inputMethodEngine.ExtendAction.COPY);
+  }
+
+  cutSelection(): void {
+    if (this.inputClient === null || this.localTarget !== null) {
+      return;
+    }
+    const bounds = this.selectionBounds();
+    let oldText = '';
+    let position = 0;
+    if (bounds.length === 2) {
+      position = bounds[0];
+      oldText = this.readSelectedText(bounds[0], bounds[1]);
+    }
+    this.sendExtendAction(inputMethodEngine.ExtendAction.CUT, () => {
+      let cutText = oldText;
+      if (cutText.length === 0) {
+        try {
+          const text = pasteboard.getSystemPasteboard().getDataSync().getPrimaryText();
+          cutText = typeof text === 'string' ? text : '';
+        } catch (_error) {
+          cutText = '';
+        }
+      }
+      if (cutText.length > 0) {
+        this.pushUndo({ kind: 'replace', text: cutText, position: position, replacement: '' });
+      }
+    });
+  }
+
+  pasteClipboard(): void {
+    if (this.inputClient === null || this.localTarget !== null) {
+      return;
+    }
+    let newText = '';
+    try {
+      const text = pasteboard.getSystemPasteboard().getDataSync().getPrimaryText();
+      newText = typeof text === 'string' ? text : '';
+    } catch (_error) {
+      newText = '';
+    }
+    const bounds = this.selectionBounds();
+    let position = 0;
+    let oldText = '';
+    if (bounds.length === 2) {
+      position = bounds[0];
+      oldText = this.readSelectedText(bounds[0], bounds[1]);
+    } else {
+      try {
+        position = this.readEditorCursorIndex();
+      } catch (_error) {
+        position = 0;
+      }
+    }
+    this.sendExtendAction(inputMethodEngine.ExtendAction.PASTE, () => {
+      if (newText.length > 0) {
+        this.pushUndo({ kind: 'replace', text: oldText, position: position, replacement: newText });
+      }
+    });
   }
 
   enter(): void {
@@ -943,8 +1379,9 @@ export class ImeController {
       }
       return;
     }
-    this.undoDeleteHistory = [];
+    const position = this.readEditorCursorIndex();
     this.sendEnterFunction(inputMethodEngine.ENTER_KEY_TYPE_NEWLINE);
+    this.recordInsertedText('\n', position);
   }
 
   space(): void {
@@ -1331,7 +1768,7 @@ export class ImeController {
 
   private isSettingsGroupView(view: string): boolean {
     return view === 'settingsScheme' || view === 'settingsCandidate' ||
-      view === 'settingsBehavior' || view === 'settingsVoice' ||
+      view === 'settingsBehavior' || view === 'settingsKeys' || view === 'settingsVoice' ||
       view === 'settingsSentence';
   }
 
@@ -1362,6 +1799,10 @@ export class ImeController {
       next.selfLearning = value;
     } else if (name === 'clipboardCandidateDisplay') {
       next.clipboardCandidateDisplay = value;
+    } else if (name === 'keySwipeUpEnabled') {
+      next.keySwipeUpEnabled = value;
+    } else if (name === 'keySwipeDownEnabled') {
+      next.keySwipeDownEnabled = value;
     } else {
       return;
     }
@@ -1420,9 +1861,12 @@ export class ImeController {
       this.settings = normalizeSettings(next);
       this.applyNativeSettings();
       this.modelManager.setEngineHandle(this.handle, target.hasSentence);
-      this.undoDeleteHistory = [];
+      this.undoHistory = [];
+      this.redoHistory = [];
       this.activeDeleteRunText = '';
       this.deleteRunActive = false;
+      this.deleteRunStartCursor = -1;
+      this.previewStart = -1;
       if (previousHandle > 0) {
         try {
           destroyEngine(previousHandle);
@@ -2116,6 +2560,7 @@ export class ImeController {
     keyboardDelegate.on('keyEvent', this.onPhysicalKey);
     keyboardDelegate.on('editorAttributeChanged', this.onEditorAttributeChanged);
     keyboardDelegate.on('cursorContextChange', this.onCursorContextChanged);
+    keyboardDelegate.on('selectionChange', this.onSelectionChanged);
 
     this.displayCallback = (event: number): void => {
       if (this.destroyed) {
@@ -2150,6 +2595,7 @@ export class ImeController {
         this.keyboardDelegate.off('keyEvent', this.onPhysicalKey);
         this.keyboardDelegate.off('editorAttributeChanged', this.onEditorAttributeChanged);
         this.keyboardDelegate.off('cursorContextChange', this.onCursorContextChanged);
+        this.keyboardDelegate.off('selectionChange', this.onSelectionChanged);
       } catch (error) {
         hilog.warn(DOMAIN, TAG, 'delegate unregister failed: %{public}s', errorText(error as Error));
       }
@@ -2654,6 +3100,7 @@ export class ImeController {
     }
     this.previewActive = false;
     this.fallbackPreviewLength = 0;
+    this.previewStart = -1;
     this.voiceText = '';
     this.voiceExpectedCursor = -1;
     this.voicePreviewLength = 0;
@@ -2674,6 +3121,7 @@ export class ImeController {
     voice?.cancel();
     this.previewActive = false;
     this.fallbackPreviewLength = 0;
+    this.previewStart = -1;
     this.voiceText = '';
     this.voiceExpectedCursor = -1;
     this.voicePreviewLength = 0;
@@ -2775,9 +3223,6 @@ export class ImeController {
     if (!this.ready || this.handle <= 0 || this.inputClient === null) {
       return;
     }
-    if (clearUndo) {
-      this.undoDeleteHistory = [];
-    }
     const downInput: NativeKeyInput = {
       vk: vk,
       down: true,
@@ -2858,7 +3303,9 @@ export class ImeController {
       return;
     }
     try {
+      const position = this.readEditorCursorIndex();
       this.inputClient.insertTextSync(text);
+      this.recordInsertedText(text, position);
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'insertTextSync failed: %{public}s', errorText(error as Error));
     }
@@ -2869,7 +3316,7 @@ export class ImeController {
       return '';
     }
     try {
-      const index = this.inputClient.getTextIndexAtCursorSync();
+      const index = this.readEditorCursorIndex();
       if (index <= 0) {
         return '';
       }
@@ -2891,22 +3338,42 @@ export class ImeController {
     }
   }
 
-  private rememberDeletedText(text: string): void {
+  private rememberDeletedText(text: string, position: number): void {
     if (text.length === 0) {
       return;
     }
-    this.undoDeleteHistory.push(text);
-    let totalChars = 0;
-    for (let index = 0; index < this.undoDeleteHistory.length; index++) {
-      totalChars += this.undoDeleteHistory[index].length;
+    this.pushUndo({ kind: 'delete', text: text, position: Math.max(0, position), replacement: '' });
+  }
+
+  private recordInsertedText(text: string, position: number): void {
+    if (text.length === 0 || this.inputClient === null || this.localTarget !== null) {
+      return;
     }
-    while (this.undoDeleteHistory.length > DELETE_UNDO_MAX_ENTRIES ||
-      totalChars > DELETE_UNDO_MAX_CHARS) {
-      const removed = this.undoDeleteHistory.shift();
+    this.pushUndo({ kind: 'insert', text: text, position: Math.max(0, position), replacement: '' });
+    this.selectionBegin = position + text.length;
+    this.selectionEnd = position + text.length;
+  }
+
+  private pushUndo(entry: UndoEntry): void {
+    if (entry.text.length === 0 && entry.replacement.length === 0) {
+      return;
+    }
+    this.redoHistory = [];
+    this.appendUndo(entry);
+  }
+
+  private appendUndo(entry: UndoEntry): void {
+    this.undoHistory.push(entry);
+    let totalChars = 0;
+    for (let index = 0; index < this.undoHistory.length; index++) {
+      totalChars += this.undoHistory[index].text.length + this.undoHistory[index].replacement.length;
+    }
+    while (this.undoHistory.length > UNDO_MAX_ENTRIES || totalChars > UNDO_MAX_CHARS) {
+      const removed = this.undoHistory.shift();
       if (removed === undefined) {
         break;
       }
-      totalChars -= removed.length;
+      totalChars -= removed.text.length + removed.replacement.length;
     }
   }
 
@@ -2951,15 +3418,43 @@ export class ImeController {
   }
 
   private publishSnapshot(view: SnapshotView): void {
-    this.snapshot = view;
-    AppStorage.setOrCreate(STORAGE_SNAPSHOT, view);
+    this.compositionCursor = Math.max(0, Math.min(this.compositionCursor, view.raw.length));
+    const published: SnapshotView = {
+      chinese: view.chinese,
+      mode: view.mode,
+      raw: view.raw,
+      surface: view.surface,
+      page: view.page,
+      total: view.total,
+      selectedCandidate: view.selectedCandidate,
+      sentenceDecodePending: view.sentenceDecodePending,
+      compositionCursor: this.compositionCursor,
+      candidates: view.candidates
+    };
+    this.snapshot = published;
+    AppStorage.setOrCreate(STORAGE_SNAPSHOT, published);
     if (this.hasPhysicalKeyboard) {
       this.updateCandidateVisibility();
       this.ensureFloatingToolbarVisible();
     }
   }
 
-  private applyEditorState(commit: string, view: SnapshotView, updateEditor: boolean): void {
+  private applyEditorState(
+    commit: string,
+    view: SnapshotView,
+    updateEditor: boolean,
+    cursorOverride: number = -1
+  ): void {
+    const previousRaw = this.snapshot.raw;
+    if (view.raw.length === 0) {
+      this.compositionCursor = 0;
+    } else if (cursorOverride >= 0) {
+      this.compositionCursor = Math.max(0, Math.min(cursorOverride, view.raw.length));
+    } else if (previousRaw.length === 0 || this.compositionCursor >= previousRaw.length) {
+      this.compositionCursor = view.raw.length;
+    } else {
+      this.compositionCursor = Math.min(this.compositionCursor, view.raw.length);
+    }
     const nextPreview = this.settings.embedCode && view.raw.length > 0
       ? (view.surface.length > 0 ? view.surface : view.raw)
       : '';
@@ -2976,11 +3471,13 @@ export class ImeController {
       }
       this.previewActive = false;
       this.fallbackPreviewLength = 0;
+      this.previewStart = -1;
       return;
     }
     if (this.inputClient === null) {
       this.previewActive = false;
       this.fallbackPreviewLength = 0;
+      this.previewStart = -1;
       return;
     }
     if (this.previewSupported) {
@@ -2995,27 +3492,46 @@ export class ImeController {
       return;
     }
     try {
+      let cursor = this.readEditorCursorIndex();
       if (commit.length > 0) {
         if (this.previewActive) {
+          const position = this.previewStart >= 0
+            ? this.previewStart
+            : Math.max(0, cursor - commit.length);
           this.inputClient.setPreviewTextSync(commit, { start: -1, end: -1 });
           this.inputClient.finishTextPreviewSync();
           this.previewActive = false;
+          this.previewStart = -1;
+          this.recordInsertedText(commit, position);
+          cursor = position + commit.length;
         } else {
+          const position = cursor;
           this.inputClient.insertTextSync(commit);
+          this.recordInsertedText(commit, position);
+          cursor = position + commit.length;
         }
       }
       if (nextPreview.length > 0) {
+        if (!this.previewActive) {
+          this.previewStart = cursor;
+        }
         this.inputClient.setPreviewTextSync(nextPreview, { start: -1, end: -1 });
         this.previewActive = true;
       } else if (this.previewActive) {
         this.inputClient.setPreviewTextSync('', { start: -1, end: -1 });
         this.previewActive = false;
+        this.previewStart = -1;
+      }
+      if (!this.previewActive) {
+        this.selectionBegin = cursor;
+        this.selectionEnd = cursor;
       }
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'preview update failed, using fallback: %{public}s',
         errorText(error as Error));
       this.previewSupported = false;
       this.previewActive = false;
+      this.previewStart = -1;
       this.updateFallbackText(commit, nextPreview);
     }
   }
@@ -3025,17 +3541,24 @@ export class ImeController {
       return;
     }
     try {
+      let cursor = this.readEditorCursorIndex();
       if (this.fallbackPreviewLength > 0) {
         this.inputClient.deleteForwardSync(this.fallbackPreviewLength);
+        cursor = Math.max(0, cursor - this.fallbackPreviewLength);
         this.fallbackPreviewLength = 0;
       }
       if (commit.length > 0) {
         this.inputClient.insertTextSync(commit);
+        this.recordInsertedText(commit, cursor);
+        cursor += commit.length;
       }
       if (nextPreview.length > 0 && !this.privateInput) {
         this.inputClient.insertTextSync(nextPreview);
         this.fallbackPreviewLength = nextPreview.length;
+        cursor += nextPreview.length;
       }
+      this.selectionBegin = cursor;
+      this.selectionEnd = cursor;
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'fallback edit failed: %{public}s', errorText(error as Error));
       this.fallbackPreviewLength = 0;

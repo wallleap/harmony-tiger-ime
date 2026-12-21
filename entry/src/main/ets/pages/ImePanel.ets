@@ -89,6 +89,7 @@ const KEY_RADIUS = 7;
 const KEY_SWIPE_THRESHOLD = 10;
 const KEY_FAST_SWIPE_SPEED = 300;
 const KEY_SWIPE_SPEED_SAMPLE_MS = 80;
+const KEY_CURSOR_SWIPE_STEP = 12;
 const KEY_LONG_PRESS_PREVIEW_MS = 350;
 const CHARACTER_PREVIEW_HEIGHT = 44;
 const ACTION_PREVIEW_HEIGHT = 44;
@@ -206,6 +207,7 @@ const SETTINGS_ENTRIES: SettingsEntry[] = [
   { id: 'settingsScheme', label: '输入方案', icon: $r('app.media.ic_keyboard_line') },
   { id: 'settingsCandidate', label: '输入与候选', icon: $r('app.media.ic_candidate_line') },
   { id: 'settingsBehavior', label: '输入行为', icon: $r('app.media.ic_behavior_line') },
+  { id: 'settingsKeys', label: '按键设置', icon: $r('app.media.ic_keyboard_line') },
   { id: 'settingsVoice', label: '语音输入', icon: $r('app.media.ic_voice_line') },
   { id: 'settingsSentence', label: '整句输入', icon: $r('app.media.ic_sentence_line') },
   { id: 'model', label: '模型管理', icon: $r('app.media.ic_model_line') },
@@ -331,6 +333,8 @@ struct LanguageSwitchIcon {
 struct KeyCap {
   @Prop label: string = '';
   @Prop secondaryLabel: string = '';
+  @Prop swipeUpHint: string = '';
+  @Prop swipeDownHint: string = '';
   @Prop labelOffsetX: number = 0;
   @Prop swipeUpEnabled: boolean = false;
   @Prop swipeDownEnabled: boolean = false;
@@ -355,6 +359,7 @@ struct KeyCap {
   @Prop pressedSkin: string = '';
   @Prop sharedSurface: boolean = false;
   @Prop iconRotation: number = 0;
+  @Prop cursorSwipeEnabled: boolean = true;
   @State pressed: boolean = false;
   @Consume('keyboardGestureBubble') gestureBubble: KeyGestureBubble | null;
   private readonly keyId: number = nextKeyId++;
@@ -363,6 +368,8 @@ struct KeyCap {
   private touchArea?: Area;
   private gestureHandled: boolean = false;
   private repeatTriggered: boolean = false;
+  private cursorSwipeActive: boolean = false;
+  private cursorLastStepX: number = 0;
   private activeSwipeDirection: string = '';
   private previewMode: string = '';
   private touchSamples: KeyTouchSample[] = [];
@@ -373,6 +380,12 @@ struct KeyCap {
   onTap: () => void = () => {};
   onSwipeUp: () => void = () => {};
   onSwipeDown: () => void = () => {};
+  onCursorMove: (direction: number) => void = (direction: number) => {
+    const controller = getImeController();
+    if (controller !== null) {
+      controller.moveCursor(direction);
+    }
+  };
   onRepeatStart: () => void = () => {};
   onRepeat: () => void = () => {};
   onRepeatEnd: () => void = () => {};
@@ -485,10 +498,10 @@ struct KeyCap {
 
   private gestureBubbleText(mode: string): string {
     if (mode === 'up') {
-      return this.swipeUpPreview.length > 0 ? this.swipeUpPreview : this.label;
+      return this.swipeUpPreview;
     }
     if (mode === 'down') {
-      return this.swipeDownPreview.length > 0 ? this.swipeDownPreview : this.label;
+      return this.swipeDownPreview;
     }
     if (mode === 'longPress') {
       return this.longPressPreview.length > 0 ? this.longPressPreview : this.label;
@@ -591,9 +604,9 @@ struct KeyCap {
         Column() {
           Text(this.secondaryLabel)
             .width('100%')
-            .fontSize(10)
-            .lineHeight(12)
-            .height(12)
+            .fontSize(9)
+            .lineHeight(11)
+            .height(11)
             .fontColor($r('app.color.text_tertiary'))
             .textAlign(TextAlign.Center)
             .maxLines(1)
@@ -621,6 +634,34 @@ struct KeyCap {
           .translate({ x: this.labelOffsetX })
           .maxLines(1)
       }
+      if (this.swipeUpHint.length > 0) {
+        Stack({ alignContent: Alignment.Top }) {
+          Text(this.swipeUpHint)
+            .fontSize(8)
+            .lineHeight(10)
+            .height(10)
+            .fontColor($r('app.color.text_tertiary'))
+            .maxLines(1)
+            .margin({ top: 2 })
+        }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+      }
+      if (this.swipeDownHint.length > 0) {
+        Stack({ alignContent: Alignment.Bottom }) {
+          Text(this.swipeDownHint)
+            .fontSize(8)
+            .lineHeight(10)
+            .height(10)
+            .fontColor($r('app.color.text_tertiary'))
+            .maxLines(1)
+            .margin({ bottom: 2 })
+        }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+      }
     }
       .width('100%')
       .height('100%')
@@ -636,7 +677,12 @@ struct KeyCap {
         offsetY: this.sharedSurface ? 0 : this.keyShadowOffsetY()
       })
       .enabled(this.isEnabled)
-      .accessibilityText(this.secondaryLabel.length > 0 ? `${this.secondaryLabel} ${this.label}` : this.label)
+      .accessibilityText(
+        `${this.swipeUpHint.length > 0 ? this.swipeUpHint + ' ' : ''}` +
+        `${this.secondaryLabel.length > 0 ? this.secondaryLabel + ' ' : ''}` +
+        `${this.label}` +
+        `${this.swipeDownHint.length > 0 ? ' ' + this.swipeDownHint : ''}`
+      )
       .onTouch((event: TouchEvent) => {
         if (event.type === TouchType.Down && event.touches.length > 0) {
           this.pressed = true;
@@ -649,6 +695,8 @@ struct KeyCap {
           this.recordTouchSample(this.touchStartY, Date.now());
           this.gestureHandled = false;
           this.repeatTriggered = false;
+          this.cursorSwipeActive = false;
+          this.cursorLastStepX = this.touchStartX;
           this.activeSwipeDirection = '';
           this.hideGestureBubble();
           triggerKeyHaptic();
@@ -660,7 +708,7 @@ struct KeyCap {
             this.onLongPressMove(this.lastWindowX, this.lastWindowY);
             return;
           }
-          if (!this.pressed || this.gestureHandled || this.repeatTriggered) {
+          if (!this.pressed || (this.gestureHandled && !this.cursorSwipeActive) || this.repeatTriggered) {
             return;
           }
           const moveTime = Date.now();
@@ -668,6 +716,27 @@ struct KeyCap {
           const deltaX = event.touches[0].x - this.touchStartX;
           const deltaY = event.touches[0].y - this.touchStartY;
           const verticalDistance = Math.abs(deltaY);
+          if (this.cursorSwipeActive) {
+            while (Math.abs(event.touches[0].x - this.cursorLastStepX) >= KEY_CURSOR_SWIPE_STEP) {
+              const direction = event.touches[0].x > this.cursorLastStepX ? 1 : -1;
+              this.cursorLastStepX += direction * KEY_CURSOR_SWIPE_STEP;
+              this.onCursorMove(direction);
+            }
+            return;
+          }
+          if (this.cursorSwipeEnabled && Math.abs(deltaX) >= KEY_SWIPE_THRESHOLD &&
+            Math.abs(deltaX) > verticalDistance) {
+            this.cancelRepeatTimers();
+            this.activeSwipeDirection = '';
+            this.hideGestureBubble();
+            this.cursorSwipeActive = true;
+            this.gestureHandled = true;
+            const direction = deltaX > 0 ? 1 : -1;
+            this.cursorLastStepX = this.touchStartX + direction * KEY_CURSOR_SWIPE_STEP;
+            this.onCursorMove(direction);
+            triggerKeyHaptic();
+            return;
+          }
           if (verticalDistance >= KEY_SWIPE_THRESHOLD &&
             verticalDistance > Math.abs(deltaX)) {
             this.cancelRepeatTimers();
@@ -703,6 +772,7 @@ struct KeyCap {
           this.cancelRepeatTimers();
           const swipeDirection = this.activeSwipeDirection;
           const longPress = this.previewMode === 'longPress';
+          this.cursorSwipeActive = false;
           this.activeSwipeDirection = '';
           this.hideGestureBubble();
           if (this.repeatTriggered) {
@@ -724,6 +794,7 @@ struct KeyCap {
         } else if (event.type === TouchType.Cancel) {
           this.pressed = false;
           this.gestureHandled = true;
+          this.cursorSwipeActive = false;
           this.activeSwipeDirection = '';
           this.touchSamples = [];
           this.cancelRepeatTimers();
@@ -1725,7 +1796,7 @@ struct ImePanel {
   private isSettingsDetailView(view: string): boolean {
     return view === 'model' || view === 'learning' || view === 'settingsScheme' ||
       view === 'settingsCandidate' || view === 'settingsBehavior' ||
-      view === 'settingsVoice' || view === 'settingsSentence';
+      view === 'settingsKeys' || view === 'settingsVoice' || view === 'settingsSentence';
   }
 
   private isCandidateWindowActive(): boolean {
@@ -1751,6 +1822,81 @@ struct ImePanel {
     return this.snapshot.raw;
   }
 
+  private compositionCursorPosition(): number {
+    const text = this.composeText();
+    const rawCursor = Math.max(0, Math.min(this.snapshot.compositionCursor, this.snapshot.raw.length));
+    if (text.length === 0 || rawCursor <= 0) {
+      return 0;
+    }
+    if (text === this.snapshot.raw) {
+      return Math.min(rawCursor, text.length);
+    }
+    if (this.isSentenceMode()) {
+      let rawSeen = 0;
+      let index = 0;
+      while (index < text.length && rawSeen < rawCursor) {
+        if (text.charAt(index) !== ' ') {
+          rawSeen++;
+        }
+        index++;
+      }
+      return index;
+    }
+    const maxCodeLength = Math.max(1, this.settings.maxCodeLength);
+    const completed = Math.floor((this.snapshot.raw.length - 1) / maxCodeLength);
+    const activeRawLength = this.snapshot.raw.length - completed * maxCodeLength;
+    const prefixDisplayLength = Math.max(0, text.length - activeRawLength);
+    const boundary = completed * maxCodeLength;
+    if (rawCursor >= boundary) {
+      return Math.min(text.length, prefixDisplayLength + rawCursor - boundary);
+    }
+    if (completed <= 0) {
+      return Math.min(rawCursor, text.length);
+    }
+    const segmentIndex = Math.floor(rawCursor / maxCodeLength);
+    const offset = rawCursor % maxCodeLength;
+    const segmentStart = Math.floor(segmentIndex * prefixDisplayLength / completed);
+    if (offset === 0) {
+      return Math.min(text.length, segmentStart);
+    }
+    const segmentEnd = Math.floor((segmentIndex + 1) * prefixDisplayLength / completed);
+    return Math.min(text.length, segmentStart + Math.floor(offset * (segmentEnd - segmentStart) / maxCodeLength));
+  }
+
+  private compositionBeforeCursor(): string {
+    return this.composeText().substring(0, this.compositionCursorPosition());
+  }
+
+  private compositionAfterCursor(): string {
+    return this.composeText().substring(this.compositionCursorPosition());
+  }
+
+  @Builder
+  CompositionCode(height: number, topPadding: number, rightPadding: number) {
+    Row() {
+      Text(this.compositionBeforeCursor())
+        .fontSize(12)
+        .lineHeight(COMPOSITION_ROW_HEIGHT)
+        .fontColor($r('app.color.brand_primary'))
+        .maxLines(1)
+      Text('')
+        .width(1.5)
+        .height(13)
+        .backgroundColor($r('app.color.brand_primary'))
+        .margin({ left: 1, right: 1 })
+      Text(this.compositionAfterCursor())
+        .fontSize(12)
+        .lineHeight(COMPOSITION_ROW_HEIGHT)
+        .fontColor($r('app.color.brand_primary'))
+        .maxLines(1)
+    }
+    .width('100%')
+    .height(height)
+    .padding({ top: topPadding, right: rightPadding })
+    .alignItems(VerticalAlign.Center)
+    .clip(true)
+  }
+
   private refreshPhraseCandidates(): void {
     const raw = this.snapshot.raw.trim().toLowerCase();
     const matches: PhraseItemView[] = [];
@@ -1768,6 +1914,10 @@ struct ImePanel {
 
   private hasCandidateContent(): boolean {
     return this.snapshot.candidates.length > 0 || this.phraseCandidates.length > 0;
+  }
+
+  private hasInputCandidates(): boolean {
+    return this.snapshot.candidates.length > 0;
   }
 
   private candidateCompositionHeight(): number {
@@ -2200,6 +2350,9 @@ struct ImePanel {
     if (this.panelView === 'settingsBehavior') {
       return '输入行为';
     }
+    if (this.panelView === 'settingsKeys') {
+      return '按键设置';
+    }
     if (this.panelView === 'settingsVoice') {
       return '语音输入';
     }
@@ -2255,10 +2408,175 @@ struct ImePanel {
     }
   }
 
+  private letterSwipeUpSymbol(letter: string): string {
+    const upper = letter.toUpperCase();
+    const topIndex = LETTER_TOP.indexOf(upper);
+    if (topIndex >= 0) {
+      return DIGITS[topIndex];
+    }
+    switch (upper) {
+      case 'A': return '~';
+      case 'S': return '@';
+      case 'D': return '#';
+      case 'F': return '$';
+      case 'G': return '%';
+      case 'H': return '&';
+      case 'J': return '*';
+      case 'K': return "'";
+      case 'L': return ';';
+      case 'Z': return '`';
+      case 'X': return '(';
+      case 'C': return ')';
+      case 'V': return '-';
+      case 'B': return '_';
+      case 'N': return '+';
+      case 'M': return '/';
+      default: return '';
+    }
+  }
+
+  private letterSwipeUpPreview(letter: string): string {
+    const upper = letter.toUpperCase();
+    if (this.snapshot.chinese) {
+      if (upper === 'Z') {
+        return '临时拼音';
+      }
+      if (upper === 'L') {
+        return '次选';
+      }
+      if (upper === 'M') {
+        return '快符';
+      }
+      if (upper === 'K') {
+        return '三选';
+      }
+    }
+    return this.letterSwipeUpSymbol(letter);
+  }
+
+  private letterSwipeDownHint(letter: string): string {
+    switch (letter.toUpperCase()) {
+      case 'Z': return '撤销';
+      case 'A': return '全选';
+      case 'X': return '剪切';
+      case 'C': return '复制';
+      case 'V': return '粘贴';
+      case 'B': return '重做';
+      case 'N': return '左移';
+      case 'M': return '右移';
+      default: return this.letterSwipeDownSymbol(letter);
+    }
+  }
+
+  private letterSwipeDownSymbol(letter: string): string {
+    switch (letter.toUpperCase()) {
+      case 'Q': return '"';
+      case 'W': return ':';
+      case 'E': return '[';
+      case 'R': return ']';
+      case 'T': return '{';
+      case 'Y': return '}';
+      case 'U': return '<';
+      case 'I': return '>';
+      case 'O': return '=';
+      case 'P': return '|';
+      case 'S': return '\\';
+      case 'D': return '^';
+      case 'F': return '、';
+      case 'G': return '《';
+      case 'H': return '》';
+      case 'J': return '【';
+      case 'K': return '】';
+      case 'L': return '…';
+      default: return '';
+    }
+  }
+
+  private runLetterSwipeUp(letter: string): void {
+    const controller = this.controller();
+    if (controller === null) {
+      return;
+    }
+    const upper = letter.toUpperCase();
+    const topIndex = LETTER_TOP.indexOf(upper);
+    if (topIndex >= 0) {
+      controller.pressDigit(DIGITS[topIndex]);
+      return;
+    }
+    const symbol = this.letterSwipeUpSymbol(upper);
+    if (symbol.length > 0) {
+      controller.pressSwipeSymbol(symbol);
+    }
+  }
+
+  private runLetterSwipeDown(letter: string): void {
+    const controller = this.controller();
+    if (controller === null) {
+      return;
+    }
+    switch (letter.toUpperCase()) {
+      case 'Z':
+        controller.undo();
+        break;
+      case 'A':
+        controller.selectAll();
+        break;
+      case 'X':
+        controller.cutSelection();
+        break;
+      case 'C':
+        controller.copySelection();
+        break;
+      case 'V':
+        controller.pasteClipboard();
+        break;
+      case 'B':
+        controller.redo();
+        break;
+      case 'N':
+        controller.moveCursor(-1);
+        break;
+      case 'M':
+        controller.moveCursor(1);
+        break;
+      default: {
+        const symbol = this.letterSwipeDownSymbol(letter);
+        if (symbol.length > 0) {
+          controller.pressSwipeSymbol(symbol);
+        }
+        break;
+      }
+    }
+  }
+
   private pressDigit(digit: string): void {
     const controller = this.controller();
     if (controller !== null) {
       controller.insertSymbol(digit);
+    }
+  }
+
+  private runSpaceSwipeUp(): void {
+    if (!this.hasInputCandidates()) {
+      return;
+    }
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.pressDigit('2');
+    }
+  }
+
+  private runEnterSwipeUp(newlineEnabled: boolean): void {
+    const controller = this.controller();
+    if (controller === null) {
+      return;
+    }
+    if (this.hasInputCandidates()) {
+      controller.pressDigit('3');
+      return;
+    }
+    if (newlineEnabled) {
+      controller.enterNewline();
     }
   }
 
@@ -4638,18 +4956,11 @@ struct ImePanel {
   CandidateStrip(floating: boolean) {
     Column() {
       if (this.snapshot.raw.length > 0) {
-        Text(this.composeText())
-          .width('100%')
-          .height(COMPOSITION_ROW_HEIGHT + (floating ? FLOATING_COMPOSITION_TOP_PADDING : 0))
-          .padding({
-            top: floating ? FLOATING_COMPOSITION_TOP_PADDING : 0,
-            right: floating ? 0 : TOOLBAR_EDGE_WIDTH - TOOLBAR_RIGHT_FADE_START
-          })
-          .fontSize(12)
-          .lineHeight(COMPOSITION_ROW_HEIGHT)
-          .fontColor($r('app.color.brand_primary'))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        this.CompositionCode(
+          COMPOSITION_ROW_HEIGHT + (floating ? FLOATING_COMPOSITION_TOP_PADDING : 0),
+          floating ? FLOATING_COMPOSITION_TOP_PADDING : 0,
+          floating ? 0 : TOOLBAR_EDGE_WIDTH - TOOLBAR_RIGHT_FADE_START
+        )
       }
       if (this.hasCandidateContent()) {
         Scroll(this.candidateScroller) {
@@ -4998,14 +5309,7 @@ struct ImePanel {
   ExpandedCandidatePanel() {
     Column() {
       Stack({ alignContent: Alignment.TopStart }) {
-        Text(this.composeText())
-          .width('100%')
-          .height(42)
-          .padding({ left: 12, right: TOOLBAR_EDGE_WIDTH })
-          .fontSize('12vp')
-          .fontColor($r('app.color.brand_primary'))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        this.CompositionCode(42, 0, TOOLBAR_EDGE_WIDTH)
         this.KeyboardBarArrow(42, 0, 180, '收起候选面板', () => {
           this.candidatesExpanded = false;
         })
@@ -5047,6 +5351,7 @@ struct ImePanel {
         Row({ space: 5 }) {
           KeyCap({
             label: '上一页',
+            cursorSwipeEnabled: false,
             fontSize: FUNCTION_KEY_FONT_SIZE,
             muted: true,
             isEnabled: this.canGoPrevious(),
@@ -5059,6 +5364,7 @@ struct ImePanel {
             .textAlign(TextAlign.Center)
           KeyCap({
             label: '下一页',
+            cursorSwipeEnabled: false,
             fontSize: FUNCTION_KEY_FONT_SIZE,
             muted: true,
             isEnabled: this.canGoNext(),
@@ -5080,8 +5386,27 @@ struct ImePanel {
     KeyCap({
       label: !this.snapshot.chinese && !this.softShift ? letter.toLowerCase() : letter,
       longPressPreviewEnabled: true,
+      swipeUpEnabled: this.settings.keySwipeUpEnabled,
+      swipeDownEnabled: this.settings.keySwipeDownEnabled && this.letterSwipeDownHint(letter).length > 0,
+      swipeUpHint: this.settings.keySwipeUpEnabled ? this.letterSwipeUpSymbol(letter) : '',
+      swipeDownHint: this.settings.keySwipeDownEnabled ? this.letterSwipeDownHint(letter) : '',
+      swipeUpPreview: this.settings.keySwipeUpEnabled ? this.letterSwipeUpPreview(letter) : '',
+      swipeDownPreview: this.settings.keySwipeDownEnabled ? this.letterSwipeDownHint(letter) : '',
+      cursorSwipeEnabled: true,
       normalSkin: this.skinPath(`${letter.toLowerCase()}_normal`),
       pressedSkin: this.skinPath(`${letter.toLowerCase()}_pressed`),
+      onCursorMove: (direction: number) => {
+        const controller = this.controller();
+        if (controller !== null) {
+          controller.moveCursor(direction);
+        }
+      },
+      onSwipeUp: () => {
+        this.runLetterSwipeUp(letter);
+      },
+      onSwipeDown: () => {
+        this.runLetterSwipeDown(letter);
+      },
       onTap: () => {
         this.pressLetter(letter);
       }
@@ -5130,8 +5455,10 @@ struct ImePanel {
           muted: true,
           swipeUpEnabled: true,
           swipeDownEnabled: true,
-          swipeUpPreview: '上滑清空',
-          swipeDownPreview: '下滑撤销',
+          swipeUpPreview: this.settings.keySwipeUpEnabled ? '上滑清空' : '',
+          swipeDownPreview: this.settings.keySwipeDownEnabled ? '下滑撤销' : '',
+          swipeUpHint: this.settings.keySwipeUpEnabled ? '清空' : '',
+          swipeDownHint: this.settings.keySwipeDownEnabled ? '撤销' : '',
           swipeUpPreviewDanger: true,
           swipeUpPreviewIcon: $r('app.media.ic_backspace_line'),
           swipeDownPreviewIcon: $r('app.media.ic_undo_line'),
@@ -5215,6 +5542,7 @@ struct ImePanel {
           label: '空格',
           icon: $r('app.media.ic_space_line'),
           longPressActionEnabled: true,
+          swipeUpEnabled: this.hasInputCandidates(),
           onLongPressStart: () => this.beginVoiceGesture(),
           onLongPressMove: (x: number, y: number) => this.updateVoiceGesture(x, y),
           onLongPressEnd: (x: number, y: number) => this.finishVoiceGesture(x, y),
@@ -5224,6 +5552,9 @@ struct ImePanel {
             if (controller !== null) {
               controller.space();
             }
+          },
+          onSwipeUp: () => {
+            this.runSpaceSwipeUp();
           }
         }).layoutWeight(3)
         KeyCap({
@@ -5264,9 +5595,9 @@ struct ImePanel {
             ? undefined : $r('app.media.ic_return_line'),
           fontSize: FUNCTION_KEY_FONT_SIZE,
           accent: true,
-          swipeUpEnabled: this.phraseEditorField === 'text' ||
+          swipeUpEnabled: this.hasInputCandidates() || this.phraseEditorField === 'text' ||
             (this.phraseEditorField.length === 0 && this.enterActionLabel.length > 0),
-          swipeUpPreview: '换行',
+          swipeUpPreview: this.hasInputCandidates() ? '' : '换行',
           onTap: () => {
             const controller = this.controller();
             if (controller !== null) {
@@ -5274,10 +5605,8 @@ struct ImePanel {
             }
           },
           onSwipeUp: () => {
-            const controller = this.controller();
-            if (controller !== null) {
-              controller.enterNewline();
-            }
+            this.runEnterSwipeUp(this.phraseEditorField === 'text' ||
+              (this.phraseEditorField.length === 0 && this.enterActionLabel.length > 0));
           }
         }).width(BOTTOM_EDGE_KEY_WIDTH)
       }
@@ -5439,8 +5768,10 @@ struct ImePanel {
           muted: true,
           swipeUpEnabled: true,
           swipeDownEnabled: true,
-          swipeUpPreview: '上滑清空',
-          swipeDownPreview: '下滑撤销',
+          swipeUpPreview: this.settings.keySwipeUpEnabled ? '上滑清空' : '',
+          swipeDownPreview: this.settings.keySwipeDownEnabled ? '下滑撤销' : '',
+          swipeUpHint: this.settings.keySwipeUpEnabled ? '清空' : '',
+          swipeDownHint: this.settings.keySwipeDownEnabled ? '撤销' : '',
           swipeUpPreviewDanger: true,
           swipeUpPreviewIcon: $r('app.media.ic_backspace_line'),
           swipeDownPreviewIcon: $r('app.media.ic_undo_line'),
@@ -5553,8 +5884,10 @@ struct ImePanel {
           muted: true,
           swipeUpEnabled: true,
           swipeDownEnabled: true,
-          swipeUpPreview: '上滑清空',
-          swipeDownPreview: '下滑撤销',
+          swipeUpPreview: this.settings.keySwipeUpEnabled ? '上滑清空' : '',
+          swipeDownPreview: this.settings.keySwipeDownEnabled ? '下滑撤销' : '',
+          swipeUpHint: this.settings.keySwipeUpEnabled ? '清空' : '',
+          swipeDownHint: this.settings.keySwipeDownEnabled ? '撤销' : '',
           swipeUpPreviewDanger: true,
           swipeUpPreviewIcon: $r('app.media.ic_backspace_line'),
           swipeDownPreviewIcon: $r('app.media.ic_undo_line'),
@@ -5624,6 +5957,7 @@ struct ImePanel {
           label: '空格',
           icon: $r('app.media.ic_space_line'),
           longPressActionEnabled: true,
+          swipeUpEnabled: this.hasInputCandidates(),
           onLongPressStart: () => this.beginVoiceGesture(),
           onLongPressMove: (x: number, y: number) => this.updateVoiceGesture(x, y),
           onLongPressEnd: (x: number, y: number) => this.finishVoiceGesture(x, y),
@@ -5633,6 +5967,9 @@ struct ImePanel {
             if (controller !== null) {
               controller.space();
             }
+          },
+          onSwipeUp: () => {
+            this.runSpaceSwipeUp();
           }
         }).layoutWeight(5.4)
         KeyCap({
@@ -5651,8 +5988,8 @@ struct ImePanel {
           icon: this.enterActionLabel.length > 0 ? undefined : $r('app.media.ic_return_line'),
           fontSize: FUNCTION_KEY_FONT_SIZE,
           accent: true,
-          swipeUpEnabled: this.enterActionLabel.length > 0,
-          swipeUpPreview: '换行',
+          swipeUpEnabled: this.hasInputCandidates() || this.enterActionLabel.length > 0,
+          swipeUpPreview: this.hasInputCandidates() ? '' : '换行',
           onTap: () => {
             const controller = this.controller();
             if (controller !== null) {
@@ -5660,10 +5997,7 @@ struct ImePanel {
             }
           },
           onSwipeUp: () => {
-            const controller = this.controller();
-            if (controller !== null) {
-              controller.enterNewline();
-            }
+            this.runEnterSwipeUp(this.enterActionLabel.length > 0);
           }
         }).width(BOTTOM_EDGE_KEY_WIDTH)
       }
@@ -5740,8 +6074,10 @@ struct ImePanel {
               muted: true,
               swipeUpEnabled: true,
               swipeDownEnabled: true,
-              swipeUpPreview: '上滑清空',
-              swipeDownPreview: '下滑撤销',
+              swipeUpPreview: this.settings.keySwipeUpEnabled ? '上滑清空' : '',
+              swipeDownPreview: this.settings.keySwipeDownEnabled ? '下滑撤销' : '',
+              swipeUpHint: this.settings.keySwipeUpEnabled ? '清空' : '',
+              swipeDownHint: this.settings.keySwipeDownEnabled ? '撤销' : '',
               swipeUpPreviewDanger: true,
               swipeUpPreviewIcon: $r('app.media.ic_backspace_line'),
               swipeDownPreviewIcon: $r('app.media.ic_undo_line'),
@@ -5865,6 +6201,7 @@ struct ImePanel {
           label: '空格',
           icon: $r('app.media.ic_space_line'),
           longPressActionEnabled: true,
+          swipeUpEnabled: this.hasInputCandidates(),
           onLongPressStart: () => this.beginVoiceGesture(),
           onLongPressMove: (x: number, y: number) => this.updateVoiceGesture(x, y),
           onLongPressEnd: (x: number, y: number) => this.finishVoiceGesture(x, y),
@@ -5874,6 +6211,9 @@ struct ImePanel {
             if (controller !== null) {
               controller.space();
             }
+          },
+          onSwipeUp: () => {
+            this.runSpaceSwipeUp();
           }
         }).layoutWeight(2)
         KeyCap({
@@ -5881,8 +6221,8 @@ struct ImePanel {
           icon: this.enterActionLabel.length > 0 ? undefined : $r('app.media.ic_return_line'),
           fontSize: FUNCTION_KEY_FONT_SIZE,
           accent: true,
-          swipeUpEnabled: this.enterActionLabel.length > 0,
-          swipeUpPreview: '换行',
+          swipeUpEnabled: this.hasInputCandidates() || this.enterActionLabel.length > 0,
+          swipeUpPreview: this.hasInputCandidates() ? '' : '换行',
           onTap: () => {
             const controller = this.controller();
             if (controller !== null) {
@@ -5890,10 +6230,7 @@ struct ImePanel {
             }
           },
           onSwipeUp: () => {
-            const controller = this.controller();
-            if (controller !== null) {
-              controller.enterNewline();
-            }
+            this.runEnterSwipeUp(this.enterActionLabel.length > 0);
           }
         }).width(BOTTOM_EDGE_KEY_WIDTH)
       }
@@ -6137,6 +6474,8 @@ struct ImePanel {
         this.SettingsCandidateView()
       } else if (this.panelView === 'settingsBehavior') {
         this.SettingsBehaviorView()
+      } else if (this.panelView === 'settingsKeys') {
+        this.SettingsKeysView()
       } else if (this.panelView === 'settingsVoice') {
         this.SettingsVoiceView()
       } else if (this.panelView === 'settingsSentence') {
@@ -6528,6 +6867,47 @@ struct ImePanel {
             isOn: this.settings.mixedInput,
             onToggle: (value: boolean) => {
               this.updateBoolean('mixedInput', value);
+            }
+          })
+        }
+        .width('100%')
+        .padding({ top: 8, bottom: 8 })
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(16)
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 16 })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .scrollable(ScrollDirection.Vertical)
+    .scrollBar(BarState.Auto)
+    .align(Alignment.Top)
+  }
+
+  @Builder
+  SettingsKeysView() {
+    Scroll() {
+      Column() {
+        Column() {
+          SettingSwitchRow({
+            title: '按键上滑数字符号',
+            subtitle: '在字母键显示并启用上滑数字和符号；删除键清空、逗号句号上滑及有候选时空格/回车上滑不受影响',
+            isOn: this.settings.keySwipeUpEnabled,
+            onToggle: (value: boolean) => {
+              this.updateBoolean('keySwipeUpEnabled', value);
+            }
+          })
+          Divider()
+            .color($r('app.color.divider'))
+            .strokeWidth(1)
+            .margin({ left: 16, right: 16 })
+          SettingSwitchRow({
+            title: '按键下滑符号功能',
+            subtitle: '显示并启用字母键下滑符号及撤销、重做、全选、剪切、复制、粘贴和左右移光标；删除键下滑撤销始终可用',
+            isOn: this.settings.keySwipeDownEnabled,
+            onToggle: (value: boolean) => {
+              this.updateBoolean('keySwipeDownEnabled', value);
             }
           })
         }

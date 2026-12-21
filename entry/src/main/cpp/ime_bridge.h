@@ -67,6 +67,7 @@ void destroySession(std::intptr_t handle);
 KeyOutcome processKey(std::intptr_t handle, const KeyInput& input);
 KeyOutcome selectCandidate(std::intptr_t handle, std::uint32_t index);
 KeyOutcome setChinese(std::intptr_t handle, bool chinese);
+bool setCompositionRaw(std::intptr_t handle, const std::u16string& raw);
 bool decodeSentence(std::intptr_t handle);
 SnapshotData snapshot(std::intptr_t handle);
 void cancel(std::intptr_t handle);

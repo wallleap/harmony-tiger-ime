@@ -106,6 +106,7 @@ public:
     std::optional<KeyResult> selectCandidate(std::uint32_t index);
     KeyResult setChinese(bool chinese);
     void cancel();
+    bool setCompositionRaw(std::u16string raw);
     void focusChanged();
     void configure(Config config);
     bool chinese() const noexcept { return mode_ != Mode::English; }

@@ -114,6 +114,27 @@ void Engine::cancel() {
     raw_.clear(); pageRaw_.clear(); page_ = 0;
     mode_ = chinese() ? Mode::Idle : Mode::English;
 }
+bool Engine::setCompositionRaw(std::u16string raw) {
+    if (raw.empty()) {
+        cancel();
+        return true;
+    }
+    if (mode_ == Mode::Sentence) {
+        sentence_.start(std::move(raw), sentenceResources_, false);
+        syncSentenceRaw();
+        return true;
+    }
+    if (!mixedRaw_.empty()) {
+        mixedRaw_ = std::move(raw);
+        rebuildMixed();
+        return true;
+    }
+    if (mode_ == Mode::Idle || mode_ == Mode::English) mode_ = Mode::Composing;
+    raw_ = std::move(raw);
+    pageRaw_.clear();
+    refreshPage();
+    return true;
+}
 void Engine::focusChanged() {
     // Focus is not an edit: keep selection, locks and the decoder generation.
     // Only held-key state (whose key-up may go to another window) is reset.

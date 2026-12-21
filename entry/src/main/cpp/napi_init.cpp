@@ -34,6 +34,25 @@ std::string stringFromValue(napi_env env, napi_value value, const char* name) {
     return result;
 }
 
+std::u16string string16FromValue(napi_env env, napi_value value, const char* name) {
+    napi_valuetype type = napi_undefined;
+    if (napi_typeof(env, value, &type) != napi_ok || type != napi_string) {
+        throw std::runtime_error(std::string(name) + " must be a string");
+    }
+    std::size_t length = 0;
+    if (napi_get_value_string_utf16(env, value, nullptr, 0, &length) != napi_ok) {
+        throw std::runtime_error(std::string("cannot read ") + name);
+    }
+    std::u16string result(length + 1, u'\0');
+    std::size_t copied = 0;
+    if (length > 0 &&
+        napi_get_value_string_utf16(env, value, result.data(), result.size(), &copied) != napi_ok) {
+        throw std::runtime_error(std::string("cannot decode ") + name);
+    }
+    result.resize(copied);
+    return result;
+}
+
 bool hasProperty(napi_env env, napi_value object, const char* name) {
     bool present = false;
     if (napi_has_named_property(env, object, name, &present) != napi_ok) {
@@ -333,6 +352,17 @@ napi_value SetChinese(napi_env env, napi_callback_info info) {
     });
 }
 
+napi_value SetCompositionRaw(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        napi_value result = nullptr;
+        napi_get_boolean(env,
+            setCompositionRaw(handleValue(env, args[0]), string16FromValue(env, args[1], "raw")),
+            &result);
+        return result;
+    });
+}
+
 napi_value DecodeSentence(napi_env env, napi_callback_info info) {
     return guard(env, [&]() {
         const auto args = getArgs(env, info, 1);
@@ -487,6 +517,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "processKey", nullptr, ProcessKey, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "selectCandidate", nullptr, SelectCandidate, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setChinese", nullptr, SetChinese, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setCompositionRaw", nullptr, SetCompositionRaw, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "decodeSentence", nullptr, DecodeSentence, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getSnapshot", nullptr, GetSnapshot, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "cancel", nullptr, Cancel, nullptr, nullptr, nullptr, napi_default, nullptr },

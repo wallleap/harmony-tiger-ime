@@ -114,6 +114,34 @@ void testDictionaryRoundTripAndTyping(const std::filesystem::path& directory) {
     require(committed.commit == u"我", "space commits candidate");
 }
 
+void testCompositionEditingAndSelectionSymbols(const std::filesystem::path& directory) {
+    const auto path = writeFixture(directory, buildImportedLexicon(parseLexiconRows(
+        u"我\two\t100\n窝\two\t90\n握\two\t80\n我们\twom\t70\n", false)), u"editing.tcd");
+    auto dictionary = Dictionary::Open(path);
+    Config config;
+    config.defaultChinese = true;
+    config.maxCodeLength = 4;
+    config.pageSize = 5;
+    Engine engine(dictionary, config);
+    SentencePathQueries none;
+    tap(engine, 'W', none);
+    tap(engine, 'O', none);
+    require(engine.snapshot().raw == u"wo", "composition raw before edit");
+    require(engine.setCompositionRaw(u"wom"), "set composition raw");
+    require(engine.snapshot().raw == u"wom", "composition raw updated");
+    require(!engine.snapshot().candidates.empty(), "composition candidates rebuilt");
+    require(engine.setCompositionRaw(u"wo"), "restore composition raw");
+    auto second = tap(engine, 186, none);
+    require(second.commit == u"窝", "semicolon selects second candidate");
+    tap(engine, 'W', none);
+    tap(engine, 'O', none);
+    auto third = tap(engine, 222, none);
+    require(third.commit == u"握", "quote selects third candidate");
+    require(engine.setCompositionRaw(u"wo"), "set composition raw for cancel");
+    require(engine.setCompositionRaw(u""), "empty raw cancels composition");
+    require(engine.snapshot().raw.empty(), "composition cleared");
+}
+
 void testSentenceSessionAndStaleGeneration(const std::filesystem::path& directory) {
     const auto path = writeFixture(directory, prepareSentenceLexicon({
         {u"ab", {u"甲", u"乙乙"}},
@@ -310,6 +338,10 @@ void testBridgeSentenceLearningAndPrivacy(const std::filesystem::path& directory
     require(tigerime::learningCount(handle) > 0, "bridge sentence learning persisted");
     require(tigerime::clearLearning(handle), "bridge clear learning");
     require(tigerime::learningCount(handle) == 0, "bridge learning cleared");
+    require(tigerime::setCompositionRaw(handle, u"ab"), "bridge set composition raw");
+    require(tigerime::snapshot(handle).raw == u"ab", "bridge composition raw updated");
+    require(tigerime::setCompositionRaw(handle, u""), "bridge clear composition raw");
+    require(tigerime::snapshot(handle).raw.empty(), "bridge composition raw cleared");
 
     const auto privateLearningPath = root / "private-learning.tsv";
     auto privateHandle = tigerime::createSession(
@@ -361,6 +393,7 @@ int main() {
         testImporterMergesRows();
         testUppercaseAndTimerParsing();
         testDictionaryRoundTripAndTyping(temp);
+        testCompositionEditingAndSelectionSymbols(temp);
         testSentenceSessionAndStaleGeneration(temp);
         testDirectoryImport(temp);
         testBridgeUserStorePersistence(temp);

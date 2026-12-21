@@ -77,6 +77,7 @@ export const destroyEngine: (handle: number) => void;
 export const processKey: (handle: number, input: KeyInput) => KeyOutcome;
 export const selectCandidate: (handle: number, index: number) => KeyOutcome;
 export const setChinese: (handle: number, chinese: boolean) => KeyOutcome;
+export const setCompositionRaw: (handle: number, raw: string) => boolean;
 export const decodeSentence: (handle: number) => boolean;
 export const getSnapshot: (handle: number) => SnapshotData;
 export const cancel: (handle: number) => void;
