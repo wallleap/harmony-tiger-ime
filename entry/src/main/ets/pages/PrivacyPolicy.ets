@@ -4,7 +4,7 @@ import { webview } from '@kit.ArkWeb';
 import { redirectToOnboardingIfNeeded } from '../inputmethod/ImeSetup';
 
 const PRIVACY_POLICY_URL: string =
-  'https://agreement-drcn.hispace.dbankcloud.cn/index.html?lang=zh&agreementId=2109398833787061632';
+  'https://agreement-drcn.hispace.dbankcloud.cn/index.html?lang=zh&agreementId=2110067488497616256';
 const HEADER_CONTENT_HEIGHT: number = 56;
 const HEADER_CONTROL_SIZE: number = 44;
 const HEADER_VISUAL_BOTTOM_INSET: number = (HEADER_CONTENT_HEIGHT - HEADER_CONTROL_SIZE) / 2;
