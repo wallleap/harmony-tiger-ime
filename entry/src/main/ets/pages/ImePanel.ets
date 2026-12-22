@@ -1191,6 +1191,39 @@ struct VoiceWaveBars {
   }
 }
 
+class CandidateListDataSource implements IDataSource {
+  private listeners: DataChangeListener[] = [];
+  private items: CandidateView[] = [];
+
+  totalCount(): number {
+    return this.items.length;
+  }
+
+  getData(index: number): CandidateView {
+    return this.items[index];
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) {
+      this.listeners.push(listener);
+    }
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const index = this.listeners.indexOf(listener);
+    if (index >= 0) {
+      this.listeners.splice(index, 1);
+    }
+  }
+
+  setItems(items: CandidateView[]): void {
+    this.items = items;
+    for (let index = 0; index < this.listeners.length; index++) {
+      this.listeners[index].onDataReloaded();
+    }
+  }
+}
+
 @Entry
 @Component
 struct ImePanel {
@@ -1312,6 +1345,7 @@ struct ImePanel {
   @Provide('keyboardGestureBubble') gestureBubble: KeyGestureBubble | null = null;
   @Provide('keyboardDarkMode') darkSkin: boolean = false;
   private readonly candidateScroller: Scroller = new Scroller();
+  private readonly candidateListSource: CandidateListDataSource = new CandidateListDataSource();
   private readonly expandedCandidateScroller: Scroller = new Scroller();
   private readonly settingsScroller: Scroller = new Scroller();
   private readonly toolbarCustomizeScroller: Scroller = new Scroller();
@@ -1325,8 +1359,6 @@ struct ImePanel {
   private readonly symbolPanelCategoryScroller: Scroller = new Scroller();
   private symbolPanelOrigin: SymbolPanelOrigin = 'letters';
   private readonly symbolPanelRowsCache: Map<number, string[][]> = new Map<number, string[][]>();
-  private candidateContentWidth: number = 0;
-  private candidateViewportWidth: number = 0;
   private candidateSwipeStart?: CandidateSwipeStart;
   private candidatePageGestureHandled: boolean = false;
   private settingsScrollOffset: number = 0;
@@ -1900,6 +1932,7 @@ struct ImePanel {
 
   onCandidateSnapshotChanged(): void {
     this.nineKeyQuickSymbolsVisible = false;
+    this.candidateListSource.setItems(this.snapshot.allCandidates);
     this.refreshPhraseCandidates();
     const controller = this.controller();
     if (controller !== null) {
@@ -2094,10 +2127,6 @@ struct ImePanel {
 
   private hasInputCandidates(): boolean {
     return this.snapshot.allCandidates.length > 0;
-  }
-
-  private candidateItems(floating: boolean): CandidateView[] {
-    return floating ? this.snapshot.candidates : this.snapshot.allCandidates;
   }
 
   private candidateSelected(index: number): boolean {
@@ -2857,7 +2886,7 @@ struct ImePanel {
         x: point.windowX,
         y: point.windowY,
         atStart: offset <= 1,
-        atEnd: offset + this.candidateViewportWidth >= this.candidateContentWidth - 1,
+        atEnd: this.candidateScroller.isAtEnd(),
         raw: this.snapshot.raw,
         page: this.snapshot.page,
         selectedCandidate: this.snapshot.selectedCandidate
@@ -6548,6 +6577,49 @@ struct ImePanel {
   }
 
   @Builder
+  CandidateStripItem(item: CandidateView, index: number, floating: boolean) {
+    Row({ space: 4 }) {
+      Text(`${this.candidateNumber(index)}`)
+        .fontSize('10vp')
+        .lineHeight(14)
+        .fontColor(this.candidateSelected(index)
+          ? $r('app.color.text_inverse')
+          : $r('app.color.text_secondary'))
+      Text(item.display)
+        .fontSize('16vp')
+        .lineHeight(22)
+        .fontColor(this.candidateSelected(index)
+          ? $r('app.color.text_inverse')
+          : $r('app.color.text_primary'))
+        .maxLines(1)
+      if (this.candidateAnnotation(item).length > 0) {
+        Text(this.candidateAnnotation(item))
+          .fontSize('10vp')
+          .lineHeight(14)
+          .fontColor(this.candidateSelected(index)
+            ? $r('app.color.text_inverse')
+            : $r('app.color.text_secondary'))
+          .maxLines(1)
+          .constraintSize({ maxWidth: 96 })
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+    }
+    .height(CANDIDATE_ITEM_HEIGHT)
+    .padding({ left: 8, right: 8 })
+    .background(this.CandidateHighlight(this.candidateSelected(index)),
+      { align: Alignment.Center })
+    .borderRadius(8)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+    .accessibilityText(
+      `${this.candidateNumber(index)} ${item.display}${this.candidateAnnotation(item)}`)
+    .onClick(() => {
+      if (!floating || !this.candidatePageGestureHandled) {
+        this.chooseCandidateAt(index, !floating);
+      }
+    })
+  }
+
+  @Builder
   CandidateStrip(floating: boolean) {
     Column() {
       if (this.snapshot.raw.length > 0) {
@@ -6558,92 +6630,63 @@ struct ImePanel {
         )
       }
       if (this.hasCandidateContent()) {
-        Scroll(this.candidateScroller) {
-          Row({ space: 8 }) {
-            ForEach(this.phraseCandidates, (item: PhraseItemView, index: number) => {
-              Row({ space: 4 }) {
-                Text('常用语')
-                  .fontSize('10vp')
-                  .lineHeight(14)
-                  .fontColor($r('app.color.brand_primary'))
-                Text(item.text)
-                  .fontSize('16vp')
-                  .lineHeight(22)
-                  .fontColor($r('app.color.text_primary'))
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .constraintSize({ maxWidth: 150 })
+        List({ space: 8, scroller: this.candidateScroller }) {
+          if (this.phraseCandidates.length > 0) {
+            ListItem() {
+              Row({ space: 8 }) {
+                ForEach(this.phraseCandidates, (item: PhraseItemView, index: number) => {
+                  Row({ space: 4 }) {
+                    Text('常用语')
+                      .fontSize('10vp')
+                      .lineHeight(14)
+                      .fontColor($r('app.color.brand_primary'))
+                    Text(item.text)
+                      .fontSize('16vp')
+                      .lineHeight(22)
+                      .fontColor($r('app.color.text_primary'))
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .constraintSize({ maxWidth: 150 })
+                  }
+                  .height(CANDIDATE_ITEM_HEIGHT)
+                  .padding({ left: 8, right: 8 })
+                  .backgroundColor($r('app.color.brand_soft'))
+                  .borderRadius(8)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                  .accessibilityText(`常用语 ${item.text}`)
+                  .onClick(() => {
+                    if (!floating || !this.candidatePageGestureHandled) {
+                      this.choosePhraseCandidate(item);
+                    }
+                  })
+                }, (item: PhraseItemView, index: number) =>
+                  `phrase-${item.id}-${item.text}-${item.code}-${index}`)
               }
               .height(CANDIDATE_ITEM_HEIGHT)
-              .padding({ left: 8, right: 8 })
-              .backgroundColor($r('app.color.brand_soft'))
-              .borderRadius(8)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-              .accessibilityText(`常用语 ${item.text}`)
-              .onClick(() => {
-                if (!floating || !this.candidatePageGestureHandled) {
-                  this.choosePhraseCandidate(item);
-                }
-              })
-            }, (item: PhraseItemView, index: number) => `phrase-${item.id}-${item.text}-${item.code}-${index}`)
-            ForEach(this.candidateItems(floating), (item: CandidateView, index: number) => {
-              Row({ space: 4 }) {
-                Text(`${this.candidateNumber(index)}`)
-                  .fontSize('10vp')
-                  .lineHeight(14)
-                  .fontColor(this.candidateSelected(index)
-                    ? $r('app.color.text_inverse')
-                    : $r('app.color.text_secondary'))
-                Text(item.display)
-                  .fontSize('16vp')
-                  .lineHeight(22)
-                  .fontColor(this.candidateSelected(index)
-                    ? $r('app.color.text_inverse')
-                    : $r('app.color.text_primary'))
-                  .maxLines(1)
-                if (this.candidateAnnotation(item).length > 0) {
-                  Text(this.candidateAnnotation(item))
-                    .fontSize('10vp')
-                    .lineHeight(14)
-                    .fontColor(this.candidateSelected(index)
-                      ? $r('app.color.text_inverse')
-                      : $r('app.color.text_secondary'))
-                    .maxLines(1)
-                    .constraintSize({ maxWidth: 96 })
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                }
+            }
+          }
+          if (floating) {
+            ForEach(this.snapshot.candidates, (item: CandidateView, index: number) => {
+              ListItem() {
+                this.CandidateStripItem(item, index, true)
               }
-              .height(CANDIDATE_ITEM_HEIGHT)
-              .padding({ left: 8, right: 8 })
-              .background(this.CandidateHighlight(this.candidateSelected(index)),
-                { align: Alignment.Center })
-              .borderRadius(8)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-              .accessibilityText(
-                `${this.candidateNumber(index)} ${item.display}${this.candidateAnnotation(item)}`)
-              .onClick(() => {
-                if (!floating || !this.candidatePageGestureHandled) {
-                  this.chooseCandidateAt(index, !floating);
-                }
-              })
             }, (item: CandidateView, index: number) =>
               `${index}-${item.display}-${item.annotation}-${this.candidateAnnotation(item)}`)
+          } else {
+            LazyForEach(this.candidateListSource, (item: CandidateView, index: number) => {
+              ListItem() {
+                this.CandidateStripItem(item, index, false)
+              }
+            }, (item: CandidateView, index: number) =>
+              `${index}-${item.display}-${item.commit}-${item.annotation}`)
           }
-          .height('100%')
-          .padding({ right: floating ? 0 : this.keyboardEdgeFadeWidth() - TOOLBAR_RIGHT_FADE_START })
-          .alignItems(VerticalAlign.Center)
-          .onAreaChange((_previous: Area, area: Area) => {
-            this.candidateContentWidth = Number(area.width);
-          })
         }
-        .scrollable(ScrollDirection.Horizontal)
+        .listDirection(Axis.Horizontal)
+        .alignListItem(ListItemAlign.Center)
         .scrollBar(BarState.Off)
         .width('100%')
         .layoutWeight(1)
-        .align(Alignment.Start)
-        .onAreaChange((_previous: Area, area: Area) => {
-          this.candidateViewportWidth = Number(area.width);
-        })
+        .padding({ right: floating ? 0 : this.keyboardEdgeFadeWidth() - TOOLBAR_RIGHT_FADE_START })
         .onTouch((event: TouchEvent) => {
           this.handleCandidateTouch(event);
         })
@@ -6915,15 +6958,17 @@ struct ImePanel {
       .width('100%')
       .height(42)
 
-      Scroll(this.expandedCandidateScroller) {
-        Column({ space: 3 }) {
-          ForEach(this.phraseCandidates, (item: PhraseItemView, index: number) => {
+      List({ space: 3, scroller: this.expandedCandidateScroller }) {
+        ForEach(this.phraseCandidates, (item: PhraseItemView, index: number) => {
+          ListItem() {
             this.PhraseCandidateItemRow(item, () => {
               this.candidatesExpanded = false;
               this.choosePhraseCandidate(item);
             })
-          }, (item: PhraseItemView, index: number) => `phrase-${item.id}-${item.text}-${item.code}-${index}`)
-          ForEach(this.snapshot.allCandidates, (item: CandidateView, index: number) => {
+          }
+        }, (item: PhraseItemView, index: number) => `phrase-${item.id}-${item.text}-${item.code}-${index}`)
+        LazyForEach(this.candidateListSource, (item: CandidateView, index: number) => {
+          ListItem() {
             CandidateItemRow({
               index: index,
               display: item.display,
@@ -6935,15 +6980,13 @@ struct ImePanel {
                 this.chooseCandidateAt(index, true);
               }
             })
-          }, (item: CandidateView, index: number) =>
-            `${index}-${item.display}-${item.annotation}-${this.candidateAnnotation(item)}`)
-        }
-        .width('100%')
-        .padding({ left: 8, right: 8, bottom: 4 })
+          }
+        }, (item: CandidateView, index: number) =>
+          `${index}-${item.display}-${item.commit}-${item.annotation}`)
       }
       .width('100%')
       .layoutWeight(1)
-      .align(Alignment.TopStart)
+      .padding({ left: 8, right: 8, bottom: 4 })
       .scrollBar(BarState.Off)
 
     }
