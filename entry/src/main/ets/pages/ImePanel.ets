@@ -44,6 +44,7 @@ import {
   FloatingToolRequest,
   ImeSettings,
   ModelView,
+  normalizeToolbarShortcutIds,
   PhraseItemView,
   PHRASE_LIMIT,
   SnapshotView,
@@ -105,6 +106,13 @@ const TOOLBAR_FADE_ICON_GAP = 3;
 const TOOLBAR_LEFT_FADE_START = TOOLBAR_EDGE_ICON_INSET + TOOLBAR_APP_ICON_SIZE / 2 + TOOLBAR_FADE_ICON_GAP;
 const TOOLBAR_RIGHT_FADE_START = TOOLBAR_EDGE_ICON_INSET + TOOLBAR_ICON_SIZE / 2 + TOOLBAR_FADE_ICON_GAP;
 const TOOLBAR_VISIBLE_SHORTCUTS = 5;
+const TOOLBAR_CUSTOMIZE_SLOT_WIDTH = 60;
+const TOOLBAR_CUSTOMIZE_SLOT_GAP = 2;
+const TOOLBAR_CUSTOMIZE_ANIM_MS = 200;
+const TOOLBAR_AUTO_SCROLL_EDGE = 42;
+const TOOLBAR_AUTO_SCROLL_INTERVAL_MS = 16;
+const TOOLBAR_AUTO_SCROLL_MIN_STEP = 1.5;
+const TOOLBAR_AUTO_SCROLL_MAX_STEP = 5;
 const CANDIDATE_PAGE_SWIPE_DISTANCE = 32;
 const PHRASE_CANDIDATE_LIMIT = 5;
 const KEY_RADIUS = 7;
@@ -208,11 +216,17 @@ interface KeyboardShortcut {
 }
 
 const KEYBOARD_SHORTCUTS: KeyboardShortcut[] = [
-  { id: 'clipboard', label: '剪贴板', icon: $r('app.media.ic_clipboard_line') },
   { id: 'emoji', label: '表情', icon: $r('app.media.ic_emoji_line') },
   { id: 'annotation', label: '候选注释', icon: $r('app.media.ic_annotation_line') },
+  { id: 'clipboard', label: '剪贴板', icon: $r('app.media.ic_clipboard_line') },
+  { id: 'phrases', label: '常用语', icon: $r('app.media.ic_phrase_add_line') },
+  { id: 'symbols', label: '符号', icon: $r('app.media.ic_symbols_line') },
+  { id: 'voice', label: '语音输入', icon: $r('app.media.ic_voice_line') },
   { id: 'model', label: '模型管理', icon: $r('app.media.ic_model_line') },
-  { id: 'learning', label: '学习管理', icon: $r('app.media.ic_learning_line') }
+  { id: 'learning', label: '学习管理', icon: $r('app.media.ic_learning_line') },
+  { id: 'skin', label: '皮肤', icon: $r('app.media.ic_skin_line') },
+  { id: 'traditional', label: '繁体输入', icon: $r('app.media.ic_traditional_line') },
+  { id: 'feedback', label: '音效振动', icon: $r('app.media.ic_feedback_line') }
 ];
 
 interface SettingsEntry {
@@ -1229,6 +1243,19 @@ struct ImePanel {
   private commentTouchStartY: number = 0;
   private commentTouchPressed: boolean = false;
   private commentLongPressTimer: number = -1;
+  @State toolbarDraftIds: string[] = [];
+  @State toolbarDragIndex: number = -1;
+  @State toolbarDragTargetIndex: number = -1;
+  @State toolbarDragOffsetX: number = 0;
+  @State toolbarDragSettling: boolean = false;
+  private toolbarCustomizeViewportWidth: number = 0;
+  private toolbarCustomizeViewportLeft: number = 0;
+  private toolbarCustomizeScrollOffsetX: number = 0;
+  private toolbarAutoScrollTimer: number = -1;
+  private toolbarAutoScrollDirection: number = 0;
+  private toolbarAutoScrollStep: number = 0;
+  private toolbarDragGestureOffsetX: number = 0;
+  private toolbarDragScrollCompensationX: number = 0;
   @State confirmRemove: boolean = false;
   @State confirmClearLearning: boolean = false;
   @State learningNotice: string = '';
@@ -1253,6 +1280,7 @@ struct ImePanel {
   private readonly candidateScroller: Scroller = new Scroller();
   private readonly expandedCandidateScroller: Scroller = new Scroller();
   private readonly settingsScroller: Scroller = new Scroller();
+  private readonly toolbarCustomizeScroller: Scroller = new Scroller();
   private readonly emojiGridScroller: Scroller = new Scroller();
   private readonly kaomojiGridScroller: Scroller = new Scroller();
   private readonly emojiCategoryScroller: Scroller = new Scroller();
@@ -1763,6 +1791,7 @@ struct ImePanel {
     this.emojiPanelVisible = false;
     this.emojiFromFloatingToolbar = false;
     this.clipboardFromFloatingToolbar = false;
+    this.resetToolbarDrag();
     if (this.phraseEditorVisible || this.phraseEditorField.length > 0) {
       this.resetPhraseEditor();
     }
@@ -1770,9 +1799,15 @@ struct ImePanel {
   }
 
   onPanelViewChanged(): void {
+    const leavingToolbarCustomization = this.previousPanelView === 'settingsToolbar' &&
+      this.panelView !== 'settingsToolbar';
     const returningToSettings = this.panelView === 'settings' &&
       this.isSettingsDetailView(this.previousPanelView);
     this.previousPanelView = this.panelView;
+    if (leavingToolbarCustomization) {
+      this.resetToolbarDrag();
+      this.toolbarDraftIds = normalizeToolbarShortcutIds(this.settings.toolbarShortcutIds);
+    }
     if (returningToSettings && this.settingsScrollOffset > 0) {
       this.settingsScrollRestoreOffset = this.settingsScrollOffset;
     }
@@ -1873,7 +1908,7 @@ struct ImePanel {
     return view === 'model' || view === 'learning' || view === 'settingsScheme' ||
       view === 'settingsCandidate' || view === 'settingsBehavior' ||
       view === 'settingsKeys' || view === 'settingsVoice' || view === 'settingsSentence' ||
-      view === 'settingsComments';
+      view === 'settingsComments' || view === 'settingsToolbar';
   }
 
   private isCandidateWindowActive(): boolean {
@@ -2010,8 +2045,57 @@ struct ImePanel {
 
   private toolbarSlotWidth(): number {
     const width = Number(this.keyboardArea?.width ?? 336);
-    const slots = Math.min(TOOLBAR_VISIBLE_SHORTCUTS, KEYBOARD_SHORTCUTS.length);
+    const count = Math.max(1, this.toolbarShortcuts().length);
+    const slots = Math.min(TOOLBAR_VISIBLE_SHORTCUTS, count);
     return Math.max(1, (width - 2 * TOOLBAR_EDGE_WIDTH) / slots);
+  }
+
+  private toolbarShortcutById(id: string): KeyboardShortcut | null {
+    for (let index = 0; index < KEYBOARD_SHORTCUTS.length; index++) {
+      if (KEYBOARD_SHORTCUTS[index].id === id) {
+        return KEYBOARD_SHORTCUTS[index];
+      }
+    }
+    return null;
+  }
+
+  private toolbarShortcuts(): KeyboardShortcut[] {
+    const ids = normalizeToolbarShortcutIds(this.settings.toolbarShortcutIds);
+    const shortcuts: KeyboardShortcut[] = [];
+    for (let index = 0; index < ids.length; index++) {
+      const shortcut = this.toolbarShortcutById(ids[index]);
+      if (shortcut !== null) {
+        shortcuts.push(shortcut);
+      }
+    }
+    return shortcuts;
+  }
+
+  private toolbarAvailableShortcuts(): KeyboardShortcut[] {
+    const shortcuts: KeyboardShortcut[] = [];
+    for (let index = 0; index < KEYBOARD_SHORTCUTS.length; index++) {
+      const shortcut = KEYBOARD_SHORTCUTS[index];
+      if (this.toolbarDraftIds.indexOf(shortcut.id) < 0) {
+        shortcuts.push(shortcut);
+      }
+    }
+    return shortcuts;
+  }
+
+  private toolbarAvailableShortcutRows(): KeyboardShortcut[][] {
+    const rows: KeyboardShortcut[][] = [];
+    const shortcuts = this.toolbarAvailableShortcuts();
+    for (let index = 0; index < shortcuts.length; index += SETTINGS_GRID_COLUMNS) {
+      rows.push(shortcuts.slice(index, index + SETTINGS_GRID_COLUMNS));
+    }
+    return rows;
+  }
+
+  private toolbarCustomizeContentWidth(): number {
+    const count = this.toolbarDraftIds.length;
+    return Math.max(TOOLBAR_CUSTOMIZE_SLOT_WIDTH,
+      count * TOOLBAR_CUSTOMIZE_SLOT_WIDTH +
+      Math.max(0, count - 1) * TOOLBAR_CUSTOMIZE_SLOT_GAP);
   }
 
   private keyboardEdgeFadeWidth(): number {
@@ -2030,6 +2114,297 @@ struct ImePanel {
       : '切换输入方案失败，请重试';
   }
 
+  private openToolbarCustomization(): void {
+    this.resetToolbarDrag();
+    this.toolbarDraftIds = normalizeToolbarShortcutIds(this.settings.toolbarShortcutIds);
+    this.openPanel('settingsToolbar');
+    setTimeout(() => {
+      if (this.panelView === 'settingsToolbar') {
+        this.toolbarCustomizeScrollOffsetX = 0;
+        this.toolbarCustomizeScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+      }
+    }, 0);
+  }
+
+  private toolbarDraftDirty(): boolean {
+    const saved = normalizeToolbarShortcutIds(this.settings.toolbarShortcutIds);
+    return this.toolbarDraftIds.join('|') !== saved.join('|');
+  }
+
+  private addToolbarShortcut(id: string): void {
+    if (this.toolbarDraftIds.indexOf(id) >= 0) {
+      return;
+    }
+    const next = this.toolbarDraftIds.slice();
+    next.push(id);
+    this.getUIContext().animateTo({
+      duration: TOOLBAR_CUSTOMIZE_ANIM_MS,
+      curve: Curve.EaseOut
+    }, () => {
+      this.toolbarDraftIds = next;
+    });
+    triggerKeyHaptic();
+  }
+
+  private removeToolbarShortcut(id: string): void {
+    if (this.toolbarDraftIds.length <= 1) {
+      this.showToast('至少保留一个工具栏动作');
+      return;
+    }
+    const next: string[] = [];
+    for (let index = 0; index < this.toolbarDraftIds.length; index++) {
+      if (this.toolbarDraftIds[index] !== id) {
+        next.push(this.toolbarDraftIds[index]);
+      }
+    }
+    if (next.length === this.toolbarDraftIds.length) {
+      return;
+    }
+    this.resetToolbarDrag();
+    this.getUIContext().animateTo({
+      duration: TOOLBAR_CUSTOMIZE_ANIM_MS,
+      curve: Curve.EaseOut
+    }, () => {
+      this.toolbarDraftIds = next;
+    });
+    triggerKeyHaptic();
+  }
+
+  private saveToolbarCustomization(): void {
+    if (!this.toolbarDraftDirty()) {
+      return;
+    }
+    const controller = this.controller();
+    if (controller === null || !controller.saveToolbarShortcutIds(this.toolbarDraftIds)) {
+      this.showToast('工具栏设置保存失败，请重试');
+      return;
+    }
+    triggerKeyHaptic();
+    this.showToast('工具栏设置已保存');
+    this.openPanel('keyboard');
+  }
+
+  private showToast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message });
+    } catch (_error) {
+      // Ignore toast failures when the panel UI context is unavailable.
+    }
+  }
+
+  private beginToolbarDrag(index: number): void {
+    if (this.toolbarDragIndex >= 0 || this.toolbarDragSettling ||
+      index < 0 || index >= this.toolbarDraftIds.length) {
+      return;
+    }
+    this.stopToolbarAutoScroll();
+    this.toolbarCustomizeScrollOffsetX = this.toolbarCustomizeScroller.currentOffset().xOffset;
+    this.toolbarDragGestureOffsetX = 0;
+    this.toolbarDragScrollCompensationX = 0;
+    this.getUIContext().animateTo({
+      duration: TOOLBAR_CUSTOMIZE_ANIM_MS,
+      curve: Curve.EaseOut
+    }, () => {
+      this.toolbarDragIndex = index;
+      this.toolbarDragTargetIndex = index;
+      this.toolbarDragOffsetX = 0;
+      this.toolbarDragSettling = false;
+    });
+    triggerKeyHaptic();
+  }
+
+  private updateToolbarDrag(offsetX: number): void {
+    if (this.toolbarDragIndex < 0 || this.toolbarDragSettling) {
+      return;
+    }
+    const count = this.toolbarDraftIds.length;
+    if (count <= 0) {
+      return;
+    }
+    this.toolbarDragGestureOffsetX = offsetX;
+    const from = this.toolbarDragIndex;
+    const minOffset = -from * TOOLBAR_CUSTOMIZE_SLOT_WIDTH;
+    const maxOffset = (count - 1 - from) * TOOLBAR_CUSTOMIZE_SLOT_WIDTH;
+    const dragOffset = this.toolbarDragGestureOffsetX + this.toolbarDragScrollCompensationX;
+    const clampedOffset = Math.max(minOffset, Math.min(maxOffset, dragOffset));
+    this.applyToolbarDragOffset(clampedOffset);
+  }
+
+  private applyToolbarDragOffset(offsetX: number): void {
+    const from = this.toolbarDragIndex;
+    const count = this.toolbarDraftIds.length;
+    if (from < 0 || count <= 0) {
+      return;
+    }
+    const minOffset = -from * TOOLBAR_CUSTOMIZE_SLOT_WIDTH;
+    const maxOffset = (count - 1 - from) * TOOLBAR_CUSTOMIZE_SLOT_WIDTH;
+    const clampedOffset = Math.max(minOffset, Math.min(maxOffset, offsetX));
+    const delta = Math.round(clampedOffset / TOOLBAR_CUSTOMIZE_SLOT_WIDTH);
+    const target = Math.max(0, Math.min(count - 1, from + delta));
+    this.toolbarDragOffsetX = clampedOffset;
+    if (target !== this.toolbarDragTargetIndex) {
+      this.getUIContext().animateTo({
+        duration: TOOLBAR_CUSTOMIZE_ANIM_MS,
+        curve: Curve.EaseOut
+      }, () => {
+        this.toolbarDragTargetIndex = target;
+      });
+      triggerKeyHaptic();
+    }
+  }
+
+  private updateToolbarAutoScroll(windowX: number): void {
+    if (this.toolbarDragIndex < 0 || this.toolbarDragSettling ||
+      this.toolbarCustomizeViewportWidth <= 0) {
+      this.stopToolbarAutoScroll();
+      return;
+    }
+    const localX = windowX - this.toolbarCustomizeViewportLeft;
+    const leftDepth = TOOLBAR_AUTO_SCROLL_EDGE - localX;
+    const rightDepth = TOOLBAR_AUTO_SCROLL_EDGE -
+      (this.toolbarCustomizeViewportWidth - localX);
+    let direction = 0;
+    let depth = 0;
+    if (leftDepth > 0) {
+      direction = -1;
+      depth = leftDepth;
+    } else if (rightDepth > 0) {
+      direction = 1;
+      depth = rightDepth;
+    }
+    if (direction === 0) {
+      this.stopToolbarAutoScroll();
+      return;
+    }
+    const ratio = Math.max(0, Math.min(1, depth / TOOLBAR_AUTO_SCROLL_EDGE));
+    this.toolbarAutoScrollDirection = direction;
+    this.toolbarAutoScrollStep = TOOLBAR_AUTO_SCROLL_MIN_STEP +
+      ratio * (TOOLBAR_AUTO_SCROLL_MAX_STEP - TOOLBAR_AUTO_SCROLL_MIN_STEP);
+    if (this.toolbarAutoScrollTimer < 0) {
+      this.toolbarAutoScrollTimer = setInterval(() => {
+        this.scrollToolbarForDrag();
+      }, TOOLBAR_AUTO_SCROLL_INTERVAL_MS);
+    }
+  }
+
+  private scrollToolbarForDrag(): void {
+    if (this.toolbarDragIndex < 0 || this.toolbarDragSettling ||
+      this.toolbarAutoScrollDirection === 0 || this.toolbarCustomizeViewportWidth <= 0) {
+      this.stopToolbarAutoScroll();
+      return;
+    }
+    const contentWidth = this.toolbarCustomizeContentWidth();
+    const maxOffset = Math.max(0, contentWidth - this.toolbarCustomizeViewportWidth);
+    const currentOffset = this.toolbarCustomizeScrollOffsetX;
+    const requestedOffset = currentOffset + this.toolbarAutoScrollDirection * this.toolbarAutoScrollStep;
+    const nextOffset = Math.max(0, Math.min(maxOffset, requestedOffset));
+    const scrolledDistance = nextOffset - currentOffset;
+    if (Math.abs(scrolledDistance) < 0.01) {
+      this.stopToolbarAutoScroll();
+      return;
+    }
+    this.toolbarCustomizeScrollOffsetX = nextOffset;
+    this.toolbarCustomizeScroller.scrollTo({ xOffset: nextOffset, yOffset: 0 });
+    this.toolbarDragScrollCompensationX += scrolledDistance;
+    this.applyToolbarDragOffset(
+      this.toolbarDragGestureOffsetX + this.toolbarDragScrollCompensationX
+    );
+  }
+
+  private stopToolbarAutoScroll(): void {
+    if (this.toolbarAutoScrollTimer >= 0) {
+      clearInterval(this.toolbarAutoScrollTimer);
+      this.toolbarAutoScrollTimer = -1;
+    }
+    this.toolbarAutoScrollDirection = 0;
+    this.toolbarAutoScrollStep = 0;
+  }
+
+  private finishToolbarDrag(): void {
+    if (this.toolbarDragIndex < 0 || this.toolbarDragSettling) {
+      return;
+    }
+    this.stopToolbarAutoScroll();
+    this.settleToolbarDrag(this.toolbarDragTargetIndex);
+  }
+
+  private settleToolbarDrag(targetIndex: number): void {
+    const from = this.toolbarDragIndex;
+    const count = this.toolbarDraftIds.length;
+    if (count <= 0 || from < 0 || from >= count) {
+      this.resetToolbarDrag();
+      return;
+    }
+    const target = Math.max(0, Math.min(count - 1, targetIndex));
+    const settleOffset = (target - from) * TOOLBAR_CUSTOMIZE_SLOT_WIDTH;
+    this.getUIContext().animateTo({
+      duration: TOOLBAR_CUSTOMIZE_ANIM_MS,
+      curve: Curve.EaseOut,
+      onFinish: () => {
+        this.commitToolbarDrag(from, target);
+      }
+    }, () => {
+      this.toolbarDragTargetIndex = target;
+      this.toolbarDragOffsetX = settleOffset;
+      this.toolbarDragSettling = true;
+    });
+  }
+
+  private commitToolbarDrag(from: number, target: number): void {
+    if (!this.toolbarDragSettling || this.toolbarDragIndex !== from) {
+      return;
+    }
+    if (from !== target && from >= 0 && target >= 0 &&
+      from < this.toolbarDraftIds.length && target < this.toolbarDraftIds.length) {
+      const next = this.toolbarDraftIds.slice();
+      const moved = next.splice(from, 1)[0];
+      next.splice(target, 0, moved);
+      this.toolbarDraftIds = next;
+      triggerKeyHaptic();
+    }
+    this.resetToolbarDrag();
+  }
+
+  private cancelToolbarDrag(): void {
+    if (this.toolbarDragIndex < 0 || this.toolbarDragSettling) {
+      return;
+    }
+    this.stopToolbarAutoScroll();
+    this.settleToolbarDrag(this.toolbarDragIndex);
+  }
+
+  private resetToolbarDrag(): void {
+    this.stopToolbarAutoScroll();
+    this.toolbarDragIndex = -1;
+    this.toolbarDragTargetIndex = -1;
+    this.toolbarDragOffsetX = 0;
+    this.toolbarDragSettling = false;
+    this.toolbarDragGestureOffsetX = 0;
+    this.toolbarDragScrollCompensationX = 0;
+  }
+
+  private toolbarShortcutLifted(index: number): boolean {
+    return this.toolbarDragIndex === index && !this.toolbarDragSettling;
+  }
+
+  private toolbarShortcutTranslateX(index: number): number {
+    if (this.toolbarDragIndex < 0) {
+      return 0;
+    }
+    const from = this.toolbarDragIndex;
+    if (index === from) {
+      return this.toolbarDragOffsetX;
+    }
+    const target = this.toolbarDragTargetIndex;
+    if (from < target && index > from && index <= target) {
+      return -TOOLBAR_CUSTOMIZE_SLOT_WIDTH;
+    }
+    if (from > target && index >= target && index < from) {
+      return TOOLBAR_CUSTOMIZE_SLOT_WIDTH;
+    }
+    return 0;
+  }
+
   private runKeyboardShortcut(id: string): void {
     switch (id) {
       case 'clipboard':
@@ -2038,12 +2413,30 @@ struct ImePanel {
       case 'emoji':
         this.openEmojiPanel();
         break;
+      case 'phrases':
+        this.openClipboardPanel(1);
+        break;
+      case 'symbols':
+        this.enterSymbolPanel();
+        break;
+      case 'voice':
+        this.beginVoiceGesture();
+        break;
       case 'annotation':
         this.openPanel('settingsComments');
         break;
       case 'model':
       case 'learning':
         this.openPanel(id);
+        break;
+      case 'skin':
+        this.showToast('皮肤功能开发中');
+        break;
+      case 'traditional':
+        this.showToast('繁体输入功能开发中');
+        break;
+      case 'feedback':
+        this.showToast('音效振动功能开发中');
         break;
     }
   }
@@ -2445,6 +2838,9 @@ struct ImePanel {
     }
     if (this.panelView === 'settingsComments') {
       return '候选注释';
+    }
+    if (this.panelView === 'settingsToolbar') {
+      return '定制工具栏';
     }
     if (this.panelView === 'model') {
       return '模型管理';
@@ -4707,7 +5103,7 @@ struct ImePanel {
     Stack({ alignContent: Alignment.TopStart }) {
       Scroll() {
         Row() {
-          ForEach(KEYBOARD_SHORTCUTS, (shortcut: KeyboardShortcut) => {
+          ForEach(this.toolbarShortcuts(), (shortcut: KeyboardShortcut) => {
             Row() {
               KeyboardIcon({
                 icon: shortcut.icon,
@@ -4727,7 +5123,7 @@ struct ImePanel {
             })
           }, (shortcut: KeyboardShortcut) => shortcut.id)
         }
-        .width(2 * TOOLBAR_EDGE_WIDTH + KEYBOARD_SHORTCUTS.length * this.toolbarSlotWidth())
+        .width(2 * TOOLBAR_EDGE_WIDTH + this.toolbarShortcuts().length * this.toolbarSlotWidth())
         .height(KEYBOARD_BAR_HEIGHT)
         .padding({ left: TOOLBAR_EDGE_WIDTH, right: TOOLBAR_EDGE_WIDTH })
       }
@@ -4805,11 +5201,58 @@ struct ImePanel {
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .accessibilityText('定制工具栏')
     .onClick(() => {
-      try {
-        this.getUIContext().getPromptAction().showToast({ message: '工具栏定制即将支持' });
-      } catch (_error) {
-      }
+      this.openToolbarCustomization();
     })
+  }
+
+  @Builder
+  ToolbarSaveButton() {
+    Row() {
+      KeyboardIcon({
+        icon: $r('app.media.ic_check_line'),
+        tint: this.toolbarDraftDirty()
+          ? $r('app.color.brand_primary') : $r('app.color.text_disabled'),
+        iconSize: 20
+      })
+    }
+    .width(32)
+    .height(32)
+    .borderRadius(16)
+    .justifyContent(FlexAlign.Center)
+    .backgroundColor(this.toolbarDraftDirty()
+      ? $r('app.color.brand_soft') : $r('app.color.keyboard_function'))
+    .enabled(this.toolbarDraftDirty())
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+    .accessibilityText(this.toolbarDraftDirty() ? '保存工具栏设置' : '工具栏设置无改动')
+    .onClick(() => {
+      this.saveToolbarCustomization();
+    })
+  }
+
+  @Builder
+  ToolbarCustomizeStrip() {
+    Scroll(this.toolbarCustomizeScroller) {
+      Row({ space: TOOLBAR_CUSTOMIZE_SLOT_GAP }) {
+        ForEach(this.toolbarDraftIds, (id: string, index: number) => {
+          if (this.toolbarShortcutById(id) !== null) {
+            this.ToolbarShortcutPreview(this.toolbarShortcutById(id) as KeyboardShortcut, index)
+          }
+        }, (id: string) => id)
+      }
+      .width(this.toolbarCustomizeContentWidth())
+      .height(52)
+    }
+    .layoutWeight(1)
+    .height(52)
+    .scrollable(ScrollDirection.Horizontal)
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.None)
+    .enableScrollInteraction(this.toolbarDragIndex < 0 && !this.toolbarDragSettling)
+    .onAreaChange((_oldArea: Area, area: Area) => {
+      this.toolbarCustomizeViewportWidth = Number(area.width);
+      this.toolbarCustomizeViewportLeft = Number(area.globalPosition.x);
+    })
+    .accessibilityText('工具栏预览，可左右滑动')
   }
 
   @Builder
@@ -7288,15 +7731,21 @@ struct ImePanel {
           '返回', () => {
             this.goBack();
           })
-        if (this.panelView !== 'settings') {
+        if (this.panelView === 'settingsToolbar') {
+          this.ToolbarCustomizeStrip()
+        } else if (this.panelView !== 'settings') {
           Text(this.pageTitle())
             .fontSize(20)
             .lineHeight(30)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.text_primary'))
         }
-        Blank()
-        if (!this.securityFull) {
+        if (this.panelView !== 'settingsToolbar') {
+          Blank()
+        }
+        if (this.panelView === 'settingsToolbar') {
+          this.ToolbarSaveButton()
+        } else if (!this.securityFull) {
           Text('基础模式')
             .fontSize(12)
             .lineHeight(18)
@@ -7318,7 +7767,9 @@ struct ImePanel {
       .padding({ left: 12, right: 16 })
       .alignItems(VerticalAlign.Center)
 
-      if (this.panelView === 'model') {
+      if (this.panelView === 'settingsToolbar') {
+        this.ToolbarCustomizationView()
+      } else if (this.panelView === 'model') {
         this.ModelManagementView()
       } else if (this.panelView === 'learning') {
         this.LearningManagementView()
@@ -7371,6 +7822,153 @@ struct ImePanel {
     .onClick(() => {
       this.openSettingsEntry(entry.id);
     })
+  }
+
+  @Builder
+  ToolbarShortcutPreview(shortcut: KeyboardShortcut, index: number) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Row() {
+        KeyboardIcon({
+          icon: shortcut.icon,
+          iconSize: 24,
+          tint: shortcut.id === 'annotation' && this.hasEnabledComment()
+            ? $r('app.color.brand_primary') : $r('app.color.text_secondary')
+        })
+      }
+      .width(44)
+      .height(44)
+      .justifyContent(FlexAlign.Center)
+      .position({ x: 4, y: 4 })
+
+      if (this.toolbarDragIndex !== index) {
+        Row() {
+          KeyboardIcon({
+            icon: $r('app.media.ic_close_circle_line'),
+            tint: $r('app.color.text_danger'),
+            iconSize: 16
+          })
+        }
+        .width(20)
+        .height(20)
+        .borderRadius(10)
+        .justifyContent(FlexAlign.Center)
+        .backgroundColor($r('app.color.danger_soft'))
+        .position({ x: 29, y: 2 })
+        .zIndex(3)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+        .accessibilityText(`从工具栏移除${shortcut.label}`)
+        .onClick(() => {
+          this.removeToolbarShortcut(shortcut.id);
+        })
+      }
+    }
+    .width(60)
+    .height(52)
+    .translate({ x: this.toolbarShortcutTranslateX(index) })
+    .scale({
+      x: this.toolbarShortcutLifted(index) ? 1.05 : 1,
+      y: this.toolbarShortcutLifted(index) ? 1.05 : 1
+    })
+    .zIndex(this.toolbarShortcutLifted(index) ? 10 : 0)
+    .gesture(
+      GestureGroup(GestureMode.Sequence,
+        LongPressGesture({ repeat: false, duration: 300 })
+          .onAction(() => {
+            this.beginToolbarDrag(index);
+          }),
+        PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 1 })
+          .onActionUpdate((event: GestureEvent) => {
+            this.updateToolbarDrag(event.offsetX);
+            const finger = event.fingerList[0];
+            if (finger !== undefined) {
+              this.updateToolbarAutoScroll(finger.globalX);
+            } else {
+              this.stopToolbarAutoScroll();
+            }
+          })
+          .onActionEnd(() => {
+            this.finishToolbarDrag();
+          })
+          .onActionCancel(() => {
+            this.cancelToolbarDrag();
+          })
+      )
+    )
+  }
+
+  @Builder
+  ToolbarAvailableShortcutTile(shortcut: KeyboardShortcut) {
+    Column({ space: 8 }) {
+      KeyboardIcon({
+        icon: shortcut.icon,
+        tint: $r('app.color.text_primary'),
+        iconSize: 24
+      })
+      Text(shortcut.label)
+        .fontSize(12)
+        .lineHeight(18)
+        .fontColor($r('app.color.text_secondary'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .layoutWeight(1)
+    .height(SETTINGS_ENTRY_HEIGHT)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .backgroundColor($r('app.color.bg_surface'))
+    .borderRadius(16)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+    .accessibilityText(`添加${shortcut.label}到工具栏`)
+    .onClick(() => {
+      this.addToolbarShortcut(shortcut.id);
+    })
+  }
+
+  @Builder
+  ToolbarCustomizationView() {
+    Scroll() {
+      Column({ space: 16 }) {
+        Text('长按预览图标调整顺序，左右滑动查看更多 · 点击下方动作加入工具栏')
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+          .padding({ left: 2, right: 2 })
+
+        if (this.toolbarAvailableShortcuts().length === 0) {
+          Text('所有动作都已加入工具栏')
+            .fontSize(13)
+            .lineHeight(20)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+            .padding({ left: 2, right: 2, top: 4 })
+        } else {
+          Column({ space: SETTINGS_GRID_GAP }) {
+            ForEach(this.toolbarAvailableShortcutRows(), (row: KeyboardShortcut[]) => {
+              Row({ space: SETTINGS_GRID_GAP }) {
+                ForEach(row, (shortcut: KeyboardShortcut) => {
+                  this.ToolbarAvailableShortcutTile(shortcut)
+                }, (shortcut: KeyboardShortcut) => shortcut.id)
+                if (row.length < SETTINGS_GRID_COLUMNS) {
+                  Row()
+                    .layoutWeight(1)
+                    .height(SETTINGS_ENTRY_HEIGHT)
+                }
+              }
+              .width('100%')
+            }, (row: KeyboardShortcut[]) => row.map((shortcut: KeyboardShortcut) => shortcut.id).join('|'))
+          }
+          .width('100%')
+        }
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 16 })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .scrollable(ScrollDirection.Vertical)
+    .scrollBar(BarState.Auto)
+    .align(Alignment.Top)
   }
 
   @Builder

@@ -48,6 +48,26 @@ export const FLOATING_TOOLBAR_PC_WINDOW_WIDTH: number = 201;
 export const FLOATING_TOOLBAR_WINDOW_HEIGHT: number = 72;
 export const FLOATING_CANDIDATE_BAR_HEIGHT: number = 64;
 export const FLOATING_CANDIDATE_EXPANDED_HEIGHT: number = 252;
+export const TOOLBAR_SHORTCUT_IDS: string[] = [
+  'emoji',
+  'annotation',
+  'clipboard',
+  'phrases',
+  'symbols',
+  'voice',
+  'model',
+  'learning',
+  'skin',
+  'traditional',
+  'feedback'
+];
+export const DEFAULT_TOOLBAR_SHORTCUT_IDS: string[] = [
+  'emoji',
+  'annotation',
+  'clipboard',
+  'model',
+  'learning'
+];
 
 export interface FloatingToolbarPosition {
   x: number;
@@ -108,6 +128,7 @@ export interface ImeSettings {
   clipboardCandidateDisplay: boolean;
   keySwipeUpEnabled: boolean;
   keySwipeDownEnabled: boolean;
+  toolbarShortcutIds: string[];
 }
 
 export interface ModelView {
@@ -186,7 +207,8 @@ export const DEFAULT_SETTINGS: ImeSettings = {
   selfLearning: true,
   clipboardCandidateDisplay: true,
   keySwipeUpEnabled: true,
-  keySwipeDownEnabled: false
+  keySwipeDownEnabled: false,
+  toolbarShortcutIds: DEFAULT_TOOLBAR_SHORTCUT_IDS.slice()
 };
 
 export const DEFAULT_MODEL_VIEW: ModelView = {
@@ -266,8 +288,23 @@ export function cloneSettings(source: ImeSettings): ImeSettings {
     selfLearning: source.selfLearning,
     clipboardCandidateDisplay: source.clipboardCandidateDisplay,
     keySwipeUpEnabled: source.keySwipeUpEnabled,
-    keySwipeDownEnabled: source.keySwipeDownEnabled
+    keySwipeDownEnabled: source.keySwipeDownEnabled,
+    toolbarShortcutIds: source.toolbarShortcutIds.slice()
   };
+}
+
+export function normalizeToolbarShortcutIds(ids: string[] | undefined): string[] {
+  if (ids === undefined) {
+    return DEFAULT_TOOLBAR_SHORTCUT_IDS.slice();
+  }
+  const normalized: string[] = [];
+  for (let index = 0; index < ids.length; index++) {
+    const id = ids[index];
+    if (TOOLBAR_SHORTCUT_IDS.indexOf(id) >= 0 && normalized.indexOf(id) < 0) {
+      normalized.push(id);
+    }
+  }
+  return normalized.length > 0 ? normalized : DEFAULT_TOOLBAR_SHORTCUT_IDS.slice();
 }
 
 export function clampSettingNumber(value: number, fallback: number, minimum: number, maximum: number): number {
@@ -311,6 +348,7 @@ export function normalizeSettings(input: ImeSettings): ImeSettings {
     selfLearning: input.selfLearning === true,
     clipboardCandidateDisplay: input.clipboardCandidateDisplay !== false,
     keySwipeUpEnabled: input.keySwipeUpEnabled !== false,
-    keySwipeDownEnabled: input.keySwipeDownEnabled === true
+    keySwipeDownEnabled: input.keySwipeDownEnabled === true,
+    toolbarShortcutIds: normalizeToolbarShortcutIds(input.toolbarShortcutIds)
   };
 }

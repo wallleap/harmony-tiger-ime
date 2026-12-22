@@ -55,6 +55,7 @@ import {
   ImeSettings,
   ModelView,
   normalizeSettings,
+  normalizeToolbarShortcutIds,
   PhraseItemView,
   PHRASE_LIMIT,
   SnapshotView,
@@ -1827,7 +1828,7 @@ export class ImeController {
   private isSettingsGroupView(view: string): boolean {
     return view === 'settingsScheme' || view === 'settingsCandidate' ||
       view === 'settingsBehavior' || view === 'settingsKeys' || view === 'settingsVoice' ||
-      view === 'settingsSentence' || view === 'settingsComments';
+      view === 'settingsSentence' || view === 'settingsComments' || view === 'settingsToolbar';
   }
 
   setSettingBoolean(name: string, value: boolean): void {
@@ -1843,6 +1844,20 @@ export class ImeController {
 
   setCommentOrder(order: string[]): void {
     this.applySettings(withCommentOrder(this.settings, false, order));
+  }
+
+  saveToolbarShortcutIds(ids: string[]): boolean {
+    const next = cloneSettings(this.settings);
+    next.toolbarShortcutIds = normalizeToolbarShortcutIds(ids);
+    try {
+      this.settingsStore.save(next);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'save toolbar shortcut settings failed: %{public}s', errorText(error as Error));
+      return false;
+    }
+    this.settings = normalizeSettings(next);
+    this.publishSettings();
+    return true;
   }
 
   setTempCommentOrder(order: string[]): void {
