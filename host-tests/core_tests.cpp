@@ -1201,6 +1201,46 @@ void testBridgeBackgroundDecode(const std::filesystem::path& directory) {
         "slow background final candidates match sync");
     tigerime::destroySession(slowHandle);
 
+    auto checkedHandle = tigerime::createSession(
+        dictionaryPath.string(), sentencePath.string(), {}, {}, {});
+    configure(checkedHandle);
+    tigerime::setDecodeDelayForTests(checkedHandle, 40);
+    for (const int key : {'A', 'B', 'C', 'D'}) {
+        sendBridgeKeyWithoutDecode(checkedHandle, key);
+        tigerime::requestSentenceDecode(checkedHandle);
+    }
+    require(tigerime::waitSentenceDecode(checkedHandle, 5000),
+        "checked selection decode settles");
+    const auto displayed = tigerime::snapshot(checkedHandle);
+    require(displayed.version != 0 && !displayed.allCandidates.empty(),
+        "checked selection snapshot exposes a version");
+    const auto displayedCommit = displayed.allCandidates.front().commit;
+    const auto wrongVersion = tigerime::selectCandidateChecked(
+        checkedHandle, 0, displayed.version + 1, displayedCommit);
+    require(!wrongVersion.handled && wrongVersion.commit.empty(),
+        "stale candidate version is rejected");
+    const auto wrongIdentity = tigerime::selectCandidateChecked(
+        checkedHandle, 0, displayed.version, displayedCommit + u"x");
+    require(!wrongIdentity.handled && wrongIdentity.commit.empty(),
+        "stale candidate identity is rejected");
+    sendBridgeKeyWithoutDecode(checkedHandle, 'A');
+    const auto edited = tigerime::snapshot(checkedHandle);
+    require(edited.version != displayed.version,
+        "candidate version changes after an edit");
+    tigerime::cancel(checkedHandle);
+    for (const int key : {'A', 'B', 'C', 'D'}) {
+        sendBridgeKeyWithoutDecode(checkedHandle, key);
+        tigerime::requestSentenceDecode(checkedHandle);
+    }
+    require(tigerime::waitSentenceDecode(checkedHandle, 5000),
+        "checked selection decode settles after cancel");
+    const auto selectionView = tigerime::snapshot(checkedHandle);
+    const auto selected = tigerime::selectCandidateChecked(
+        checkedHandle, 0, selectionView.version, selectionView.allCandidates.front().commit);
+    require(selected.handled && selected.commit == selectionView.allCandidates.front().commit,
+        "current candidate version selects the displayed text");
+    tigerime::destroySession(checkedHandle);
+
     // Destroying a session with an active worker must cancel and join it
     // without a use-after-free or a late result write.
     auto destroyHandle = tigerime::createSession(

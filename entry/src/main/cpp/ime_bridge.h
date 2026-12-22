@@ -43,6 +43,7 @@ struct SnapshotData {
     int page = 0;
     std::uint32_t total = 0;
     int selectedCandidate = -1;
+    std::uint64_t version = 0;
     bool sentenceDecodePending = false;
     std::vector<std::u16string> compositionGroups;
     std::vector<CandidateData> candidates;
@@ -97,6 +98,12 @@ void destroySession(std::intptr_t handle);
 KeyOutcome processKey(std::intptr_t handle, const KeyInput& input);
 KeyOutcome processLetterGroup(std::intptr_t handle, const std::u16string& letters);
 KeyOutcome selectCandidate(std::intptr_t handle, std::uint32_t index);
+// Select only when the displayed candidate version and commit text still match.
+KeyOutcome selectCandidateChecked(
+    std::intptr_t handle,
+    std::uint32_t index,
+    std::uint64_t version,
+    const std::u16string& expectedCommit);
 KeyOutcome setChinese(std::intptr_t handle, bool chinese);
 bool setCompositionRaw(std::intptr_t handle, const std::u16string& raw);
 bool setCompositionGroups(std::intptr_t handle, const std::vector<std::u16string>& groups);

@@ -25,7 +25,7 @@ import {
   processKey,
   processLetterGroup as nativeProcessLetterGroup,
   requestSentenceDecode as nativeRequestSentenceDecode,
-  selectCandidate as nativeSelectCandidate,
+  selectCandidateChecked as nativeSelectCandidateChecked,
   setChinese as nativeSetChinese,
   setCompositionGroups as nativeSetCompositionGroups,
   setCompositionRaw as nativeSetCompositionRaw,
@@ -153,6 +153,21 @@ interface PublishedPerformanceRequest {
   startedNanos: number;
 }
 
+const ACTION_KEY = 0;
+const ACTION_CANDIDATE = 1;
+const ACTION_SYMBOL = 2;
+const ACTION_LITERAL = 3;
+const ACTION_MAPPED = 4;
+
+interface PendingNativeAction {
+  kind: number;
+  input: NativeKeyInput;
+  index: number;
+  version: number;
+  commit: string;
+  text: string;
+}
+
 function performanceNanos(): number {
   try {
     return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP, true);
@@ -225,6 +240,17 @@ function queuedOutcome(): NativeKeyOutcome {
   };
 }
 
+function emptyPendingAction(kind: number): PendingNativeAction {
+  return {
+    kind: kind,
+    input: { vk: 0, down: false },
+    index: 0,
+    version: 0,
+    commit: '',
+    text: ''
+  };
+}
+
 function mergeOutcome(first: NativeKeyOutcome, second: NativeKeyOutcome): NativeKeyOutcome {
   return {
     handled: first.handled || second.handled,
@@ -257,6 +283,7 @@ function toSnapshotView(data: NativeSnapshotData): SnapshotView {
     page: data.page,
     total: data.total,
     selectedCandidate: data.selectedCandidate,
+    version: data.version,
     sentenceDecodePending: data.sentenceDecodePending,
     compositionCursor: data.raw.length,
     compositionGroups: data.compositionGroups === undefined ? [] : data.compositionGroups.slice(),
@@ -376,7 +403,7 @@ export class ImeController {
   private activePerformanceRequest: ActivePerformanceRequest | null = null;
   private publishedPerformanceRequest: PublishedPerformanceRequest | null = null;
   private performanceDisplayTimer: number = -1;
-  private queuedNativeInputs: NativeKeyInput[] = [];
+  private queuedNativeActions: PendingNativeAction[] = [];
   private decodeListenerHandle: number = 0;
   private localTarget: LocalTextTarget | null = null;
   private localLiteralMode: boolean = false;
@@ -410,7 +437,7 @@ export class ImeController {
     this.cancelClipboardPermissionWait();
     this.refreshClipboardPermissionState();
     hilog.info(DOMAIN, TAG, 'inputStart');
-    this.queuedNativeInputs = [];
+    this.queuedNativeActions = [];
     this.focusReconcileSequence++;
     this.keyboardController = keyboardController;
     this.inputClient = inputClient;
@@ -472,7 +499,7 @@ export class ImeController {
 
   private finishInputSession(): void {
     this.clearPerformanceRequest();
-    this.queuedNativeInputs = [];
+    this.queuedNativeActions = [];
     this.cancelVoice();
     this.cancelClipboardPermissionWait();
     this.focusReconcileSequence++;
@@ -781,7 +808,7 @@ export class ImeController {
     this.focusReconcileSequence++;
     this.stopClipboardMonitor();
     this.unregisterListeners();
-    this.queuedNativeInputs = [];
+    this.queuedNativeActions = [];
     this.detachDecodeListener();
     if (this.handle > 0) {
       try {
@@ -1238,6 +1265,16 @@ export class ImeController {
     if (!this.ready || this.handle <= 0 || this.inputClient === null || text.length === 0) {
       return;
     }
+    if (this.pendingNativeWork()) {
+      const action = emptyPendingAction(ACTION_LITERAL);
+      action.text = text;
+      this.queuedNativeActions.push(action);
+      return;
+    }
+    this.commitLiteralNow(text);
+  }
+
+  private commitLiteralNow(text: string): void {
     try {
       nativeCancel(this.handle);
     } catch (error) {
@@ -1673,13 +1710,24 @@ export class ImeController {
     if (!this.ready || this.handle <= 0 || this.inputClient === null) {
       return;
     }
+    const nativeIndex = this.snapshot.mode === 5
+      ? index
+      : this.snapshot.page * this.settings.pageSize + index;
+    const expectedCommit = this.candidateCommitAt(nativeIndex);
+    if (expectedCommit.length === 0) {
+      return;
+    }
+    if (this.pendingNativeWork()) {
+      const action = emptyPendingAction(ACTION_CANDIDATE);
+      action.index = nativeIndex;
+      action.version = this.snapshot.version;
+      action.commit = expectedCommit;
+      this.queuedNativeActions.push(action);
+      return;
+    }
     this.beginPerformanceRequest('candidate-select');
     try {
-      const nativeIndex = this.snapshot.mode === 5
-        ? index
-        : this.snapshot.page * this.settings.pageSize + index;
-      const outcome = nativeSelectCandidate(this.handle, nativeIndex);
-      this.ensureSentenceDecoded();
+      const outcome = this.selectCandidateNow(nativeIndex, this.snapshot.version, expectedCommit);
       const view = this.readSnapshotView();
       this.applyEditorState(outcome.commit, view, true);
       this.refreshStatus();
@@ -1696,10 +1744,21 @@ export class ImeController {
     if (!this.ready || this.handle <= 0 || this.inputClient === null) {
       return;
     }
+    const expectedCommit = this.candidateCommitAt(nativeIndex);
+    if (expectedCommit.length === 0) {
+      return;
+    }
+    if (this.pendingNativeWork()) {
+      const action = emptyPendingAction(ACTION_CANDIDATE);
+      action.index = nativeIndex;
+      action.version = this.snapshot.version;
+      action.commit = expectedCommit;
+      this.queuedNativeActions.push(action);
+      return;
+    }
     this.beginPerformanceRequest('candidate-select');
     try {
-      const outcome = nativeSelectCandidate(this.handle, nativeIndex);
-      this.ensureSentenceDecoded();
+      const outcome = this.selectCandidateNow(nativeIndex, this.snapshot.version, expectedCommit);
       const view = this.readSnapshotView();
       this.applyEditorState(outcome.commit, view, true);
       this.refreshStatus();
@@ -1723,6 +1782,16 @@ export class ImeController {
       }
       return;
     }
+    if (this.pendingNativeWork()) {
+      const action = emptyPendingAction(ACTION_SYMBOL);
+      action.text = text;
+      this.queuedNativeActions.push(action);
+      return;
+    }
+    this.insertSymbolNow(text);
+  }
+
+  private insertSymbolNow(text: string): void {
     this.beginPerformanceRequest('symbol');
     let prefix = '';
     if (this.snapshot.raw.length > 0) {
@@ -1730,7 +1799,10 @@ export class ImeController {
         const candidateIndex = this.snapshot.mode === 5
           ? (this.snapshot.selectedCandidate >= 0 ? this.snapshot.selectedCandidate : 0)
           : this.snapshot.page * this.settings.pageSize;
-        const outcome = nativeSelectCandidate(this.handle, candidateIndex);
+        const expectedCommit = this.candidateCommitAt(candidateIndex);
+        const outcome = expectedCommit.length > 0
+          ? this.selectCandidateNow(candidateIndex, this.snapshot.version, expectedCommit)
+          : emptyOutcome();
         prefix = outcome.commit;
       } catch (error) {
         hilog.warn(DOMAIN, TAG, 'commit before symbol failed: %{public}s', errorText(error as Error));
@@ -1770,7 +1842,7 @@ export class ImeController {
     if (!this.ready || this.handle <= 0) {
       return;
     }
-    this.queuedNativeInputs = [];
+    this.queuedNativeActions = [];
     this.beginPerformanceRequest('cancel-composition');
     try {
       nativeCancel(this.handle);
@@ -3614,6 +3686,33 @@ export class ImeController {
     if (!this.ready || this.handle <= 0 || this.inputClient === null) {
       return;
     }
+    if (this.pendingNativeWork()) {
+      const action = emptyPendingAction(ACTION_MAPPED);
+      action.input = {
+        vk: vk,
+        down: true,
+        shift: shift,
+        ctrl: ctrl,
+        alt: alt,
+        win: false,
+        caps: false,
+        num: true
+      };
+      action.text = fallback;
+      this.queuedNativeActions.push(action);
+      return;
+    }
+    this.pressMappedKeyNow(vk, shift, ctrl, alt, fallback, clearUndo);
+  }
+
+  private pressMappedKeyNow(
+    vk: number,
+    shift: boolean,
+    ctrl: boolean,
+    alt: boolean,
+    fallback: string,
+    clearUndo: boolean
+  ): void {
     this.beginPerformanceRequest('mapped-key');
     const downInput: NativeKeyInput = {
       vk: vk,
@@ -3625,7 +3724,15 @@ export class ImeController {
       caps: false,
       num: true
     };
-    const down = this.runNativeKey(downInput);
+    const down = this.processKeyNow(downInput);
+    if (down.awaitSentenceDecode) {
+      const action = emptyPendingAction(ACTION_MAPPED);
+      action.input = downInput;
+      action.text = fallback;
+      this.queuedNativeActions.push(action);
+      this.ensureSentenceDecodedAsync();
+      return;
+    }
     const upInput: NativeKeyInput = {
       vk: vk,
       down: false,
@@ -3636,8 +3743,17 @@ export class ImeController {
       caps: false,
       num: true
     };
-    const up = this.runNativeKey(upInput);
+    const up = this.processKeyNow(upInput);
     const combined = mergeOutcome(down, up);
+    if (combined.awaitSentenceDecode) {
+      const action = emptyPendingAction(ACTION_KEY);
+      action.input = upInput;
+      this.queuedNativeActions.push(action);
+      this.ensureSentenceDecodedAsync();
+      const view = this.readSnapshotView();
+      this.applyEditorState(down.commit, view, true);
+      return;
+    }
     const view = this.readSnapshotView();
     if (combined.handled) {
       this.applyEditorState(combined.commit, view, true);
@@ -3647,6 +3763,10 @@ export class ImeController {
       return;
     }
     this.applyEditorState('', view, true);
+    this.applyMappedFallback(vk, fallback);
+  }
+
+  private applyMappedFallback(vk: number, fallback: string): void {
     if (vk === 8) {
       if (this.localTarget !== null) {
         this.localTarget.deleteBackward(1);
@@ -3770,19 +3890,32 @@ export class ImeController {
   }
 
   private runNativeKey(input: NativeKeyInput): NativeKeyOutcome {
-    if (this.queuedNativeInputs.length > 0) {
-      this.queuedNativeInputs.push(input);
+    if (this.queuedNativeActions.length > 0) {
+      const action = emptyPendingAction(ACTION_KEY);
+      action.input = input;
+      this.queuedNativeActions.push(action);
       return queuedOutcome();
     }
     try {
-      const result = processKey(this.handle, input);
+      const result = this.processKeyNow(input);
       if (result.awaitSentenceDecode) {
-        this.queuedNativeInputs.push(input);
+        const action = emptyPendingAction(ACTION_KEY);
+        action.input = input;
+        this.queuedNativeActions.push(action);
         this.ensureSentenceDecodedAsync();
         return queuedOutcome();
       }
       this.ensureSentenceDecodedAsync();
       return result;
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'process key failed: %{public}s', errorText(error as Error));
+      return emptyOutcome();
+    }
+  }
+
+  private processKeyNow(input: NativeKeyInput): NativeKeyOutcome {
+    try {
+      return processKey(this.handle, input);
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'process key failed: %{public}s', errorText(error as Error));
       return emptyOutcome();
@@ -3801,6 +3934,39 @@ export class ImeController {
       hilog.warn(DOMAIN, TAG, 'request sentence decode failed: %{public}s', errorText(error as Error));
     }
     return 0;
+  }
+
+  private pendingNativeWork(): boolean {
+    return this.queuedNativeActions.length > 0 || this.snapshot.sentenceDecodePending;
+  }
+
+  private sentenceDecodePending(): boolean {
+    if (this.handle <= 0) {
+      return false;
+    }
+    try {
+      return getSnapshot(this.handle).sentenceDecodePending;
+    } catch (_error) {
+      return false;
+    }
+  }
+
+  private candidateCommitAt(nativeIndex: number): string {
+    if (nativeIndex < 0 || nativeIndex >= this.snapshot.allCandidates.length) {
+      return '';
+    }
+    return this.snapshot.allCandidates[nativeIndex].commit;
+  }
+
+  private selectCandidateNow(
+    nativeIndex: number,
+    version: number,
+    expectedCommit: string
+  ): NativeKeyOutcome {
+    const outcome = nativeSelectCandidateChecked(
+      this.handle, nativeIndex, version, expectedCommit);
+    this.ensureSentenceDecodedAsync();
+    return outcome;
   }
 
   private ensureSentenceDecoded(): void {
@@ -3850,11 +4016,11 @@ export class ImeController {
     if (this.destroyed || this.handle <= 0) {
       return;
     }
-    const hadQueuedInputs = this.queuedNativeInputs.length > 0;
+    const hadQueuedInputs = this.queuedNativeActions.length > 0;
     let queuedOutcomeTotal = emptyOutcome();
     try {
-      queuedOutcomeTotal = this.flushNativeInputQueue();
-      if (this.queuedNativeInputs.length === 0) {
+      queuedOutcomeTotal = this.flushNativeActions();
+      if (this.queuedNativeActions.length === 0) {
         if (!applied && getSnapshot(this.handle).sentenceDecodePending) {
           decodeSentence(this.handle);
         }
@@ -3877,25 +4043,89 @@ export class ImeController {
     }
   }
 
-  private flushNativeInputQueue(): NativeKeyOutcome {
+  private applyQueuedCommit(outcome: NativeKeyOutcome): void {
+    if (outcome.commit.length === 0 && !outcome.openAddWord) {
+      return;
+    }
+    const view = this.readSnapshotView();
+    this.applyEditorState(outcome.commit, view, true);
+    if (outcome.commit.length > 0 || outcome.openAddWord) {
+      this.refreshStatus();
+    }
+    outcome.commit = '';
+    outcome.openAddWord = false;
+  }
+
+  private flushNativeActions(): NativeKeyOutcome {
     let combined = emptyOutcome();
-    while (this.queuedNativeInputs.length > 0) {
-      const input = this.queuedNativeInputs[0];
-      const result = processKey(this.handle, input);
-      combined = mergeOutcome(combined, result);
-      if (result.awaitSentenceDecode) {
-        if (combined.commit.length > 0 || combined.openAddWord) {
-          const view = this.readSnapshotView();
-          this.applyEditorState(combined.commit, view, true);
-          if (combined.commit.length > 0 || combined.openAddWord) {
-            this.refreshStatus();
-          }
-          combined.commit = '';
-          combined.openAddWord = false;
+    while (this.queuedNativeActions.length > 0) {
+      const action = this.queuedNativeActions[0];
+      if (action.kind === ACTION_KEY) {
+        const result = processKey(this.handle, action.input);
+        combined = mergeOutcome(combined, result);
+        if (result.awaitSentenceDecode) {
+          this.ensureSentenceDecodedAsync();
+          this.applyQueuedCommit(combined);
+          return combined;
         }
+        this.queuedNativeActions.shift();
+        continue;
+      }
+      if (action.kind === ACTION_CANDIDATE) {
+        const result = this.selectCandidateNow(
+          action.index, action.version, action.commit);
+        combined = mergeOutcome(combined, result);
+        this.queuedNativeActions.shift();
+        if (result.awaitSentenceDecode) {
+          this.ensureSentenceDecodedAsync();
+          this.applyQueuedCommit(combined);
+          return combined;
+        }
+        continue;
+      }
+      if (action.kind === ACTION_MAPPED) {
+        const down = this.processKeyNow(action.input);
+        if (down.awaitSentenceDecode) {
+          this.ensureSentenceDecodedAsync();
+          this.applyQueuedCommit(combined);
+          return combined;
+        }
+        const upInput: NativeKeyInput = {
+          vk: action.input.vk,
+          down: false,
+          shift: action.input.shift,
+          ctrl: action.input.ctrl,
+          alt: action.input.alt,
+          win: action.input.win,
+          caps: action.input.caps,
+          num: action.input.num
+        };
+        const up = this.processKeyNow(upInput);
+        const mapped = mergeOutcome(down, up);
+        combined = mergeOutcome(combined, mapped);
+        this.queuedNativeActions.shift();
+        if (mapped.awaitSentenceDecode) {
+          this.ensureSentenceDecodedAsync();
+          this.applyQueuedCommit(combined);
+          return combined;
+        }
+        if (!mapped.handled) {
+          this.applyQueuedCommit(combined);
+          this.applyMappedFallback(action.input.vk, action.text);
+        }
+        continue;
+      }
+      if (this.sentenceDecodePending() && this.ensureSentenceDecodedAsync() > 0) {
+        this.applyQueuedCommit(combined);
         return combined;
       }
-      this.queuedNativeInputs = this.queuedNativeInputs.slice(1);
+      this.applyQueuedCommit(combined);
+      this.queuedNativeActions.shift();
+      if (action.kind === ACTION_SYMBOL) {
+        this.insertSymbolNow(action.text);
+      } else {
+        this.commitLiteralNow(action.text);
+      }
     }
     return combined;
   }
@@ -3939,6 +4169,7 @@ export class ImeController {
       page: view.page,
       total: view.total,
       selectedCandidate: view.selectedCandidate,
+      version: view.version,
       sentenceDecodePending: view.sentenceDecodePending,
       compositionCursor: this.compositionCursor,
       compositionGroups: view.compositionGroups.slice(),

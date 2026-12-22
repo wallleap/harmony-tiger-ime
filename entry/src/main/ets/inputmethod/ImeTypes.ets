@@ -97,6 +97,7 @@ export interface SnapshotView {
   page: number;
   total: number;
   selectedCandidate: number;
+  version: number;
   sentenceDecodePending: boolean;
   compositionCursor: number;
   compositionGroups: string[];
@@ -186,6 +187,7 @@ export const EMPTY_SNAPSHOT: SnapshotView = {
   page: 0,
   total: 0,
   selectedCandidate: -1,
+  version: 0,
   sentenceDecodePending: false,
   compositionCursor: 0,
   compositionGroups: [],

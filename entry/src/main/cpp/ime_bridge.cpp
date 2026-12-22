@@ -730,6 +730,30 @@ KeyOutcome selectCandidate(std::intptr_t handle, std::uint32_t index) {
     return outcomeFromResult(*selected);
 }
 
+KeyOutcome selectCandidateChecked(
+    std::intptr_t handle,
+    std::uint32_t index,
+    std::uint64_t version,
+    const std::u16string& expectedCommit) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->engine) {
+        throw std::runtime_error("IME engine is not initialized");
+    }
+    const auto view = session->engine->snapshot();
+    if (view.version != version || index >= view.allCandidates.size() ||
+        view.allCandidates[index].commit != expectedCommit) {
+        return {};
+    }
+    const auto selected = session->engine->selectCandidate(index);
+    if (!selected) {
+        return {};
+    }
+    commitUserChanges(*session);
+    commitSentenceLearning(*session, *selected);
+    return outcomeFromResult(*selected);
+}
+
 KeyOutcome setChinese(std::intptr_t handle, bool chinese) {
     auto session = findSession(handle);
     std::lock_guard<std::mutex> lock(session->mutex);
@@ -943,6 +967,7 @@ SnapshotData snapshot(std::intptr_t handle) {
     data.page = source.page;
     data.total = source.total;
     data.selectedCandidate = source.selectedCandidate;
+    data.version = source.version;
     data.sentenceDecodePending = session->engine->sentenceDecodePending();
     data.compositionGroups = source.compositionGroups;
     data.candidates.reserve(source.candidates.size());

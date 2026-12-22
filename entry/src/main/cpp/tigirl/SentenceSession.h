@@ -59,6 +59,9 @@ public:
     bool current() const;
     bool tabSelectionPending() const {return tabPending_;}
     bool autoCommitSuspended() const {return suspended_;}
+    std::uint64_t stateVersion() const {
+        return identity_ * 1099511628211ULL ^ generation_ * 1315423911ULL ^ resources_;
+    }
 private:
     void edited();
     void captureLearning(int index);

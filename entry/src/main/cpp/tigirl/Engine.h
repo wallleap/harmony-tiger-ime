@@ -73,6 +73,9 @@ struct Snapshot {
     std::vector<std::u16string> compositionGroups;
     int selectedCandidate = -1;
     std::size_t displayPrefixLength=0; // Resolved mixed-input prefix stays unmasked.
+    // Stable identity for the displayed candidate list; changes on edits,
+    // result publication, paging and resource updates.
+    std::uint64_t version=0;
     const std::u16string& compositionText() const { return surface.empty()?raw:surface; }
 };
 

@@ -258,6 +258,7 @@ napi_value makeSnapshot(napi_env env, const SnapshotData& data) {
     setInt(env, object, "page", data.page);
     setUint(env, object, "total", data.total);
     setInt(env, object, "selectedCandidate", data.selectedCandidate);
+    setDouble(env, object, "version", static_cast<double>(data.version));
     setBool(env, object, "sentenceDecodePending", data.sentenceDecodePending);
 
     napi_value groups = nullptr;
@@ -473,6 +474,18 @@ napi_value SelectCandidate(napi_env env, napi_callback_info info) {
         const auto args = getArgs(env, info, 2);
         const auto outcome = selectCandidate(
             handleValue(env, args[0]), uint32Value(env, args[1], "candidate index"));
+        return makeOutcome(env, outcome);
+    });
+}
+
+napi_value SelectCandidateChecked(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 4);
+        const auto outcome = selectCandidateChecked(
+            handleValue(env, args[0]),
+            uint32Value(env, args[1], "candidate index"),
+            static_cast<std::uint64_t>(int64Value(env, args[2], "candidate version")),
+            string16FromValue(env, args[3], "candidate commit"));
         return makeOutcome(env, outcome);
     });
 }
@@ -843,6 +856,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "processKey", nullptr, ProcessKey, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "processLetterGroup", nullptr, ProcessLetterGroup, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "selectCandidate", nullptr, SelectCandidate, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "selectCandidateChecked", nullptr, SelectCandidateChecked, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setChinese", nullptr, SetChinese, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setCompositionRaw", nullptr, SetCompositionRaw, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setCompositionGroups", nullptr, SetCompositionGroups, nullptr, nullptr, nullptr, napi_default, nullptr },

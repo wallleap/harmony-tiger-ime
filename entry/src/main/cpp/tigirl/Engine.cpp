@@ -769,6 +769,28 @@ Snapshot Engine::snapshot() {
     const auto all = refreshPage();
     Snapshot result;
     result.chinese = chinese(); result.mode = mode_; result.raw = raw_; result.page = page_;
+    const auto finishVersion = [&]() {
+        std::uint64_t hash = 1469598103934665603ULL;
+        const auto mix = [&](std::uint64_t value) {
+            hash ^= value;
+            hash *= 1099511628211ULL;
+        };
+        const auto text = [&](const std::u16string& value) {
+            for (const auto ch : value) mix(static_cast<std::uint64_t>(ch));
+            mix(value.size());
+        };
+        mix(static_cast<std::uint64_t>(mode_));
+        mix(static_cast<std::uint64_t>(page_));
+        mix(result.total);
+        if (mode_ == Mode::Sentence) mix(sentence_.stateVersion());
+        text(result.raw);
+        text(result.surface);
+        for (const auto& candidate : result.allCandidates) {
+            text(candidate.display);
+            text(candidate.commit);
+        }
+        result.version = hash & 0xFFFFFFFFFFFFULL;
+    };
     if(!mixedRaw_.empty()) {
         result.raw=mixedRaw_;
         result.surface=groupedCodeDisplay(mixedResult_.surface);
@@ -782,6 +804,7 @@ Snapshot Engine::snapshot() {
         for(std::uint32_t i=0;i<result.total;++i)result.allCandidates.push_back(candidateAt(i));
         result.selectedCandidate=sentence_.selectedIndex()<static_cast<int>(result.candidates.size())?sentence_.selectedIndex():-1;
         result.compositionGroups=groupedCodeLetters(result.raw);
+        finishVersion();
         return result;
     }
     result.compositionGroups=groupedCodeLetters(result.raw);
@@ -794,6 +817,7 @@ Snapshot Engine::snapshot() {
     const auto start = static_cast<std::size_t>(page_) * config_.pageSize;
     const auto end = std::min(start + config_.pageSize, result.allCandidates.size());
     result.candidates.assign(result.allCandidates.begin() + start, result.allCandidates.begin() + end);
+    finishVersion();
     return result;
 }
 void Engine::appendHistory(std::u16string_view text) {

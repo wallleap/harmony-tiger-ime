@@ -33,6 +33,7 @@ export interface SnapshotData {
   page: number;
   total: number;
   selectedCandidate: number;
+  version: number;
   sentenceDecodePending: boolean;
   compositionGroups: string[];
   candidates: CandidateData[];
@@ -106,6 +107,12 @@ export const destroyEngine: (handle: number) => void;
 export const processKey: (handle: number, input: KeyInput) => KeyOutcome;
 export const processLetterGroup: (handle: number, letters: string) => KeyOutcome;
 export const selectCandidate: (handle: number, index: number) => KeyOutcome;
+export const selectCandidateChecked: (
+  handle: number,
+  index: number,
+  version: number,
+  commit: string
+) => KeyOutcome;
 export const setChinese: (handle: number, chinese: boolean) => KeyOutcome;
 export const setCompositionRaw: (handle: number, raw: string) => boolean;
 export const setCompositionGroups: (handle: number, groups: string[]) => boolean;
