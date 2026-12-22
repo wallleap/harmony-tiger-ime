@@ -2833,7 +2833,7 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_VOICE_OPEN_KEY_ENTRY, request + 1);
   }
 
-  private async checkVoiceKey(sequence: number, afterPermission: boolean = false): Promise<void> {
+  private async checkVoiceKey(sequence: number): Promise<void> {
     try {
       const key = await this.voiceKeyStore.load();
       let hotwords: string[] = [];
@@ -2843,9 +2843,6 @@ export class ImeController {
         hotwords = [];
       }
       if (sequence !== this.voiceSequence) {
-        if (afterPermission && !this.destroyed) {
-          this.checkVoiceKey(this.voiceSequence, true);
-        }
         return;
       }
       this.voicePreflight = false;
@@ -2901,14 +2898,8 @@ export class ImeController {
     if (!this.voicePermissionAwaitingResult || !hasMicrophonePermission()) {
       return false;
     }
-    this.voicePermissionAwaitingResult = false;
-    if (this.voicePermissionTimer >= 0) {
-      clearTimeout(this.voicePermissionTimer);
-      this.voicePermissionTimer = -1;
-    }
-    this.voicePreflight = true;
     this.voiceHoldActive = false;
-    this.checkVoiceKey(this.voiceSequence, true);
+    this.finishVoicePermissionWait('idle');
     return true;
   }
 

@@ -70,12 +70,17 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     this.voicePermissionRequesting = true;
+    let granted = false;
     try {
-      await requestMicrophonePermissionWithGuide(this.context);
+      const result = await requestMicrophonePermissionWithGuide(this.context);
+      granted = result.granted;
     } catch (_error) {
       // The keyboard checks the resulting permission and reports a failure if it remains denied.
     } finally {
       this.voicePermissionRequesting = false;
+    }
+    if (granted) {
+      this.returnToKeyboard();
     }
   }
 
@@ -84,12 +89,27 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     this.clipboardPermissionRequesting = true;
+    let granted = false;
     try {
-      await requestClipboardPermissionWithGuide(this.context);
+      const result = await requestClipboardPermissionWithGuide(this.context);
+      granted = result.granted;
     } catch (_error) {
       // The keyboard checks the resulting permission and reports a failure if it remains denied.
     } finally {
       this.clipboardPermissionRequesting = false;
+    }
+    if (granted) {
+      this.returnToKeyboard();
+    }
+  }
+
+  private returnToKeyboard(): void {
+    try {
+      this.context.terminateSelf().catch(() => {
+        // Keep the permission page visible if the system rejects termination.
+      });
+    } catch (_error) {
+      // Keep the permission page visible if the ability context is already unavailable.
     }
   }
 
