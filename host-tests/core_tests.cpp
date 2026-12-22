@@ -886,6 +886,27 @@ tigerime::KeyOutcome sendBridgeKey(
     return result;
 }
 
+void sendBridgeKeyWithoutDecode(std::intptr_t handle, int vk) {
+    tigerime::KeyInput down;
+    down.vk = vk;
+    down.down = true;
+    tigerime::processKey(handle, down);
+    down.down = false;
+    tigerime::processKey(handle, down);
+}
+
+void requireSameCandidates(
+    const std::vector<tigerime::CandidateData>& left,
+    const std::vector<tigerime::CandidateData>& right,
+    const char* reason) {
+    require(left.size() == right.size(), reason);
+    for (std::size_t index = 0; index < left.size(); ++index) {
+        require(left[index].display == right[index].display &&
+            left[index].commit == right[index].commit &&
+            left[index].annotation == right[index].annotation, reason);
+    }
+}
+
 void testBridgeUserStorePersistence(const std::filesystem::path& directory) {
     const auto root = directory / "bridge-user";
     std::filesystem::create_directories(root);
@@ -1041,6 +1062,106 @@ void testBridgeSentenceLearningAndPrivacy(const std::filesystem::path& directory
     require(destroyedSessionRejected, "destroyed session rejects late access");
 }
 
+void testBridgeBackgroundDecode(const std::filesystem::path& directory) {
+    const auto root = directory / "bridge-background";
+    std::filesystem::create_directories(root);
+    const auto dictionaryPath = writeFixture(
+        root,
+        buildImportedLexicon(parseLexiconRows(u"我\two\t100\n", false)),
+        u"tiger.tcd");
+    const auto sentencePath = writeFixture(
+        root,
+        prepareSentenceLexicon({
+            {u"ab", {u"甲", u"乙"}},
+            {u"abc", {u"丙", u"丁"}},
+            {u"abcd", {u"戊", u"己"}},
+            {u"cd", {u"庚"}}
+        }),
+        u"sentence.tcd");
+    const auto configure = [&](std::intptr_t handle) {
+        require(tigerime::configureShortcut(
+            handle, 4, 5, true, false, true, true, true, false, false, false),
+            "background decode configuration");
+    };
+
+    auto syncHandle = tigerime::createSession(
+        dictionaryPath.string(), sentencePath.string(), {}, {}, {});
+    configure(syncHandle);
+    for (const int key : {'A', 'B', 'C', 'D'}) {
+        sendBridgeKey(syncHandle, key);
+    }
+    const auto expected = tigerime::snapshot(syncHandle);
+    require(expected.raw == u"abcd" && !expected.candidates.empty(),
+        "sync sentence snapshot prepared");
+    tigerime::destroySession(syncHandle);
+
+    auto asyncHandle = tigerime::createSession(
+        dictionaryPath.string(), sentencePath.string(), {}, {}, {});
+    configure(asyncHandle);
+    tigerime::setDecodeDelayForTests(asyncHandle, 40);
+    for (const int key : {'A', 'B', 'C', 'D'}) {
+        sendBridgeKeyWithoutDecode(asyncHandle, key);
+        tigerime::requestSentenceDecode(asyncHandle);
+    }
+    require(tigerime::waitSentenceDecode(asyncHandle, 5000),
+        "background decode settles after A-B-C-D");
+    require(tigerime::sentenceDecodeIdle(asyncHandle),
+        "background decode queue is empty");
+    const auto actual = tigerime::snapshot(asyncHandle);
+    require(actual.raw == expected.raw, "background final raw matches sync");
+    require(actual.total == expected.total, "background final total matches sync");
+    requireSameCandidates(
+        actual.allCandidates, expected.allCandidates,
+        "background final candidates match sync");
+    require(!actual.sentenceDecodePending, "background latest result is current");
+
+    // Rapid requests must keep only the latest state. The controlled delay
+    // forces the first task to be cancelled while the queue replaces later ones.
+    tigerime::cancel(asyncHandle);
+    const std::u16string rapid = u"abcdabcdabcdabcdabcdabcdabcdabcdabcdabcd"
+        u"abcdabcdabcdabcdabcdabcdabcdabcdabcdabcd"
+        u"abcdabcdabcdabcdabcdabcdabcdabcdabcdabcd";
+    for (const auto code : rapid) {
+        sendBridgeKeyWithoutDecode(asyncHandle, code - u'a' + 'A');
+        tigerime::requestSentenceDecode(asyncHandle);
+    }
+    require(tigerime::waitSentenceDecode(asyncHandle, 10000),
+        "rapid background decode settles");
+    const auto rapidSnapshot = tigerime::snapshot(asyncHandle);
+    require(rapidSnapshot.raw.size() == rapid.size(),
+        "rapid requests preserve the final raw");
+    require(tigerime::sentenceDecodeIdle(asyncHandle),
+        "rapid background queue remains bounded and idle");
+
+    // Focus change cancels the old-focus task and leaves a pending request
+    // that can be decoded with a fresh session identity.
+    tigerime::cancel(asyncHandle);
+    sendBridgeKeyWithoutDecode(asyncHandle, 'A');
+    require(tigerime::requestSentenceDecode(asyncHandle), "focus decode is queued");
+    tigerime::focusChanged(asyncHandle);
+    require(tigerime::waitSentenceDecode(asyncHandle, 2000),
+        "focus change ends the old decode wait");
+    require(tigerime::snapshot(asyncHandle).raw == u"a",
+        "focus change preserves raw composition");
+    require(tigerime::snapshot(asyncHandle).sentenceDecodePending,
+        "focus change requires a fresh decode");
+
+    tigerime::unloadModel(asyncHandle);
+    require(tigerime::waitSentenceDecode(asyncHandle, 2000),
+        "model revision ends background decode wait");
+    tigerime::cancel(asyncHandle);
+
+    // Destroying a session with an active worker must cancel and join it
+    // without a use-after-free or a late result write.
+    auto destroyHandle = tigerime::createSession(
+        dictionaryPath.string(), sentencePath.string(), {}, {}, {});
+    configure(destroyHandle);
+    tigerime::setDecodeDelayForTests(destroyHandle, 200);
+    sendBridgeKeyWithoutDecode(destroyHandle, 'A');
+    require(tigerime::requestSentenceDecode(destroyHandle), "destroy decode is queued");
+    tigerime::destroySession(destroyHandle);
+}
+
 void testBridgePerformanceMetrics(const std::filesystem::path& directory) {
     const auto root = directory / "bridge-performance";
     std::filesystem::create_directories(root);
@@ -1176,6 +1297,7 @@ int main() {
         testBridgeUserStorePersistence(temp);
         testBridgeGroupedInput(temp);
         testBridgeSentenceLearningAndPrivacy(temp);
+        testBridgeBackgroundDecode(temp);
         testBridgePerformanceMetrics(temp);
         testBridgeRawCopy(temp);
         testBridgeRawInflate(temp);

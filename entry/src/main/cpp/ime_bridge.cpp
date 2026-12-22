@@ -18,24 +18,45 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <zlib.h>
 
 namespace tigerime {
 namespace {
 
+struct Session;
+void stopDecodeWorker(Session& session);
+
 struct Session {
     std::mutex mutex;
     std::mutex decodeMutex;
+    std::condition_variable decodeCv;
+    std::thread decodeWorker;
+    bool decodeWorkerStop = false;
+    bool decodeRunning = false;
+    struct DecodeRequest {
+        tiger::SentenceDecodeTicket ticket;
+        std::shared_ptr<tiger::SentenceDecoder> decoder;
+        bool autoCommit = false;
+        std::uint64_t sequence = 0;
+    };
+    std::optional<DecodeRequest> pendingDecode;
+    std::optional<tiger::SentenceDecodeTicket> runningTicket;
+    std::shared_ptr<std::atomic<bool>> runningCancellation;
+    std::uint64_t decodeSequence = 0;
+    int testDecodeDelayMs = 0;
 
     std::shared_ptr<const tiger::Dictionary> dictionary;
     std::shared_ptr<const tiger::Lexicon> lexicon;
@@ -63,6 +84,10 @@ struct Session {
 
     std::u16string modelError;
     std::u16string sentenceError;
+
+    ~Session() {
+        stopDecodeWorker(*this);
+    }
 };
 
 std::mutex sessionsMutex;
@@ -205,6 +230,153 @@ std::shared_ptr<tiger::SentenceDecoder> makeDecoder(
         lexicalPrior);
 }
 
+bool sameTicket(const tiger::SentenceDecodeTicket& left,
+    const tiger::SentenceDecodeTicket& right) {
+    return left.session == right.session &&
+        left.generation == right.generation &&
+        left.resources == right.resources &&
+        left.raw == right.raw &&
+        left.requiredPrefix == right.requiredPrefix &&
+        left.lockedPrefix == right.lockedPrefix &&
+        left.committedRaw == right.committedRaw;
+}
+
+std::shared_ptr<tiger::SentenceDecoder> decoderLocked(Session& session) {
+    if (!session.sentenceLexicon) {
+        return {};
+    }
+    if (!session.decoder || session.decoderResources != session.sentenceResources) {
+        session.decoder = makeDecoder(
+            session.sentenceLexicon,
+            session.model,
+            session.lexicalPrior,
+            session.supplement);
+        session.decoderResources = session.sentenceResources;
+    }
+    return session.decoder;
+}
+
+void runDecodeWorker(Session& session);
+
+void startDecodeWorkerLocked(Session& session) {
+    if (session.decodeWorker.joinable()) {
+        return;
+    }
+    session.decodeWorkerStop = false;
+    session.decodeWorker = std::thread([&session] { runDecodeWorker(session); });
+}
+
+void cancelDecodeLocked(Session& session) {
+    if (session.runningCancellation) {
+        session.runningCancellation->store(true, std::memory_order_release);
+    }
+    session.pendingDecode.reset();
+}
+
+void stopDecodeWorker(Session& session) {
+    {
+        std::lock_guard<std::mutex> lock(session.mutex);
+        session.decodeWorkerStop = true;
+        cancelDecodeLocked(session);
+        session.decodeCv.notify_all();
+    }
+    if (session.decodeWorker.joinable() &&
+        session.decodeWorker.get_id() != std::this_thread::get_id()) {
+        session.decodeWorker.join();
+    }
+}
+
+void runDecodeWorker(Session& session) {
+    for (;;) {
+        Session::DecodeRequest request;
+        std::shared_ptr<std::atomic<bool>> cancellation;
+        int delayMs = 0;
+        {
+            std::unique_lock<std::mutex> lock(session.mutex);
+            session.decodeCv.wait(lock, [&] {
+                return session.decodeWorkerStop || session.pendingDecode.has_value();
+            });
+            if (session.decodeWorkerStop) {
+                break;
+            }
+            request = std::move(*session.pendingDecode);
+            session.pendingDecode.reset();
+            cancellation = std::make_shared<std::atomic<bool>>(false);
+            session.runningCancellation = cancellation;
+            session.runningTicket = request.ticket;
+            session.decodeRunning = true;
+            delayMs = session.testDecodeDelayMs;
+        }
+
+        bool applied = false;
+        tiger::SentenceDecodeResult result;
+        try {
+            if (delayMs > 0) {
+                std::unique_lock<std::mutex> lock(session.mutex);
+                session.decodeCv.wait_for(lock, std::chrono::milliseconds(delayMs), [&] {
+                    return session.decodeWorkerStop || cancellation->load(std::memory_order_acquire);
+                });
+            }
+            const bool stopped = session.destroyed.load(std::memory_order_acquire) ||
+                cancellation->load(std::memory_order_acquire);
+            if (!stopped && request.decoder) {
+                if (session.learningStore) {
+                    try {
+                        session.learningStore->refresh();
+                    } catch (...) {
+                    }
+                }
+                const auto learning = session.learningStore
+                    ? session.learningStore->snapshot()
+                    : std::shared_ptr<const tiger::SentenceLearningSnapshot>{};
+                std::unique_lock<std::mutex> decodeLock(session.decodeMutex);
+                if (!session.destroyed.load(std::memory_order_acquire) &&
+                    !cancellation->load(std::memory_order_acquire)) {
+                    request.decoder->setLearning(learning, sentenceLearningMode());
+                    result = request.decoder->decode(
+                        request.ticket.raw,
+                        20,
+                        request.autoCommit,
+                        request.ticket.requiredPrefix,
+                        request.ticket.lockedPrefix,
+                        cancellation);
+                    request.decoder->retainCommittedHistory(
+                        request.ticket.raw, request.ticket.committedRaw);
+                }
+                decodeLock.unlock();
+                if (!session.destroyed.load(std::memory_order_acquire) &&
+                    !cancellation->load(std::memory_order_acquire)) {
+                    std::lock_guard<std::mutex> lock(session.mutex);
+                    if (session.engine && !session.destroyed.load(std::memory_order_acquire) &&
+                        !cancellation->load(std::memory_order_acquire)) {
+                        applied = session.engine->applySentenceResult(
+                            request.ticket, std::move(result));
+                    }
+                }
+            }
+        } catch (const tiger::SentenceDecodeCancelled&) {
+        } catch (...) {
+            // A failed background decode must leave the synchronous fallback usable.
+        }
+
+        bool stopAfter = false;
+        {
+            std::lock_guard<std::mutex> lock(session.mutex);
+            if (session.runningCancellation == cancellation) {
+                session.runningCancellation.reset();
+                session.runningTicket.reset();
+                session.decodeRunning = false;
+            }
+            stopAfter = session.decodeWorkerStop;
+            session.decodeCv.notify_all();
+        }
+        if (stopAfter) {
+            break;
+        }
+        (void)applied;
+    }
+}
+
 tiger::SentencePathQueries makeQueries(tiger::SentenceDecoder* decoder) {
     tiger::SentencePathQueries queries;
     if (!decoder) {
@@ -321,7 +493,7 @@ std::shared_ptr<const tiger::SentenceLexicalPrior> loadLexicalPrior(
 }
 
 void resetDecoder(Session& session) {
-    std::lock_guard<std::mutex> lock(session.decodeMutex);
+    std::lock_guard<std::mutex> lock(session.mutex);
     session.decoder.reset();
     session.decoderResources = 0;
 }
@@ -447,8 +619,9 @@ void destroySession(std::intptr_t handle) {
         sessions.erase(found);
         session->destroyed.store(true, std::memory_order_release);
     }
-    // Do not wait for decodeMutex here. A running decoder may be expensive;
-    // the destroyed flag prevents its result from being applied.
+    // Cancel and join the session worker before releasing the last owner. The
+    // destroyed flag also makes a late synchronous decode harmless.
+    stopDecodeWorker(*session);
     std::lock_guard<std::mutex> lock(session->mutex);
     if (session->engine) {
         session->engine->cancel();
@@ -609,15 +782,7 @@ bool decodeSentence(std::intptr_t handle) {
         }
         ticket = *request;
         autoCommit = session->autoCommit;
-        if (!session->decoder || session->decoderResources != session->sentenceResources) {
-            session->decoder = makeDecoder(
-                session->sentenceLexicon,
-                session->model,
-                session->lexicalPrior,
-                session->supplement);
-            session->decoderResources = session->sentenceResources;
-        }
-        decoder = session->decoder;
+        decoder = decoderLocked(*session);
     }
     if (!decoder) {
         return false;
@@ -680,6 +845,59 @@ bool decodeSentence(std::intptr_t handle) {
     return applied;
 }
 
+bool requestSentenceDecode(std::intptr_t handle) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (session->destroyed.load(std::memory_order_acquire) ||
+        !session->engine || !session->sentenceLexicon ||
+        !session->engine->sentenceDecodePending()) {
+        return false;
+    }
+    const auto request = session->engine->sentenceRequest();
+    if (!request) {
+        return false;
+    }
+    if (session->runningTicket && sameTicket(*session->runningTicket, *request)) {
+        return false;
+    }
+    if (session->pendingDecode && sameTicket(session->pendingDecode->ticket, *request)) {
+        return false;
+    }
+    auto decoder = decoderLocked(*session);
+    if (!decoder) {
+        return false;
+    }
+    // A newer key supersedes the running request and replaces any waiting one.
+    cancelDecodeLocked(*session);
+    session->pendingDecode = Session::DecodeRequest{
+        *request, std::move(decoder), session->autoCommit, ++session->decodeSequence};
+    startDecodeWorkerLocked(*session);
+    session->decodeCv.notify_all();
+    return true;
+}
+
+bool waitSentenceDecode(std::intptr_t handle, std::uint32_t timeoutMs) {
+    auto session = findSession(handle);
+    std::unique_lock<std::mutex> lock(session->mutex);
+    return session->decodeCv.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&] {
+        return session->decodeWorkerStop ||
+            (!session->decodeRunning && !session->pendingDecode.has_value());
+    });
+}
+
+bool sentenceDecodeIdle(std::intptr_t handle) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    return !session->decodeRunning && !session->pendingDecode.has_value();
+}
+
+void setDecodeDelayForTests(std::intptr_t handle, int milliseconds) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    session->testDecodeDelayMs = std::max(0, milliseconds);
+    session->decodeCv.notify_all();
+}
+
 SnapshotData snapshot(std::intptr_t handle) {
     auto session = findSession(handle);
     const bool trace = session->performanceDiagnostics.load(std::memory_order_relaxed);
@@ -724,17 +942,21 @@ SnapshotData snapshot(std::intptr_t handle) {
 void cancel(std::intptr_t handle) {
     auto session = findSession(handle);
     std::lock_guard<std::mutex> lock(session->mutex);
+    cancelDecodeLocked(*session);
     if (session->engine) {
         session->engine->cancel();
     }
+    session->decodeCv.notify_all();
 }
 
 void focusChanged(std::intptr_t handle) {
     auto session = findSession(handle);
     std::lock_guard<std::mutex> lock(session->mutex);
+    cancelDecodeLocked(*session);
     if (session->engine) {
         session->engine->focusChanged();
     }
+    session->decodeCv.notify_all();
 }
 
 bool loadModel(std::intptr_t handle, const std::string& modelPath, std::u16string& error) {
@@ -751,6 +973,7 @@ bool loadModel(std::intptr_t handle, const std::string& modelPath, std::u16strin
         session->lexicalPrior = std::move(prior);
         session->modelError.clear();
         ++session->sentenceResources;
+        cancelDecodeLocked(*session);
         rebuildSentenceResources(*session);
     }
     resetDecoder(*session);
@@ -765,6 +988,7 @@ void unloadModel(std::intptr_t handle) {
         session->lexicalPrior.reset();
         session->modelError.clear();
         ++session->sentenceResources;
+        cancelDecodeLocked(*session);
         rebuildSentenceResources(*session);
     }
     resetDecoder(*session);

@@ -100,6 +100,13 @@ KeyOutcome setChinese(std::intptr_t handle, bool chinese);
 bool setCompositionRaw(std::intptr_t handle, const std::u16string& raw);
 bool setCompositionGroups(std::intptr_t handle, const std::vector<std::u16string>& groups);
 bool decodeSentence(std::intptr_t handle);
+// Queue the latest background decode. No more than one request is retained
+// while another request is running.
+bool requestSentenceDecode(std::intptr_t handle);
+bool waitSentenceDecode(std::intptr_t handle, std::uint32_t timeoutMs);
+bool sentenceDecodeIdle(std::intptr_t handle);
+// Host-test hook for deterministic cancellation/ordering tests.
+void setDecodeDelayForTests(std::intptr_t handle, int milliseconds);
 SnapshotData snapshot(std::intptr_t handle);
 void cancel(std::intptr_t handle);
 void focusChanged(std::intptr_t handle);
