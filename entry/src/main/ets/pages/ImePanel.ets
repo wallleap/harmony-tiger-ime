@@ -1271,6 +1271,8 @@ struct ImePanel {
   private settingsScrollRestoreOffset: number = -1;
   private previousPanelView: string = 'keyboard';
   private settingsToolReturn: boolean = false;
+  private emojiFromFloatingToolbar: boolean = false;
+  private clipboardFromFloatingToolbar: boolean = false;
   private panelNoticeTimer: number = -1;
   private voiceWaveTimer: number = -1;
   private voiceKeyFeedbackIconTimer: number = -1;
@@ -1759,6 +1761,8 @@ struct ImePanel {
     this.setFloatingCandidatesExpanded(false);
     this.settingsToolReturn = false;
     this.emojiPanelVisible = false;
+    this.emojiFromFloatingToolbar = false;
+    this.clipboardFromFloatingToolbar = false;
     if (this.phraseEditorVisible || this.phraseEditorField.length > 0) {
       this.resetPhraseEditor();
     }
@@ -1841,9 +1845,9 @@ struct ImePanel {
     if (action === 'numbers') {
       this.enterNumberKeyboard();
     } else if (action === 'emoji') {
-      this.openEmojiPanel();
+      this.openEmojiPanel(true);
     } else if (action === 'clipboard') {
-      this.openClipboardPanel();
+      this.openClipboardPanel(0, true);
     }
   }
 
@@ -2044,7 +2048,8 @@ struct ImePanel {
     }
   }
 
-  private openEmojiPanel(): void {
+  private openEmojiPanel(fromFloatingToolbar: boolean = false): void {
+    this.emojiFromFloatingToolbar = fromFloatingToolbar;
     if (this.isManagementView()) {
       this.settingsToolReturn = true;
       this.openPanel('keyboard');
@@ -3234,8 +3239,14 @@ struct ImePanel {
 
   private closeEmojiPanel(restoreSettings: boolean = false): void {
     const shouldRestore = restoreSettings && this.settingsToolReturn;
+    const shouldHideSoftKeyboard = this.emojiFromFloatingToolbar;
     this.settingsToolReturn = false;
+    this.emojiFromFloatingToolbar = false;
     this.emojiPanelVisible = false;
+    if (shouldHideSoftKeyboard) {
+      this.hideKeyboard();
+      return;
+    }
     if (shouldRestore) {
       if (this.settingsScrollOffset > 0) {
         this.settingsScrollRestoreOffset = this.settingsScrollOffset;
@@ -3244,7 +3255,8 @@ struct ImePanel {
     }
   }
 
-  private openClipboardPanel(tab: number = 0): void {
+  private openClipboardPanel(tab: number = 0, fromFloatingToolbar: boolean = false): void {
+    this.clipboardFromFloatingToolbar = fromFloatingToolbar;
     if (this.isManagementView()) {
       this.settingsToolReturn = true;
       this.openPanel('keyboard');
@@ -3271,7 +3283,9 @@ struct ImePanel {
 
   private closeClipboardPanel(restoreSettings: boolean = false): void {
     const shouldRestore = restoreSettings && this.settingsToolReturn;
+    const shouldHideSoftKeyboard = this.clipboardFromFloatingToolbar;
     this.settingsToolReturn = false;
+    this.clipboardFromFloatingToolbar = false;
     this.controller()?.setLocalTextTarget(null);
     this.clipboardPanelVisible = false;
     this.clipboardMenuVisible = false;
@@ -3280,7 +3294,9 @@ struct ImePanel {
     this.phraseEditorVisible = false;
     this.phraseEditorField = '';
     this.phraseEditorError = '';
-    if (shouldRestore) {
+    if (shouldHideSoftKeyboard) {
+      this.hideKeyboard();
+    } else if (shouldRestore) {
       if (this.settingsScrollOffset > 0) {
         this.settingsScrollRestoreOffset = this.settingsScrollOffset;
       }
@@ -4431,8 +4447,8 @@ struct ImePanel {
   EmojiPanel() {
     Column() {
       Row({ space: 8 }) {
-        this.ClipboardCircleButton($r('app.media.ic_chevron_left_line'), $r('app.color.text_secondary'), 20,
-          '返回', () => {
+        this.ClipboardCircleButton($r('app.media.ic_close_circle_line'), $r('app.color.text_secondary'), 20,
+          '关闭表情', () => {
             triggerKeyHaptic();
             this.closeEmojiPanel(true);
           })
@@ -4852,8 +4868,8 @@ struct ImePanel {
               this.phraseManageVisible = false;
             })
         } else {
-          this.ClipboardCircleButton($r('app.media.ic_chevron_left_line'), $r('app.color.text_secondary'), 20,
-            '返回', () => {
+          this.ClipboardCircleButton($r('app.media.ic_close_circle_line'), $r('app.color.text_secondary'), 20,
+            '关闭剪贴板', () => {
               this.closeClipboardPanel(true);
             })
         }
