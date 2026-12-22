@@ -288,7 +288,7 @@ struct PermissionsSettings {
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
-            Text('外接键盘悬浮工具条、语音输入和模型下载需要开启完整体验模式（即完全访问）。未开启时悬浮工具条不会显示，可按下方步骤开启')
+            Text('语音输入和模型下载需要开启完整体验模式（即完全访问）。外接键盘悬浮工具条未显示时，手机和平板会自动显示软键盘，可按下方步骤开启')
               .fontSize(13)
               .lineHeight(20)
               .fontColor($r('app.color.text_secondary'))

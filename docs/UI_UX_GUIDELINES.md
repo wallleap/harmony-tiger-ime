@@ -477,6 +477,8 @@ UI/UX 规范。新增或修改界面时应遵循本规范，并结合
   键帽圆角由 ArkUI 绘制，宽度变化时保持 7vp。
   [华为皮肤设计项范围](https://developer.huawei.com/consumer/cn/doc/content/keyboard_designguide_scope-0000002771823454/)
   · [华为输入法皮肤测试要点](https://developer.huawei.com/consumer/cn/doc/content/inputmethodskin-test-0000002687274531/)
+- 外接键盘悬浮工具条在输入框聚焦时尝试显示。手机和平板在悬浮工具条创建、显示
+  失败时自动回退固定软键盘；2-in-1 保持悬浮交互。
 - 固定软键盘随系统使用浅色或深色沉浸模式。API 26 及以上使用增强面板，将
   `keyboard_deck` 绘制到底栏后方，并用系统返回的边距为功能键和手势条留出空间。
   增强面板不可用时，键盘底板过渡到 `keyboard_bottom_edge`。
