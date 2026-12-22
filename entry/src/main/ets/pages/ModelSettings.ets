@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { LineIcon } from '../components/SettingsComponents';
 import { redirectToOnboardingIfNeeded } from '../inputmethod/ImeSetup';
 import { ModelManager } from '../inputmethod/ModelManager';
 import { findScheme, normalizeSchemeId } from '../inputmethod/SchemeCatalog';
@@ -70,10 +71,14 @@ struct ModelSettings {
   @State statusBarHeight: number = 0;
   @State systemBottomHeight: number = 0;
   @State navigationIndicatorHeight: number = 0;
-  @State model: ModelView = DEFAULT_MODEL_VIEW;
+  @State @Watch('onModelChanged') model: ModelView = DEFAULT_MODEL_VIEW;
   @State schemeName: string = '虎码字词';
   @State schemeSupportsSentence: boolean = false;
   @State confirmRemove: boolean = false;
+  @State modelJustReady: boolean = false;
+  @State modelCheckScale: number = 0.4;
+  private lastModelState: string = '';
+  private modelReadyTimer: number = -1;
   private mainWindow: window.Window | undefined = undefined;
   private manager: ModelManager | undefined = undefined;
   private store: SettingsStore | undefined = undefined;
@@ -87,6 +92,7 @@ struct ModelSettings {
 
   aboutToAppear(): void {
     this.disposed = false;
+    this.lastModelState = this.model.state;
     this.initImmersiveInsets();
     this.initSharedModelManager();
   }
@@ -103,6 +109,7 @@ struct ModelSettings {
     if (this.manager !== undefined && this.model.state === 'downloading') {
       this.manager.pause();
     }
+    this.cancelModelReadyAnimation();
     if (this.mainWindow !== undefined) {
       try {
         this.mainWindow.off('avoidAreaChange');
@@ -276,14 +283,110 @@ struct ModelSettings {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
   }
 
+  onModelChanged(): void {
+    const previous = this.lastModelState;
+    this.lastModelState = this.model.state;
+    if (this.model.state !== 'ready') {
+      this.cancelModelReadyAnimation();
+      return;
+    }
+    if (previous === 'downloading' || previous === 'verifying' || previous === 'paused') {
+      this.playModelReadyAnimation();
+    }
+  }
+
+  private playModelReadyAnimation(): void {
+    if (this.modelReadyTimer >= 0) {
+      clearTimeout(this.modelReadyTimer);
+    }
+    this.modelJustReady = true;
+    this.modelCheckScale = 0.4;
+    setTimeout(() => {
+      this.modelCheckScale = 1.0;
+    }, 20);
+    this.modelReadyTimer = setTimeout(() => {
+      this.modelReadyTimer = -1;
+      this.modelJustReady = false;
+    }, 1000);
+  }
+
+  private cancelModelReadyAnimation(): void {
+    if (this.modelReadyTimer >= 0) {
+      clearTimeout(this.modelReadyTimer);
+      this.modelReadyTimer = -1;
+    }
+    if (this.modelJustReady) {
+      this.modelJustReady = false;
+    }
+  }
+
+  private modelProgressMode(): boolean {
+    return this.model.state === 'downloading' || this.model.state === 'paused' ||
+      this.model.state === 'verifying';
+  }
+
+  private modelDeleteAvailable(): boolean {
+    return this.model.state === 'paused' || this.model.state === 'ready' ||
+      this.model.state === 'corrupt' || this.model.state === 'verifying';
+  }
+
   private removeLabel(): string {
-    if (this.model.state === 'ready') {
-      return '删除模型';
+    if (this.model.state === 'paused') {
+      return '删除未完成文件';
     }
     if (this.model.state === 'corrupt') {
       return '删除损坏文件';
     }
-    return '删除未完成文件';
+    return '删除模型';
+  }
+
+  private modelPrimaryLabel(): string {
+    switch (this.model.state) {
+      case 'downloading':
+        return `下载中 ${this.model.progress}% · ${this.formatMiB(this.model.downloaded)} / ${this.formatMiB(this.model.total)}`;
+      case 'paused':
+        return `继续下载 · ${this.model.progress}%`;
+      case 'verifying':
+        return '正在校验文件完整性…';
+      case 'ready':
+        return '重新校验';
+      case 'corrupt':
+        return '重新下载';
+      default:
+        return '下载整句模型';
+    }
+  }
+
+  private modelPrimaryBackground(): Resource {
+    if (this.modelJustReady) {
+      return $r('app.color.success_primary');
+    }
+    if (this.modelProgressMode()) {
+      return $r('app.color.brand_soft');
+    }
+    return $r('app.color.brand_primary');
+  }
+
+  private modelPrimaryTextColor(): Resource {
+    if (this.modelProgressMode()) {
+      return $r('app.color.brand_primary');
+    }
+    return $r('app.color.text_inverse');
+  }
+
+  private onModelPrimaryTap(): void {
+    if (this.modelJustReady) {
+      return;
+    }
+    if (this.model.state === 'downloading') {
+      this.pauseDownload();
+    } else if (this.model.state === 'verifying') {
+      return;
+    } else if (this.model.state === 'ready') {
+      this.verifyModel();
+    } else {
+      this.startDownload();
+    }
   }
 
   private startDownload(): void {
@@ -371,142 +474,153 @@ struct ModelSettings {
   }
 
   @Builder
-  RemoveConfirmRow() {
-    Row({ space: 16 }) {
-      Button({ type: ButtonType.Normal, stateEffect: true }) {
-        Text('取消')
-          .fontSize(14)
-          .lineHeight(21)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.text_primary'))
-          .textAlign(TextAlign.Center)
+  ModelPrimaryButton() {
+    Stack({ alignContent: Alignment.Center }) {
+      Stack({ alignContent: Alignment.Start }) {
+        Stack()
+          .width('100%')
+          .height('100%')
+          .borderRadius(24)
+          .backgroundColor(this.modelPrimaryBackground())
+        if (this.modelProgressMode() && !this.modelJustReady) {
+          Row()
+            .width(`${Math.max(0, Math.min(100, this.model.progress))}%`)
+            .height('100%')
+            .linearGradient({
+              angle: 90,
+              colors: [[$r('app.color.brand_muted'), 0], [$r('app.color.brand_muted'), 1]]
+            })
+        }
       }
-        .layoutWeight(1)
-        .constraintSize({ minHeight: 40 })
-        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-        .backgroundColor($r('app.color.bg_control'))
-        .border({ width: 1, color: $r('app.color.divider') })
-        .borderRadius(20)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-        .responseRegion({ x: 0, y: -4, width: '100%', height: 48 })
-        .accessibilityText('取消')
-        .onClick(() => {
-          this.confirmRemove = false;
-        })
+      .width(this.modelJustReady ? '48vp' : '100%')
+      .height(48)
+      .borderRadius(24)
+      .clip(true)
+      .animation({ duration: 280, curve: Curve.EaseInOut })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
 
-      Button({ type: ButtonType.Normal, stateEffect: true }) {
+      Row({ space: 8 }) {
+        if (this.modelJustReady) {
+          Row() {
+            LineIcon({
+              icon: $r('app.media.ic_check_line'),
+              tint: $r('app.color.text_inverse'),
+              iconSize: 24
+            })
+          }
+          .scale({ x: this.modelCheckScale, y: this.modelCheckScale })
+          .animation({ duration: 260, curve: Curve.EaseOut })
+        } else {
+          if (this.model.state === 'verifying') {
+            LoadingProgress()
+              .width(18)
+              .height(18)
+              .color($r('app.color.brand_primary'))
+          }
+          Text(this.modelPrimaryLabel())
+            .fontSize(16)
+            .lineHeight(24)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.modelPrimaryTextColor())
+            .textAlign(TextAlign.Center)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ left: this.modelJustReady ? 0 : 20, right: this.modelJustReady ? 0 : 20 })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .height(48)
+    .accessibilityText(this.modelJustReady ? '整句模型下载完成' : this.modelPrimaryLabel())
+    .onClick(() => {
+      this.onModelPrimaryTap();
+    })
+  }
+
+  @Builder
+  ModelDeleteButton() {
+    Button({ type: ButtonType.Normal, stateEffect: true }) {
+      if (this.confirmRemove) {
         Text('确认删除')
           .fontSize(14)
           .lineHeight(21)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text_danger'))
           .textAlign(TextAlign.Center)
-      }
-        .layoutWeight(1)
-        .constraintSize({ minHeight: 40 })
-        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-        .backgroundColor($r('app.color.danger_soft'))
-        .borderRadius(20)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-        .responseRegion({ x: 0, y: -4, width: '100%', height: 48 })
-        .accessibilityText('确认删除')
-        .onClick(() => {
-          this.requestRemove();
+      } else {
+        LineIcon({
+          icon: $r('app.media.ic_delete_line'),
+          tint: $r('app.color.text_danger'),
+          iconSize: 20
         })
+      }
+    }
+    .width(this.confirmRemove ? 128 : 48)
+    .height(48)
+    .borderRadius(24)
+    .backgroundColor($r('app.color.danger_soft'))
+    .animation({ duration: 220, curve: Curve.EaseInOut })
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .accessibilityText(this.confirmRemove ? '确认删除' : this.removeLabel())
+    .onClick(() => {
+      this.requestRemove();
+    })
+  }
+
+  @Builder
+  ModelCancelButton() {
+    Button({ type: ButtonType.Normal, stateEffect: true }) {
+      Text('取消')
+        .fontSize(16)
+        .lineHeight(24)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+        .textAlign(TextAlign.Center)
     }
     .width('100%')
+    .height(48)
+    .backgroundColor($r('app.color.bg_control'))
+    .border({ width: 1, color: $r('app.color.divider') })
+    .borderRadius(24)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+    .accessibilityText('取消删除')
+    .onClick(() => {
+      this.confirmRemove = false;
+    })
   }
 
   @Builder
   ModelActions() {
     Column({ space: 12 }) {
-      if (this.model.state === 'downloading') {
-        ModelActionButton({
-          label: '暂停下载',
-          onTap: () => {
-            this.pauseDownload();
+      Row({ space: 12 }) {
+        if (this.confirmRemove && this.modelDeleteAvailable()) {
+          Column() {
+            this.ModelCancelButton()
           }
-        })
-      } else if (this.model.state === 'verifying') {
-        Row({ space: 8 }) {
-          LoadingProgress()
-            .width(18)
-            .height(18)
-            .color($r('app.color.brand_primary'))
-          Text('正在校验文件完整性…')
-            .fontSize(14)
-            .lineHeight(21)
-            .fontColor($r('app.color.text_secondary'))
-        }
-        .width('100%')
-        .justifyContent(FlexAlign.Center)
-        .alignItems(VerticalAlign.Center)
-        .padding({ top: 8, bottom: 8 })
-      } else if (this.model.state === 'paused') {
-        ModelActionButton({
-          label: '继续下载',
-          onTap: () => {
-            this.startDownload();
-          }
-        })
-        if (this.confirmRemove) {
-          this.RemoveConfirmRow()
+          .layoutWeight(1)
         } else {
-          ModelActionButton({
-            label: this.removeLabel(),
-            danger: true,
-            onTap: () => {
-              this.requestRemove();
-            }
-          })
+          Column() {
+            this.ModelPrimaryButton()
+          }
+          .layoutWeight(1)
         }
-      } else if (this.model.state === 'ready') {
+
+        if (this.modelDeleteAvailable()) {
+          this.ModelDeleteButton()
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.model.state === 'corrupt') {
         ModelActionButton({
           label: '重新校验',
           onTap: () => {
             this.verifyModel();
-          }
-        })
-        if (this.confirmRemove) {
-          this.RemoveConfirmRow()
-        } else {
-          ModelActionButton({
-            label: this.removeLabel(),
-            danger: true,
-            onTap: () => {
-              this.requestRemove();
-            }
-          })
-        }
-      } else if (this.model.state === 'corrupt') {
-        ModelActionButton({
-          label: '重新下载',
-          onTap: () => {
-            this.startDownload();
-          }
-        })
-        ModelActionButton({
-          label: '重新校验',
-          onTap: () => {
-            this.verifyModel();
-          }
-        })
-        if (this.confirmRemove) {
-          this.RemoveConfirmRow()
-        } else {
-          ModelActionButton({
-            label: this.removeLabel(),
-            danger: true,
-            onTap: () => {
-              this.requestRemove();
-            }
-          })
-        }
-      } else {
-        ModelActionButton({
-          label: '下载整句模型',
-          onTap: () => {
-            this.startDownload();
           }
         })
       }
@@ -552,18 +666,7 @@ struct ModelSettings {
                 .fontColor($r('app.color.text_secondary'))
                 .width('100%')
 
-              if (this.model.state === 'downloading' || this.model.state === 'verifying' ||
-                this.model.state === 'paused') {
-                Progress({ value: this.model.progress, total: 100, type: ProgressType.Linear })
-                  .width('100%')
-                  .color($r('app.color.brand_primary'))
-                  .backgroundColor($r('app.color.bg_surface_nested'))
-                Text(`${this.formatMiB(this.model.downloaded)} / ${this.formatMiB(this.model.total)} · ${this.model.progress}%`)
-                  .fontSize(12)
-                  .lineHeight(18)
-                  .fontColor($r('app.color.text_secondary'))
-                  .width('100%')
-              }
+              this.ModelActions()
 
               if (this.model.message.length > 0) {
                 Text(this.model.message)
@@ -577,8 +680,6 @@ struct ModelSettings {
             .padding(16)
             .backgroundColor($r('app.color.bg_surface'))
             .borderRadius(16)
-
-            this.ModelActions()
 
             Column({ space: 8 }) {
               Text('模型说明')

@@ -2519,7 +2519,7 @@ struct ImePanel {
 
   private modelDeleteAvailable(): boolean {
     return this.model.state === 'paused' || this.model.state === 'ready' ||
-      this.model.state === 'corrupt';
+      this.model.state === 'corrupt' || this.model.state === 'verifying';
   }
 
   private modelDeleteLabel(): string {
@@ -8185,7 +8185,6 @@ struct ImePanel {
                 : $r('app.color.text_secondary'))
               .width('100%')
           }
-
         }
         .width('100%')
         .padding(16)
