@@ -71,6 +71,7 @@ const LETTER_TOP: string[] = ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'];
 const LETTER_MIDDLE: string[] = ['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L'];
 const LETTER_BOTTOM: string[] = ['Z', 'X', 'C', 'V', 'B', 'N', 'M'];
 const DIGITS: string[] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
+type SymbolPanelOrigin = 'letters' | 'numbers' | 'symbols';
 const SKIN_DIRECTORY = 'keyboard_skin';
 const KEY_COLUMN_GAP = 5;
 const LETTER_ROW_GAP = 9;
@@ -1308,7 +1309,7 @@ struct ImePanel {
   private symbolPanelGridHeight: number = 0;
   private symbolPanelContentHeight: number = 0;
   private readonly symbolPanelCategoryScroller: Scroller = new Scroller();
-  private symbolPanelReturnNumber: boolean = false;
+  private symbolPanelOrigin: SymbolPanelOrigin = 'letters';
   private readonly symbolPanelRowsCache: Map<number, string[][]> = new Map<number, string[][]>();
   private candidateContentWidth: number = 0;
   private candidateViewportWidth: number = 0;
@@ -1896,7 +1897,9 @@ struct ImePanel {
 
   onFloatingToolRequestChanged(): void {
     const action = this.floatingToolRequest.action;
-    if (action === 'numbers') {
+    if (action === 'symbols') {
+      this.enterSymbolPanel();
+    } else if (action === 'numbers') {
       this.enterNumberKeyboard();
     } else if (action === 'emoji') {
       this.openEmojiPanel(true);
@@ -2619,7 +2622,7 @@ struct ImePanel {
   private enterSymbolKeyboard(): void {
     this.clearActiveClipboardCandidate();
     this.symbolPanelMode = false;
-    this.symbolPanelReturnNumber = false;
+    this.symbolPanelOrigin = 'symbols';
     this.symbolMode = true;
     this.numberMode = false;
     this.symbolRecommendationsVisible = true;
@@ -2627,7 +2630,7 @@ struct ImePanel {
 
   private leaveSymbolKeyboard(): void {
     this.symbolPanelMode = false;
-    this.symbolPanelReturnNumber = false;
+    this.symbolPanelOrigin = 'letters';
     this.symbolMode = false;
     this.numberMode = false;
     this.symbolRecommendationsVisible = false;
@@ -2636,7 +2639,7 @@ struct ImePanel {
 
   private enterNumberKeyboard(): void {
     this.symbolPanelMode = false;
-    this.symbolPanelReturnNumber = false;
+    this.symbolPanelOrigin = 'numbers';
     this.symbolMode = false;
     this.numberMode = true;
     this.symbolRecommendationsVisible = false;
@@ -2645,7 +2648,15 @@ struct ImePanel {
   private enterSymbolPanel(): void {
     this.clearActiveClipboardCandidate();
     setTimeout(() => {
-      this.symbolPanelReturnNumber = this.numberMode;
+      if (!this.symbolPanelMode) {
+        if (this.numberMode) {
+          this.symbolPanelOrigin = 'numbers';
+        } else if (this.symbolMode) {
+          this.symbolPanelOrigin = 'symbols';
+        } else {
+          this.symbolPanelOrigin = 'letters';
+        }
+      }
       this.symbolPanelMode = true;
       this.symbolMode = false;
       this.numberMode = false;
@@ -2660,15 +2671,20 @@ struct ImePanel {
 
   private leaveSymbolPanel(): void {
     this.symbolPanelMode = false;
-    if (this.symbolPanelReturnNumber) {
+    if (this.symbolPanelOrigin === 'numbers') {
       this.symbolMode = false;
       this.numberMode = true;
-    } else {
+      this.symbolRecommendationsVisible = false;
+    } else if (this.symbolPanelOrigin === 'symbols') {
       this.symbolMode = true;
       this.numberMode = false;
       this.symbolRecommendationsVisible = true;
+    } else {
+      this.symbolMode = false;
+      this.numberMode = false;
+      this.symbolRecommendationsVisible = false;
     }
-    this.symbolPanelReturnNumber = false;
+    this.symbolPanelOrigin = 'letters';
     this.presentClipboardCandidateIfNeeded();
   }
 
