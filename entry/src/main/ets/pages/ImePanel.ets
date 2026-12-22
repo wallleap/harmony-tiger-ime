@@ -121,6 +121,8 @@ const KEY_FAST_SWIPE_SPEED = 300;
 const KEY_SWIPE_SPEED_SAMPLE_MS = 80;
 const KEY_CURSOR_SWIPE_STEP = 12;
 const KEY_LONG_PRESS_PREVIEW_MS = 350;
+const KEY_LABEL_SINGLE_HINT_OFFSET = 3;
+const KEY_LABEL_BOTH_HINTS_FONT_REDUCTION = 2;
 const CHARACTER_PREVIEW_HEIGHT = 44;
 const ACTION_PREVIEW_HEIGHT = 44;
 const FUNCTION_KEY_FONT_SIZE = 16;
@@ -486,6 +488,22 @@ struct KeyCap {
     return path.length > 0 ? $rawfile(path) : undefined;
   }
 
+  private mainLabelOffsetY(): number {
+    const hasSwipeUpHint = this.swipeUpHint.length > 0;
+    const hasSwipeDownHint = this.swipeDownHint.length > 0;
+    if (hasSwipeUpHint === hasSwipeDownHint) {
+      return 0;
+    }
+    return hasSwipeUpHint ? KEY_LABEL_SINGLE_HINT_OFFSET : -KEY_LABEL_SINGLE_HINT_OFFSET;
+  }
+
+  private mainLabelFontSize(): number {
+    if (this.swipeUpHint.length > 0 && this.swipeDownHint.length > 0) {
+      return Math.max(1, this.fontSize - KEY_LABEL_BOTH_HINTS_FONT_REDUCTION);
+    }
+    return this.fontSize;
+  }
+
   private keyShadowRadius(): number {
     return this.getUIContext().vp2px(1.5);
   }
@@ -664,13 +682,13 @@ struct KeyCap {
             .maxLines(1)
           Text(this.label)
             .width('100%')
-            .fontSize(this.fontSize)
+            .fontSize(this.mainLabelFontSize())
             .lineHeight(20)
             .height(20)
             .fontWeight(FontWeight.Regular)
             .fontColor(this.capTextColor())
             .textAlign(TextAlign.Center)
-            .translate({ x: this.labelOffsetX })
+            .translate({ x: this.labelOffsetX, y: this.mainLabelOffsetY() })
             .maxLines(1)
         }
         .width('100%')
@@ -679,11 +697,11 @@ struct KeyCap {
         .alignItems(HorizontalAlign.Center)
       } else {
         Text(this.label)
-          .fontSize(this.fontSize)
+          .fontSize(this.mainLabelFontSize())
           .fontWeight(FontWeight.Regular)
           .fontColor(this.capTextColor())
           .textAlign(TextAlign.Center)
-          .translate({ x: this.labelOffsetX })
+          .translate({ x: this.labelOffsetX, y: this.mainLabelOffsetY() })
           .maxLines(1)
       }
       if (this.swipeUpHint.length > 0) {
