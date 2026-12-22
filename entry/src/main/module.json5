@@ -69,6 +69,9 @@
         "label": "$string:InputMethodService_label",
         "type": "inputMethod",
         "exported": true,
+        "dataGroupIds": [
+          "group.1516753898738609173"
+        ],
         "metadata": [
           {
             "name": "ohos.extension.input_method",

@@ -204,6 +204,42 @@
     {
       "name": "warning_soft",
       "value": "#3A2A16"
+    },
+    {
+      "name": "settings_blue_bg",
+      "value": "#1C3157"
+    },
+    {
+      "name": "settings_purple_bg",
+      "value": "#30234F"
+    },
+    {
+      "name": "settings_orange_bg",
+      "value": "#3F2D19"
+    },
+    {
+      "name": "settings_green_bg",
+      "value": "#193A2B"
+    },
+    {
+      "name": "settings_slate_bg",
+      "value": "#293342"
+    },
+    {
+      "name": "settings_purple_fg",
+      "value": "#BBA5FF"
+    },
+    {
+      "name": "settings_orange_fg",
+      "value": "#FFB66E"
+    },
+    {
+      "name": "settings_green_fg",
+      "value": "#6ED4A0"
+    },
+    {
+      "name": "settings_slate_fg",
+      "value": "#A9BCD4"
     }
   ]
 }

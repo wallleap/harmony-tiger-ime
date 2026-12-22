@@ -7910,7 +7910,7 @@ struct ImePanel {
           }
         }
         .width('100%')
-        .padding({ left: 4, right: 4 })
+        .padding({ left: 16, right: 16 })
         .alignItems(VerticalAlign.Center)
 
         if (this.voiceHotwordsMessage.length > 0 || this.voiceKeyMessage.length > 0) {
@@ -7931,7 +7931,7 @@ struct ImePanel {
             }
           }
           .width('100%')
-          .padding({ left: 4, right: 4 })
+          .padding({ left: 16, right: 16 })
         }
 
         Text('使用高准确率识别；需开启完全访问并授予麦克风权限')
@@ -7939,7 +7939,7 @@ struct ImePanel {
           .lineHeight(18)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
-          .padding({ left: 4, right: 4, bottom: 8 })
+          .padding({ left: 16, right: 16, bottom: 8 })
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 8, bottom: 24 })
@@ -8258,12 +8258,12 @@ struct ImePanel {
           })
         }
 
-        Text('模型优先从常用 GitHub 镜像分段下载；单个下载源失败时会重试并断点续传，连续失败后才切换到下一个源。下载完成后校验文件大小、文件头与 SHA-256。')
+        Text('模型优先从常用 GitHub 镜像分段下载；单个下载源失败时会重试并断点续传，连续失败后才切换到下一个源。下载完成后校验文件大小、文件头与 SHA-256')
           .fontSize(12)
           .lineHeight(18)
           .fontColor($r('app.color.text_secondary'))
           .width('100%')
-          .padding({ bottom: 16 })
+          .padding({ left: 16, right: 16, bottom: 16 })
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 8, bottom: 16 })
@@ -8311,11 +8311,12 @@ struct ImePanel {
         .backgroundColor($r('app.color.bg_surface'))
         .borderRadius(16)
 
-        Text('学习记录仅保存在输入法扩展沙箱内，不会上传；密码、验证码等私密输入不会参与学习。')
+        Text('学习记录仅保存在本机输入法共享沙箱内，不会上传；密码、验证码等私密输入不会参与学习')
           .fontSize(14)
           .lineHeight(21)
           .fontColor($r('app.color.text_secondary'))
           .width('100%')
+          .padding({ left: 16, right: 16 })
 
         if (this.confirmClearLearning) {
           Row({ space: 16 }) {
@@ -8377,14 +8378,15 @@ struct ImePanel {
             .fontColor($r('app.color.text_secondary'))
             .width('100%')
             .textAlign(TextAlign.Center)
+            .padding({ left: 16, right: 16 })
         }
 
-        Text('提示：清空后无法恢复，已选词习惯将回到模型默认排序。')
+        Text('提示：清空后无法恢复，已选词习惯将回到模型默认排序')
           .fontSize(12)
           .lineHeight(18)
           .fontColor($r('app.color.text_secondary'))
           .width('100%')
-          .padding({ bottom: 16 })
+          .padding({ left: 16, right: 16, bottom: 16 })
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 8, bottom: 16 })

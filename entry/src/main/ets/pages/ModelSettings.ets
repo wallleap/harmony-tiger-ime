@@ -5,6 +5,7 @@ import { redirectToOnboardingIfNeeded } from '../inputmethod/ImeSetup';
 import { ModelManager } from '../inputmethod/ModelManager';
 import { findScheme, normalizeSchemeId } from '../inputmethod/SchemeCatalog';
 import { SettingsStore } from '../inputmethod/SettingsStore';
+import { configDirectory, migrateLegacyStorage, resolveStorageRoot } from '../inputmethod/SharedStorage';
 import { DEFAULT_MODEL_VIEW, ModelView } from '../inputmethod/ImeTypes';
 
 const DOMAIN: number = 0x0001;
@@ -84,22 +85,16 @@ struct ModelSettings {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
-  private settingsStore(): SettingsStore {
-    if (this.store === undefined) {
-      this.store = new SettingsStore(`${this.uiContext().filesDir}/config`);
-    }
-    return this.store;
-  }
-
   aboutToAppear(): void {
     this.disposed = false;
-    this.loadSharedScheme();
     this.initImmersiveInsets();
-    this.initModelManager();
+    this.initSharedModelManager();
   }
 
   onPageShow(): void {
-    this.loadSharedScheme();
+    if (this.store !== undefined) {
+      this.loadSharedScheme();
+    }
     this.ensureImeSetup();
   }
 
@@ -118,8 +113,11 @@ struct ModelSettings {
   }
 
   private loadSharedScheme(): void {
+    if (this.store === undefined) {
+      return;
+    }
     try {
-      const settings = this.settingsStore().load();
+      const settings = this.store.load();
       const scheme = findScheme(normalizeSchemeId(settings.schemeId));
       this.schemeName = scheme.name;
       this.schemeSupportsSentence = scheme.hasSentence;
@@ -129,10 +127,19 @@ struct ModelSettings {
     }
   }
 
-  private initModelManager(): void {
+  private async initSharedModelManager(): Promise<void> {
     try {
       const context = this.uiContext();
-      const manager = new ModelManager(context.filesDir, (view: ModelView) => {
+      const storage = await resolveStorageRoot(context);
+      if (this.disposed) {
+        return;
+      }
+      if (storage.shared) {
+        migrateLegacyStorage(context.filesDir, storage.root, false);
+      }
+      this.store = new SettingsStore(configDirectory(storage.root));
+      this.loadSharedScheme();
+      const manager = new ModelManager(storage.root, (view: ModelView) => {
         if (!this.disposed) {
           this.model = view;
         }

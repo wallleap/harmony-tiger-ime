@@ -133,3 +133,23 @@ SVG 规范
 - 使用基本 SVG 图形和路径。保持背景透明，避免渐变、阴影、滤镜和嵌入位图。
 - 只输出一个完整、可独立使用的 <svg> 元素，包含 xmlns 属性。
 ```
+
+## 主应用设置中心图标清单
+
+主应用设置入口使用 32 vp 圆角底板与 20 vp 线性图标，底板和着色均使用
+`app.color.settings_*` 语义资源，并同时提供浅色与深色值。原有键盘图标直接复用，
+以下图标用于补齐设置分类：
+
+| 文件 | 用途 | 显示尺寸 |
+| --- | --- | --- |
+| `ic_scheme_line.svg` | 输入方案切换 | 20 vp |
+| `ic_shield_line.svg` | 权限管理 | 20 vp |
+| `ic_shield_check_line.svg` | 隐私说明 | 20 vp |
+| `ic_document_line.svg` | 隐私协议 | 20 vp |
+| `ic_book_line.svg` | 使用说明 | 20 vp |
+| `ic_message_line.svg` | 问题反馈 | 20 vp |
+| `ic_info_line.svg` | 关于寅虎输入法 | 20 vp |
+
+五个分组依次使用蓝、紫、橙、绿、蓝灰配色。所有图标保持
+`viewBox="0 0 24 24"`、1.75 描边、圆头与透明背景，页面中通过 `LineIcon` 显式
+指定尺寸、语义色和 `draggable(false)`。

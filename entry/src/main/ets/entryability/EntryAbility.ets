@@ -2,6 +2,11 @@ import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { checkImeSetup } from '../inputmethod/ImeSetup';
 import { requestClipboardPermissionWithGuide } from '../inputmethod/ClipboardPermission';
+import {
+  notifyPermissionStateChanged,
+  startPermissionStateMonitoring,
+  stopPermissionStateMonitoring
+} from '../inputmethod/PermissionRefresh';
 import { requestMicrophonePermissionWithGuide } from '../inputmethod/VoicePermission';
 
 export default class EntryAbility extends UIAbility {
@@ -12,8 +17,17 @@ export default class EntryAbility extends UIAbility {
   private windowStage: window.WindowStage | undefined = undefined;
 
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    startPermissionStateMonitoring();
     this.voicePermissionRequestPending = want.parameters?.voiceMicrophoneRequest === true;
     this.clipboardPermissionRequestPending = want.parameters?.clipboardPermissionRequest === true;
+  }
+
+  onForeground(): void {
+    notifyPermissionStateChanged();
+  }
+
+  onDestroy(): void {
+    stopPermissionStateMonitoring();
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {

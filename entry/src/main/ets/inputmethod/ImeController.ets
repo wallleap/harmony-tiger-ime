@@ -95,9 +95,12 @@ import {
 } from './ImeTypes';
 import { hasClipboardPermission } from './ClipboardPermission';
 import { ClipboardStore } from './ClipboardStore';
+import { LearningCommandStore } from './LearningStore';
 import { ModelManager } from './ModelManager';
 import { findScheme, ImeScheme, normalizeSchemeId, schemeName } from './SchemeCatalog';
 import { SettingsStore } from './SettingsStore';
+import { configDirectory, migrateLegacyStorage, resolveStorageRoot } from './SharedStorage';
+import { withBooleanSetting, withCommentOrder, withNumberSetting } from './SettingsMutations';
 import { VoiceAsr } from './VoiceAsr';
 import { hasMicrophonePermission } from './VoicePermission';
 import { VoiceSettingsStore } from './VoiceSettingsStore';
@@ -234,13 +237,13 @@ function enterActionLabel(enterKeyType: number): string {
 export class ImeController {
   private readonly context: InputMethodExtensionContext;
   private readonly coreDirectory: string;
-  private readonly modelsDirectory: string;
-  private readonly configDirectory: string;
-  private readonly learningDirectory: string;
+  private modelsDirectory: string;
+  private configDirectory: string;
+  private learningDirectory: string;
   private readonly tmpDirectory: string;
-  private readonly settingsStore: SettingsStore;
-  private readonly clipboardStore: ClipboardStore;
-  private readonly modelManager: ModelManager;
+  private settingsStore: SettingsStore;
+  private clipboardStore: ClipboardStore;
+  private modelManager: ModelManager;
 
   private handle: number = 0;
   private ready: boolean = false;
@@ -332,7 +335,7 @@ export class ImeController {
   private voicePermissionDeadline: number = 0;
   private voicePermissionAwaitingResult: boolean = false;
   private voiceKeyEntryPending: boolean = false;
-  private readonly voiceKeyStore: VoiceSettingsStore;
+  private voiceKeyStore: VoiceSettingsStore;
   private savedVoiceKey: string = '';
   private pastedVoiceKey: string = '';
   private voiceKeyClipboardReady: boolean = false;
@@ -589,8 +592,7 @@ export class ImeController {
     this.context = context;
     this.coreDirectory = `${context.filesDir}/core`;
     this.modelsDirectory = `${context.filesDir}/models`;
-    this.configDirectory = `${context.filesDir}/config`;
-    // 共享 data-group-id 获批后，将这里改为共享配置目录即可同时共享 Key 与语音热词。
+    this.configDirectory = configDirectory(context.filesDir);
     this.voiceKeyStore = new VoiceSettingsStore(this.configDirectory);
     this.learningDirectory = `${context.filesDir}/learning`;
     this.tmpDirectory = `${context.filesDir}/tmp`;
@@ -603,6 +605,36 @@ export class ImeController {
 
   onCreate(): void {
     this.destroyed = false;
+    resolveStorageRoot(this.context).then((storage) => {
+      if (this.destroyed) {
+        return;
+      }
+      if (storage.shared) {
+        migrateLegacyStorage(this.context.filesDir, storage.root, true);
+        this.configureStorage(storage.root);
+      }
+      this.startController();
+    }).catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'resolve shared storage failed: %{public}s', errorText(error));
+      if (!this.destroyed) {
+        this.startController();
+      }
+    });
+  }
+
+  private configureStorage(root: string): void {
+    this.modelsDirectory = `${root}/models`;
+    this.configDirectory = configDirectory(root);
+    this.learningDirectory = `${root}/learning`;
+    this.voiceKeyStore = new VoiceSettingsStore(this.configDirectory);
+    this.settingsStore = new SettingsStore(this.configDirectory);
+    this.clipboardStore = new ClipboardStore(this.configDirectory);
+    this.modelManager = new ModelManager(root, (view: ModelView) => {
+      AppStorage.setOrCreate(STORAGE_MODEL, view);
+    });
+  }
+
+  private startController(): void {
     this.ensureDirectories();
     this.settings = this.settingsStore.load();
     this.publishSettings();
@@ -1802,70 +1834,24 @@ export class ImeController {
     if (name === 'voiceLiveOutput' && this.voice !== null) {
       this.cancelVoice();
     }
-    const next = cloneSettings(this.settings);
-    if (name === 'shiftToggle') {
-      next.shiftToggle = value;
-    } else if (name === 'englishPunctuation') {
-      next.englishPunctuation = value;
-    } else if (name === 'commentPinyin') {
-      next.commentPinyin = value;
-    } else if (name === 'commentSplit') {
-      next.commentSplit = value;
-    } else if (name === 'commentUnicode') {
-      next.commentUnicode = value;
-    } else if (name === 'tempCommentPinyin') {
-      next.tempCommentPinyin = value;
-    } else if (name === 'tempCommentSplit') {
-      next.tempCommentSplit = value;
-    } else if (name === 'tempCommentFullCode') {
-      next.tempCommentFullCode = value;
-    } else if (name === 'tempCommentUnicode') {
-      next.tempCommentUnicode = value;
-    } else if (name === 'embedCode') {
-      next.embedCode = value;
-    } else if (name === 'voiceLiveOutput') {
-      next.voiceLiveOutput = value;
-    } else if (name === 'tabClear') {
-      next.tabClear = value;
-    } else if (name === 'clearOnNoCode') {
-      next.clearOnNoCode = value;
-    } else if (name === 'mixedInput') {
-      next.mixedInput = value;
-    } else if (name === 'autoCommit') {
-      next.autoCommit = value;
-    } else if (name === 'selfLearning') {
-      next.selfLearning = value;
-    } else if (name === 'clipboardCandidateDisplay') {
-      next.clipboardCandidateDisplay = value;
-    } else if (name === 'keySwipeUpEnabled') {
-      next.keySwipeUpEnabled = value;
-    } else if (name === 'keySwipeDownEnabled') {
-      next.keySwipeDownEnabled = value;
-    } else {
+    const next = withBooleanSetting(this.settings, name, value);
+    if (next === null) {
       return;
     }
     this.applySettings(next);
   }
 
   setCommentOrder(order: string[]): void {
-    const next = cloneSettings(this.settings);
-    next.commentOrder = order.slice();
-    this.applySettings(next);
+    this.applySettings(withCommentOrder(this.settings, false, order));
   }
 
   setTempCommentOrder(order: string[]): void {
-    const next = cloneSettings(this.settings);
-    next.tempCommentOrder = order.slice();
-    this.applySettings(next);
+    this.applySettings(withCommentOrder(this.settings, true, order));
   }
 
   setSettingNumber(name: string, value: number): void {
-    const next = cloneSettings(this.settings);
-    if (name === 'maxCodeLength') {
-      next.maxCodeLength = value;
-    } else if (name === 'pageSize') {
-      next.pageSize = value;
-    } else {
+    const next = withNumberSetting(this.settings, name, value);
+    if (next === null) {
       return;
     }
     this.applySettings(next);
@@ -2432,14 +2418,51 @@ export class ImeController {
   private syncSharedState(): void {
     try {
       const stored = this.settingsStore.loadIfExists();
-      if (stored !== null && this.handle > 0 &&
-        normalizeSchemeId(stored.schemeId) !== this.settings.schemeId) {
-        this.switchScheme(stored.schemeId);
+      if (stored !== null && JSON.stringify(stored) !== JSON.stringify(this.settings)) {
+        const schemeChanged = normalizeSchemeId(stored.schemeId) !== this.settings.schemeId;
+        if (schemeChanged && this.ready && this.handle > 0) {
+          if (this.switchScheme(stored.schemeId)) {
+            this.settings = normalizeSettings(stored);
+            this.publishSettings();
+            this.applyNativeSettings();
+          }
+        } else if (!schemeChanged || !this.ready || this.handle <= 0) {
+          this.settings = normalizeSettings(stored);
+          this.publishSettings();
+          this.applyNativeSettings();
+        }
       }
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'sync shared settings failed: %{public}s', errorText(error as Error));
     }
+    this.loadClipboardData();
+    this.loadSavedVoiceHotwords();
+    AppStorage.setOrCreate(STORAGE_VOICE_KEY_SAVED, this.voiceKeyStore.hasSavedKey());
     this.modelManager.syncFromDisk();
+    this.consumeLearningCommand();
+  }
+
+  private consumeLearningCommand(): void {
+    if (!this.ready || this.handle <= 0) {
+      return;
+    }
+    try {
+      const commands = new LearningCommandStore(this.configDirectory);
+      const command = commands.load();
+      if (!command.clearPending) {
+        return;
+      }
+      if (nativeClearLearning(this.handle)) {
+        commands.save({
+          clearPending: false,
+          requestedAt: command.requestedAt,
+          completedAt: Date.now()
+        });
+        this.refreshStatus();
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'clear learning command failed: %{public}s', errorText(error as Error));
+    }
   }
 
   private publishSettings(): void {
@@ -2695,8 +2718,14 @@ export class ImeController {
     const fullAccess = mode === inputMethodEngine.SecurityMode.FULL;
     AppStorage.setOrCreate(STORAGE_SECURITY_FULL, fullAccess);
     this.modelManager.setFullAccess(fullAccess);
-    if (!fullAccess) {
+    if (fullAccess) {
+      this.updateCandidateVisibility();
+      this.ensureFloatingToolbarVisible();
+    } else {
       this.cancelVoice();
+      this.hideFloatingToolbar().catch((error: Error) => {
+        hilog.warn(DOMAIN, TAG, 'hide floating toolbar for basic mode failed: %{public}s', errorText(error));
+      });
     }
   }
 

@@ -1,6 +1,7 @@
-import { abilityAccessCtrl, bundleManager, common, Permissions } from '@kit.AbilityKit';
+import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { preferences } from '@kit.ArkData';
+import { hasPermissionGranted } from './PermissionState';
 
 export const MICROPHONE_PERMISSION: Permissions = 'ohos.permission.MICROPHONE';
 
@@ -30,15 +31,7 @@ function permissionResult(granted: boolean, dialogShown: boolean, settingsGuideU
 }
 
 export function hasMicrophonePermission(): boolean {
-  try {
-    const info = bundleManager.getBundleInfoForSelfSync(
-      bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
-    return abilityAccessCtrl.createAtManager().checkAccessTokenSync(
-      info.appInfo.accessTokenId, MICROPHONE_PERMISSION) ===
-      abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
-  } catch (_error) {
-    return false;
-  }
+  return hasPermissionGranted(MICROPHONE_PERMISSION);
 }
 
 function hasPrimaryRequestBeenMade(context: common.UIAbilityContext): boolean {

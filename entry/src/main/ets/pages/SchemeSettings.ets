@@ -8,6 +8,7 @@ import {
   normalizeSchemeId
 } from '../inputmethod/SchemeCatalog';
 import { SettingsStore } from '../inputmethod/SettingsStore';
+import { openSharedSettings } from '../inputmethod/SharedStorage';
 
 const HEADER_CONTENT_HEIGHT: number = 56;
 const HEADER_CONTROL_SIZE: number = 44;
@@ -32,20 +33,15 @@ struct SchemeSettings {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
-  private settingsStore(): SettingsStore {
-    if (this.store === undefined) {
-      this.store = new SettingsStore(`${this.uiContext().filesDir}/config`);
-    }
-    return this.store;
-  }
-
   aboutToAppear(): void {
-    this.loadCurrentScheme();
+    this.prepareStore();
     this.initImmersiveInsets();
   }
 
   onPageShow(): void {
-    this.loadCurrentScheme();
+    if (this.store !== undefined) {
+      this.loadCurrentScheme();
+    }
     this.ensureImeSetup();
   }
 
@@ -60,10 +56,22 @@ struct SchemeSettings {
   }
 
   private loadCurrentScheme(): void {
+    if (this.store === undefined) {
+      return;
+    }
     try {
-      this.currentSchemeId = normalizeSchemeId(this.settingsStore().load().schemeId);
+      this.currentSchemeId = normalizeSchemeId(this.store.load().schemeId);
     } catch (_error) {
       this.currentSchemeId = DEFAULT_SCHEME_ID;
+    }
+  }
+
+  private async prepareStore(): Promise<void> {
+    try {
+      this.store = await openSharedSettings(this.uiContext());
+      this.loadCurrentScheme();
+    } catch (_error) {
+      this.showToast('输入方案设置读取失败');
     }
   }
 
@@ -72,8 +80,12 @@ struct SchemeSettings {
       this.showToast(`当前已是${scheme.name}`);
       return;
     }
+    if (this.store === undefined) {
+      this.showToast('输入方案设置尚未就绪');
+      return;
+    }
     try {
-      const store = this.settingsStore();
+      const store = this.store;
       const next = store.load();
       next.schemeId = scheme.id;
       store.save(next);
@@ -264,7 +276,7 @@ struct SchemeSettings {
             }
             .width('100%')
 
-            Text('切换后写入共享设置，输入法会在下一次弹出键盘时自动切换。各方案使用独立的用户词与学习记录。')
+            Text('切换后写入共享设置，输入法会在下一次弹出键盘时自动切换。各方案使用独立的用户词与学习记录')
               .fontSize(12)
               .lineHeight(18)
               .fontColor($r('app.color.text_secondary'))

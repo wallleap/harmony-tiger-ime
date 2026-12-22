@@ -1,6 +1,7 @@
-import { abilityAccessCtrl, bundleManager, common, Permissions } from '@kit.AbilityKit';
+import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { preferences } from '@kit.ArkData';
+import { hasPermissionGranted } from './PermissionState';
 
 export const READ_PASTEBOARD_PERMISSION: Permissions = 'ohos.permission.READ_PASTEBOARD';
 
@@ -30,15 +31,7 @@ function permissionResult(granted: boolean, dialogShown: boolean, settingsGuideU
 }
 
 export function hasClipboardPermission(): boolean {
-  try {
-    const info = bundleManager.getBundleInfoForSelfSync(
-      bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
-    return abilityAccessCtrl.createAtManager().checkAccessTokenSync(
-      info.appInfo.accessTokenId, READ_PASTEBOARD_PERMISSION) ===
-      abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
-  } catch (_error) {
-    return false;
-  }
+  return hasPermissionGranted(READ_PASTEBOARD_PERMISSION);
 }
 
 function hasPrimaryRequestBeenMade(context: common.UIAbilityContext): boolean {
