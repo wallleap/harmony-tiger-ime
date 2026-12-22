@@ -78,6 +78,10 @@ const KEYBOARD_BAR_GRID_GAP = 6;
 const KEYBOARD_GRID_BOTTOM_GAP = 7;
 const SYMBOL_GRID_TOP_GAP = 9;
 const KEYBOARD_BAR_HEIGHT = 51;
+const VOICE_KEY_FEEDBACK_ICON_DELAY_MS = 20;
+const VOICE_KEY_FEEDBACK_EXPAND_DELAY_MS = 140;
+const VOICE_KEY_FEEDBACK_SUCCESS_DURATION_MS = 1800;
+const VOICE_KEY_FEEDBACK_ERROR_DURATION_MS = 2600;
 const EMOJI_HEADER_HEIGHT = 44;
 const EMOJI_CATEGORY_HEIGHT = 42;
 const EMOJI_ROWS = 4;
@@ -1233,6 +1237,10 @@ struct ImePanel {
   @State voiceKeyMessage: string = '';
   @State voiceKeyEditing: boolean = false;
   @State voiceKeySaving: boolean = false;
+  @State voiceKeyFeedbackKind: string = '';
+  @State voiceKeyFeedbackDetail: string = '';
+  @State voiceKeyFeedbackExpanded: boolean = false;
+  @State voiceKeyFeedbackIconScale: number = 0.35;
   @State voiceKeyGuideVisible: boolean = false;
   @State voiceHotwordsDraft: string = '';
   @State voiceHotwordsMessage: string = '';
@@ -1265,6 +1273,10 @@ struct ImePanel {
   private settingsToolReturn: boolean = false;
   private panelNoticeTimer: number = -1;
   private voiceWaveTimer: number = -1;
+  private voiceKeyFeedbackIconTimer: number = -1;
+  private voiceKeyFeedbackExpandTimer: number = -1;
+  private voiceKeyFeedbackDismissTimer: number = -1;
+  private voiceKeyReturnToKeyboard: boolean = false;
   private skinFiles: Set<string> = new Set<string>();
   private darkModeListener?: mediaquery.MediaQueryListener;
   private readonly onDarkModeChanged = (result: mediaquery.MediaQueryResult): void => {
@@ -1310,6 +1322,7 @@ struct ImePanel {
       clearTimeout(this.panelNoticeTimer);
       this.panelNoticeTimer = -1;
     }
+    this.cancelVoiceKeyFeedback();
     this.cancelModelReadyAnimation();
     this.stopVoiceWaveTimer();
     this.resetCommentDrag();
@@ -1735,7 +1748,9 @@ struct ImePanel {
   }
 
   onInputSessionChanged(): void {
+    this.cancelVoiceKeyFeedback();
     this.voiceKeyEditing = false;
+    this.voiceKeyReturnToKeyboard = false;
     this.voiceKeyGuideVisible = false;
     this.voiceHotwordsEditing = false;
     this.voiceHotwordsDraft = '';
@@ -1800,7 +1815,7 @@ struct ImePanel {
 
   onVoiceKeyEntryRequested(): void {
     if (!this.voiceKeyEditing && !this.voiceKeySaving && !this.voiceHotwordsEditing) {
-      this.beginVoiceKeyEntry();
+      this.beginVoiceKeyEntry(true);
     }
   }
 
@@ -3587,10 +3602,7 @@ struct ImePanel {
       if (this.voiceKeySaving) {
         return;
       }
-      this.controller()?.setLocalTextTarget(null);
-      this.voiceKeyEditing = false;
-      this.voiceKeyDraft = '';
-      this.voiceKeyMessage = '';
+      this.closeVoiceKeyEntry();
       return;
     }
     if (this.voiceHotwordsEditing) {
@@ -3619,20 +3631,26 @@ struct ImePanel {
     }
   }
 
-  private beginVoiceKeyEntry(): void {
+  private beginVoiceKeyEntry(returnToKeyboard: boolean = false): void {
     this.clearActiveClipboardCandidate();
+    this.cancelVoiceKeyFeedback();
     this.voiceKeyEditing = true;
     this.voiceKeySaving = false;
+    this.voiceKeyReturnToKeyboard = returnToKeyboard;
     this.voiceKeyDraft = '';
     this.voiceKeyMessage = '';
     const target = new PhraseTextTarget(
       (text: string): void => {
         if (!this.voiceKeySaving) {
+          this.cancelVoiceKeyFeedback();
+          this.voiceKeyMessage = '';
           this.voiceKeyDraft += text;
         }
       },
       (count: number): void => {
         if (!this.voiceKeySaving) {
+          this.cancelVoiceKeyFeedback();
+          this.voiceKeyMessage = '';
           this.voiceKeyDraft = this.dropLastCharacters(this.voiceKeyDraft, count);
         }
       },
@@ -3649,27 +3667,28 @@ struct ImePanel {
     if (this.voiceKeySaving) {
       return;
     }
+    this.cancelVoiceKeyFeedback();
     const key = value.trim();
     if (key.length === 0) {
-      this.voiceKeyMessage = '请先粘贴或输入 API Key';
+      this.showVoiceKeyFailure('请先粘贴或输入 API Key');
       return;
     }
     const controller = this.controller();
     if (controller === null) {
-      this.voiceKeyMessage = '输入法尚未就绪，请稍后重试';
+      this.showVoiceKeyFailure('输入法尚未就绪，请稍后重试');
       return;
     }
     this.voiceKeySaving = true;
-    this.voiceKeyMessage = '正在加密保存…';
+    this.voiceKeyMessage = '正在验证并加密保存…';
     try {
       await controller.saveVoiceApiKey(key);
-      controller.setLocalTextTarget(null);
       this.voiceKeyDraft = '';
-      this.voiceKeyMessage = '已加密保存在输入法沙箱';
-      this.voiceKeyEditing = false;
+      this.voiceKeyMessage = '';
+      this.showVoiceKeyFeedback('success', '');
     } catch (error) {
       const detail = (error as Error).message;
-      this.voiceKeyMessage = typeof detail === 'string' && detail.length > 0 ? detail : '保存失败，请重试';
+      this.showVoiceKeyFailure(typeof detail === 'string' && detail.length > 0
+        ? detail : '保存失败，请重试');
     } finally {
       this.voiceKeySaving = false;
     }
@@ -3679,8 +3698,9 @@ struct ImePanel {
     if (this.voiceKeySaving) {
       return;
     }
+    this.cancelVoiceKeyFeedback();
     if (result !== PasteButtonOnClickResult.SUCCESS) {
-      this.voiceKeyMessage = '无法读取剪贴板';
+      this.showVoiceKeyFailure('无法读取剪贴板');
       return;
     }
     try {
@@ -3690,11 +3710,91 @@ struct ImePanel {
         this.voiceKeyMessage = '';
         this.saveVoiceKeyValue(key);
       } else {
-        this.voiceKeyMessage = '剪贴板中没有文字';
+        this.showVoiceKeyFailure('剪贴板中没有文字');
       }
     } catch (_error) {
-      this.voiceKeyMessage = '无法读取剪贴板';
+      this.showVoiceKeyFailure('无法读取剪贴板');
     }
+  }
+
+  private cancelVoiceKeyEntry(): void {
+    if (this.voiceKeySaving) {
+      return;
+    }
+    this.closeVoiceKeyEntry();
+  }
+
+  private closeVoiceKeyEntry(): void {
+    const shouldReturnToKeyboard = this.voiceKeyReturnToKeyboard;
+    this.cancelVoiceKeyFeedback();
+    this.controller()?.setLocalTextTarget(null);
+    this.voiceKeyEditing = false;
+    this.voiceKeySaving = false;
+    this.voiceKeyDraft = '';
+    this.voiceKeyMessage = '';
+    this.voiceKeyReturnToKeyboard = false;
+    if (shouldReturnToKeyboard) {
+      this.controller()?.backPanelView();
+    }
+  }
+
+  private cancelVoiceKeyFeedback(): void {
+    if (this.voiceKeyFeedbackIconTimer >= 0) {
+      clearTimeout(this.voiceKeyFeedbackIconTimer);
+      this.voiceKeyFeedbackIconTimer = -1;
+    }
+    if (this.voiceKeyFeedbackExpandTimer >= 0) {
+      clearTimeout(this.voiceKeyFeedbackExpandTimer);
+      this.voiceKeyFeedbackExpandTimer = -1;
+    }
+    if (this.voiceKeyFeedbackDismissTimer >= 0) {
+      clearTimeout(this.voiceKeyFeedbackDismissTimer);
+      this.voiceKeyFeedbackDismissTimer = -1;
+    }
+    this.voiceKeyFeedbackKind = '';
+    this.voiceKeyFeedbackDetail = '';
+    this.voiceKeyFeedbackExpanded = false;
+    this.voiceKeyFeedbackIconScale = 0.35;
+  }
+
+  private showVoiceKeyFailure(detail: string): void {
+    this.voiceKeyMessage = '';
+    this.showVoiceKeyFeedback('error', detail);
+  }
+
+  private showVoiceKeyFeedback(kind: string, detail: string): void {
+    this.cancelVoiceKeyFeedback();
+    this.voiceKeyFeedbackKind = kind;
+    this.voiceKeyFeedbackDetail = detail;
+    this.voiceKeyFeedbackExpanded = false;
+    this.voiceKeyFeedbackIconScale = 0.35;
+    this.voiceKeyFeedbackIconTimer = setTimeout(() => {
+      this.voiceKeyFeedbackIconTimer = -1;
+      if (this.voiceKeyFeedbackKind !== kind) {
+        return;
+      }
+      this.voiceKeyFeedbackIconScale = 1;
+    }, VOICE_KEY_FEEDBACK_ICON_DELAY_MS);
+    this.voiceKeyFeedbackExpandTimer = setTimeout(() => {
+      this.voiceKeyFeedbackExpandTimer = -1;
+      if (this.voiceKeyFeedbackKind !== kind) {
+        return;
+      }
+      this.voiceKeyFeedbackExpanded = true;
+    }, VOICE_KEY_FEEDBACK_EXPAND_DELAY_MS);
+    this.voiceKeyFeedbackDismissTimer = setTimeout(() => {
+      this.voiceKeyFeedbackDismissTimer = -1;
+      if (this.voiceKeyFeedbackKind !== kind) {
+        return;
+      }
+      if (kind === 'success') {
+        this.closeVoiceKeyEntry();
+      } else {
+        this.cancelVoiceKeyFeedback();
+      }
+    }, kind === 'success'
+      ? VOICE_KEY_FEEDBACK_SUCCESS_DURATION_MS
+      : VOICE_KEY_FEEDBACK_ERROR_DURATION_MS);
   }
 
   private beginVoiceHotwordsEntry(): void {
@@ -3914,39 +4014,43 @@ struct ImePanel {
   @Builder
   VoiceKeyEntryView() {
     Column() {
-      Row({ space: 12 }) {
-        Text('获取 Key ›')
-          .fontSize(14)
-          .fontColor($r('app.color.brand_primary'))
-          .onClick(() => { this.voiceKeyGuideVisible = true; })
-        Text(this.voiceKeyMessage.length > 0 ? this.voiceKeyMessage :
-          (this.voiceKeyDraft.length > 0 ? '已输入 ' + this.voiceKeyDraft.length + ' 字符' : '粘贴或输入 Key'))
-          .fontSize(14)
-          .fontColor($r('app.color.text_primary'))
-          .layoutWeight(1)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        PasteButton({
-          text: PasteDescription.PASTE,
-          buttonType: ButtonType.Capsule
-        })
-          .fontSize(13)
-          .fontColor($r('app.color.brand_primary'))
-          .backgroundColor($r('app.color.bg_surface'))
-          .height(30)
-          .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => this.pasteVoiceKey(result))
-        Text('取消')
-          .fontColor($r('app.color.text_secondary'))
-          .opacity(this.voiceKeySaving ? 0.4 : 1)
-          .onClick(() => this.goBack())
-        Text(this.voiceKeySaving ? '保存中' : '保存')
-          .fontColor($r('app.color.brand_primary'))
-          .opacity(this.voiceKeySaving ? 0.4 : 1)
-          .onClick(() => this.saveVoiceKeyEntry())
+      if (this.voiceKeyFeedbackKind.length > 0) {
+        this.VoiceKeyFeedbackBar()
+      } else {
+        Row({ space: 12 }) {
+          Text('获取 Key ›')
+            .fontSize(14)
+            .fontColor($r('app.color.brand_primary'))
+            .onClick(() => { this.voiceKeyGuideVisible = true; })
+          Text(this.voiceKeyMessage.length > 0 ? this.voiceKeyMessage :
+            (this.voiceKeyDraft.length > 0 ? '已输入 ' + this.voiceKeyDraft.length + ' 字符' : '粘贴或输入 Key'))
+            .fontSize(14)
+            .fontColor($r('app.color.text_primary'))
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          PasteButton({
+            text: PasteDescription.PASTE,
+            buttonType: ButtonType.Capsule
+          })
+            .fontSize(13)
+            .fontColor($r('app.color.brand_primary'))
+            .backgroundColor($r('app.color.bg_surface'))
+            .height(30)
+            .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => this.pasteVoiceKey(result))
+          Text('取消')
+            .fontColor($r('app.color.text_secondary'))
+            .opacity(this.voiceKeySaving ? 0.4 : 1)
+            .onClick(() => this.cancelVoiceKeyEntry())
+          Text(this.voiceKeySaving ? '保存中' : '保存')
+            .fontColor($r('app.color.brand_primary'))
+            .opacity(this.voiceKeySaving ? 0.4 : 1)
+            .onClick(() => this.saveVoiceKeyEntry())
+        }
+        .width('100%')
+        .height(KEYBOARD_BAR_HEIGHT)
+        .padding({ left: 12, right: 12 })
       }
-      .width('100%')
-      .height(KEYBOARD_BAR_HEIGHT)
-      .padding({ left: 12, right: 12 })
       if (this.symbolPanelMode) {
         this.SymbolPanel()
       } else if (this.symbolMode) {
@@ -3960,6 +4064,76 @@ struct ImePanel {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.keyboard_deck'))
+  }
+
+  @Builder
+  VoiceKeyFeedbackBar() {
+    Row() {
+      Row({ space: 10 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          KeyboardIcon({
+            icon: this.voiceKeyFeedbackKind === 'success'
+              ? $r('app.media.ic_check_line') : $r('app.media.ic_alert_circle_line'),
+            tint: $r('app.color.text_inverse'),
+            iconSize: 22
+          })
+        }
+        .width(32)
+        .height(32)
+        .borderRadius(16)
+        .backgroundColor(this.voiceKeyFeedbackKind === 'success'
+          ? $r('app.color.success_primary') : $r('app.color.text_danger'))
+        .scale({ x: this.voiceKeyFeedbackIconScale, y: this.voiceKeyFeedbackIconScale })
+        .animation({ duration: 220, curve: Curve.EaseOut })
+
+        if (this.voiceKeyFeedbackKind === 'error') {
+          Column({ space: 1 }) {
+            Text('API Key 保存失败')
+              .fontSize(13)
+              .lineHeight(18)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_inverse'))
+              .maxLines(1)
+            Text(this.voiceKeyFeedbackDetail)
+              .fontSize(11)
+              .lineHeight(15)
+              .fontColor($r('app.color.text_inverse'))
+              .opacity(0.92)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+          .opacity(this.voiceKeyFeedbackExpanded ? 1 : 0)
+          .translate({ x: this.voiceKeyFeedbackExpanded ? 0 : -8 })
+          .animation({ duration: 220, delay: 80, curve: Curve.EaseOut })
+        } else {
+          Text('API Key 保存成功并生效')
+            .fontSize(14)
+            .lineHeight(20)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_inverse'))
+            .maxLines(1)
+            .opacity(this.voiceKeyFeedbackExpanded ? 1 : 0)
+            .translate({ x: this.voiceKeyFeedbackExpanded ? 0 : -8 })
+            .animation({ duration: 220, delay: 80, curve: Curve.EaseOut })
+        }
+      }
+      .width(this.voiceKeyFeedbackExpanded ? '100%' : '40vp')
+      .height(40)
+      .padding({ left: 4, right: this.voiceKeyFeedbackExpanded ? 16 : 4 })
+      .borderRadius(20)
+      .backgroundColor(this.voiceKeyFeedbackKind === 'success'
+        ? $r('app.color.success_primary') : $r('app.color.text_danger'))
+      .clip(true)
+      .animation({ duration: 280, curve: Curve.EaseOut })
+    }
+    .width('100%')
+    .height(KEYBOARD_BAR_HEIGHT)
+    .padding({ left: 12, right: 12 })
+    .alignItems(VerticalAlign.Center)
+    .accessibilityText(this.voiceKeyFeedbackKind === 'success'
+      ? 'API Key 保存成功并生效' : 'API Key 保存失败，' + this.voiceKeyFeedbackDetail)
   }
 
   @Builder

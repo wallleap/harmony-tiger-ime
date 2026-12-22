@@ -101,7 +101,7 @@ import { findScheme, ImeScheme, normalizeSchemeId, schemeName } from './SchemeCa
 import { SettingsStore } from './SettingsStore';
 import { configDirectory, migrateLegacyStorage, resolveStorageRoot } from './SharedStorage';
 import { withBooleanSetting, withCommentOrder, withNumberSetting } from './SettingsMutations';
-import { VoiceAsr } from './VoiceAsr';
+import { validateVoiceApiKeyConnection, VoiceAsr } from './VoiceAsr';
 import { hasMicrophonePermission } from './VoicePermission';
 import { VoiceSettingsStore } from './VoiceSettingsStore';
 
@@ -2771,6 +2771,15 @@ export class ImeController {
 
   async saveVoiceApiKey(key: string): Promise<void> {
     const value = key.trim();
+    if (value.length > 0) {
+      try {
+        await validateVoiceApiKeyConnection(value);
+      } catch (error) {
+        const detail = errorText(error as Error);
+        hilog.warn(DOMAIN, TAG, 'validateVoiceApiKey failed: %{public}s', detail);
+        throw new Error(detail);
+      }
+    }
     try {
       await this.voiceKeyStore.save(value);
     } catch (error) {

@@ -7,6 +7,7 @@ import {
 } from '../inputmethod/PermissionRefresh';
 import { hasMicrophonePermission, requestMicrophonePermissionWithGuide } from '../inputmethod/VoicePermission';
 import { VOICE_HOTWORD_LIMIT, VoiceSettingsStore } from '../inputmethod/VoiceSettingsStore';
+import { validateVoiceApiKeyConnection } from '../inputmethod/VoiceAsr';
 import { withBooleanSetting } from '../inputmethod/SettingsMutations';
 import { SettingsStore } from '../inputmethod/SettingsStore';
 import { configDirectory, openSharedSettings, resolveStorageRoot } from '../inputmethod/SharedStorage';
@@ -137,12 +138,13 @@ struct VoiceSettings {
       return;
     }
     this.keySaving = true;
-    this.keyMessage = '正在保存…';
+    this.keyMessage = '正在连接语音服务验证 Key…';
     try {
+      await validateVoiceApiKeyConnection(value);
       await this.voice.save(value);
       this.keySaved = this.voice.hasSavedKey();
       this.keyDraft = '';
-      this.keyMessage = 'API Key 已保存';
+      this.keyMessage = 'API Key 验证通过并已保存';
     } catch (error) {
       const detail = (error as Error).message;
       this.keyMessage = typeof detail === 'string' && detail.length > 0 ? detail : 'API Key 保存失败';
