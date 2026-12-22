@@ -548,6 +548,15 @@ napi_value DecodeSentence(napi_env env, napi_callback_info info) {
     });
 }
 
+napi_value SentenceDecodePending(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 1);
+        napi_value result = nullptr;
+        napi_get_boolean(env, sentenceDecodePending(handleValue(env, args[0])), &result);
+        return result;
+    });
+}
+
 napi_value RequestSentenceDecode(napi_env env, napi_callback_info info) {
     return guard(env, [&]() {
         const auto args = getArgs(env, info, 1);
@@ -861,6 +870,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "setCompositionRaw", nullptr, SetCompositionRaw, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setCompositionGroups", nullptr, SetCompositionGroups, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "decodeSentence", nullptr, DecodeSentence, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "sentenceDecodePending", nullptr, SentenceDecodePending, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "requestSentenceDecode", nullptr, RequestSentenceDecode, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setSentenceDecodeListener", nullptr, SetSentenceDecodeListener, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getSnapshot", nullptr, GetSnapshot, nullptr, nullptr, nullptr, napi_default, nullptr },

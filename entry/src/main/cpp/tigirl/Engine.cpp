@@ -788,6 +788,7 @@ Snapshot Engine::snapshot() {
         for (const auto& candidate : result.allCandidates) {
             text(candidate.display);
             text(candidate.commit);
+            text(candidate.annotation);
         }
         result.version = hash & 0xFFFFFFFFFFFFULL;
     };

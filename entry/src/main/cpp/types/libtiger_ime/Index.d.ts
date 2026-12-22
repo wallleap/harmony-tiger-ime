@@ -117,6 +117,7 @@ export const setChinese: (handle: number, chinese: boolean) => KeyOutcome;
 export const setCompositionRaw: (handle: number, raw: string) => boolean;
 export const setCompositionGroups: (handle: number, groups: string[]) => boolean;
 export const decodeSentence: (handle: number) => boolean;
+export const sentenceDecodePending: (handle: number) => boolean;
 export const requestSentenceDecode: (handle: number) => number;
 export const setSentenceDecodeListener: (
   handle: number,

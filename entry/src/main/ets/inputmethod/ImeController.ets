@@ -26,6 +26,7 @@ import {
   processLetterGroup as nativeProcessLetterGroup,
   requestSentenceDecode as nativeRequestSentenceDecode,
   selectCandidateChecked as nativeSelectCandidateChecked,
+  sentenceDecodePending as nativeSentenceDecodePending,
   setChinese as nativeSetChinese,
   setCompositionGroups as nativeSetCompositionGroups,
   setCompositionRaw as nativeSetCompositionRaw,
@@ -274,7 +275,10 @@ function toCandidateViews(source: CandidateView[]): CandidateView[] {
   return candidates;
 }
 
-function toSnapshotView(data: NativeSnapshotData): SnapshotView {
+function toSnapshotView(data: NativeSnapshotData, previous: SnapshotView | null): SnapshotView {
+  const reusable = previous !== null && data.version !== 0 && data.version === previous.version &&
+    data.raw === previous.raw && data.mode === previous.mode;
+  const prior = previous as SnapshotView;
   return {
     chinese: data.chinese,
     mode: data.mode,
@@ -286,9 +290,10 @@ function toSnapshotView(data: NativeSnapshotData): SnapshotView {
     version: data.version,
     sentenceDecodePending: data.sentenceDecodePending,
     compositionCursor: data.raw.length,
-    compositionGroups: data.compositionGroups === undefined ? [] : data.compositionGroups.slice(),
-    candidates: toCandidateViews(data.candidates),
-    allCandidates: toCandidateViews(data.allCandidates)
+    compositionGroups: reusable ? prior.compositionGroups :
+      (data.compositionGroups === undefined ? [] : data.compositionGroups.slice()),
+    candidates: reusable ? prior.candidates : toCandidateViews(data.candidates),
+    allCandidates: reusable ? prior.allCandidates : toCandidateViews(data.allCandidates)
   };
 }
 
@@ -3927,7 +3932,7 @@ export class ImeController {
       return 0;
     }
     try {
-      if (getSnapshot(this.handle).sentenceDecodePending) {
+      if (nativeSentenceDecodePending(this.handle)) {
         return nativeRequestSentenceDecode(this.handle);
       }
     } catch (error) {
@@ -3945,7 +3950,7 @@ export class ImeController {
       return false;
     }
     try {
-      return getSnapshot(this.handle).sentenceDecodePending;
+      return nativeSentenceDecodePending(this.handle);
     } catch (_error) {
       return false;
     }
@@ -3974,7 +3979,7 @@ export class ImeController {
       return;
     }
     try {
-      if (getSnapshot(this.handle).sentenceDecodePending) {
+      if (nativeSentenceDecodePending(this.handle)) {
         decodeSentence(this.handle);
       }
     } catch (error) {
@@ -4021,7 +4026,7 @@ export class ImeController {
     try {
       queuedOutcomeTotal = this.flushNativeActions();
       if (this.queuedNativeActions.length === 0) {
-        if (!applied && getSnapshot(this.handle).sentenceDecodePending) {
+        if (!applied && nativeSentenceDecodePending(this.handle)) {
           decodeSentence(this.handle);
         }
         this.ensureSentenceDecodedAsync();
@@ -4137,7 +4142,7 @@ export class ImeController {
     try {
       const data = getSnapshot(this.handle);
       const conversionStart = this.activePerformanceRequest !== null ? performanceNanos() : 0;
-      const view = toSnapshotView(data);
+      const view = toSnapshotView(data, this.snapshot);
       if (this.activePerformanceRequest !== null) {
         this.activePerformanceRequest.snapshotViewMicros += elapsedMicros(conversionStart);
         this.activePerformanceRequest.snapshotReads++;

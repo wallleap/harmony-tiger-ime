@@ -82,7 +82,7 @@
 
 ### 09　降低快照传输
 
-- [ ] 检查 ime_bridge.cpp、napi_init.cpp、ImeController.ets 是否为判断 pending 就创建整份快照。先拆轻量状态查询，再按版本复用未变的候选和注释。
+- [x] 检查 ime_bridge.cpp、napi_init.cpp、ImeController.ets 是否为判断 pending 就创建整份快照。先拆轻量状态查询，再按版本复用未变的候选和注释。
 - **验收与回退** 比较每键跨层调用及传输条数。切换注释、方案、焦点后无旧数据，保留全快照回退。
 
 ### 10　长句内存控制

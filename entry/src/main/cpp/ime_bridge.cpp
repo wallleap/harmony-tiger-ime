@@ -886,6 +886,13 @@ bool decodeSentence(std::intptr_t handle) {
     return applied;
 }
 
+bool sentenceDecodePending(std::intptr_t handle) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    return !session->destroyed.load(std::memory_order_acquire) &&
+        session->engine && session->engine->sentenceDecodePending();
+}
+
 std::uint64_t requestSentenceDecode(std::intptr_t handle) {
     auto session = findSession(handle);
     std::lock_guard<std::mutex> lock(session->mutex);

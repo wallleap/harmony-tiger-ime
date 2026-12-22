@@ -108,6 +108,7 @@ KeyOutcome setChinese(std::intptr_t handle, bool chinese);
 bool setCompositionRaw(std::intptr_t handle, const std::u16string& raw);
 bool setCompositionGroups(std::intptr_t handle, const std::vector<std::u16string>& groups);
 bool decodeSentence(std::intptr_t handle);
+bool sentenceDecodePending(std::intptr_t handle);
 // Queue the latest background decode. No more than one request is retained
 // while another request is running.
 // Returns the queued request sequence, or zero when no decode is pending.

@@ -1383,6 +1383,10 @@ void testBridgeBackgroundDecode(const std::filesystem::path& directory) {
     const auto displayed = tigerime::snapshot(checkedHandle);
     require(displayed.version != 0 && !displayed.allCandidates.empty(),
         "checked selection snapshot exposes a version");
+    require(!tigerime::sentenceDecodePending(checkedHandle),
+        "lightweight pending query reports a settled decode");
+    require(tigerime::snapshot(checkedHandle).version == displayed.version,
+        "unchanged snapshot keeps a stable version");
     const auto displayedCommit = displayed.allCandidates.front().commit;
     const auto wrongVersion = tigerime::selectCandidateChecked(
         checkedHandle, 0, displayed.version + 1, displayedCommit);
@@ -1396,6 +1400,8 @@ void testBridgeBackgroundDecode(const std::filesystem::path& directory) {
     const auto edited = tigerime::snapshot(checkedHandle);
     require(edited.version != displayed.version,
         "candidate version changes after an edit");
+    require(tigerime::sentenceDecodePending(checkedHandle),
+        "lightweight pending query reports a stale result");
     tigerime::cancel(checkedHandle);
     for (const int key : {'A', 'B', 'C', 'D'}) {
         sendBridgeKeyWithoutDecode(checkedHandle, key);
