@@ -6997,6 +6997,12 @@ struct ImePanel {
         .backgroundColor($r('app.color.bg_control'))
         .borderRadius(KEY_RADIUS)
         .clip(true)
+        .shadow({
+          radius: this.getUIContext().vp2px(1.5),
+          color: $r('app.color.keyboard_key_shadow'),
+          offsetX: 0,
+          offsetY: this.getUIContext().vp2px(1.25)
+        })
         .scrollable(ScrollDirection.Vertical)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.None)
@@ -7048,6 +7054,12 @@ struct ImePanel {
         .backgroundColor($r('app.color.bg_control'))
         .borderRadius(KEY_RADIUS)
         .clip(true)
+        .shadow({
+          radius: this.getUIContext().vp2px(1.5),
+          color: $r('app.color.keyboard_key_shadow'),
+          offsetX: 0,
+          offsetY: this.getUIContext().vp2px(1.25)
+        })
         .scrollable(ScrollDirection.Vertical)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.None)
@@ -7389,6 +7401,12 @@ struct ImePanel {
         .backgroundColor($r('app.color.bg_control'))
         .borderRadius(KEY_RADIUS)
         .clip(true)
+        .shadow({
+          radius: this.getUIContext().vp2px(1.5),
+          color: $r('app.color.keyboard_key_shadow'),
+          offsetX: 0,
+          offsetY: this.getUIContext().vp2px(1.25)
+        })
         .scrollable(ScrollDirection.Vertical)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.None)
