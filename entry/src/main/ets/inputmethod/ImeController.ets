@@ -1315,7 +1315,7 @@ export class ImeController {
     }
     const cursorBefore = this.readEditorCursorIndex();
     const deletedText = composing ? '' : this.readLastCharacterBeforeCursor();
-    this.pressMappedKey(8, false, false, false, '', false);
+    this.pressMappedKey(8, false, false, false, '', false, false);
     if (deletedText.length > 0) {
       const cursorAfter = Math.max(0, cursorBefore - deletedText.length);
       if (this.deleteRunActive) {
@@ -3686,12 +3686,16 @@ export class ImeController {
     ctrl: boolean,
     alt: boolean,
     fallback: string,
-    clearUndo: boolean = true
+    clearUndo: boolean = true,
+    allowQueue: boolean = true
   ): void {
     if (!this.ready || this.handle <= 0 || this.inputClient === null) {
       return;
     }
-    if (this.pendingNativeWork()) {
+    if (!allowQueue && this.pendingNativeWork()) {
+      this.queuedNativeActions = [];
+    }
+    if (allowQueue && this.pendingNativeWork()) {
       const action = emptyPendingAction(ACTION_MAPPED);
       action.input = {
         vk: vk,
