@@ -864,6 +864,73 @@ void testSentenceLongMemoryControl(const std::filesystem::path& directory) {
         "clearing the decode cache releases history");
 }
 
+void testSentenceSearchWidthComparison(const std::filesystem::path& directory) {
+    const auto file = writeFixture(directory, prepareSentenceLexicon({
+        {u"qet", {u"甲", u"乙", u"丙", u"丁"}},
+        {u"wet", {u"戊", u"己", u"庚", u"辛"}}
+    }), u"search-width.tcd");
+    auto lexicon = std::make_shared<SentenceLexicon>(Dictionary::Open(file));
+    std::u16string raw;
+    for (int index = 0; index < 8; ++index) {
+        raw.push_back(groupedCodeTokenFor(u"qw"));
+        raw.push_back(groupedCodeTokenFor(u"er"));
+        raw.push_back(groupedCodeTokenFor(u"ty"));
+    }
+    struct Measurement {
+        int width = 0;
+        std::int64_t micros = 0;
+        std::size_t states = 0;
+        std::size_t boundaries = 0;
+        std::size_t candidates = 0;
+        std::u16string first;
+    };
+    const auto measure = [&](int width) {
+        SentenceDecoderOptions options;
+        options.beamWidth = width;
+        SentenceDecoder decoder(lexicon, {}, options);
+        const auto start = std::chrono::steady_clock::now();
+        const auto result = decoder.decode(raw, 20, true);
+        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - start).count();
+        const auto memory = decoder.memoryStatus();
+        Measurement measurement;
+        measurement.width = width;
+        measurement.micros = elapsed;
+        measurement.states = memory.peakStates;
+        measurement.boundaries = memory.peakBoundaryNodes;
+        measurement.candidates = result.candidates.size();
+        if (!result.candidates.empty()) {
+            measurement.first = result.candidates.front().text;
+        }
+        std::cout << "search width " << width << ": " << elapsed << " us, "
+            << memory.peakStates << " states, " << memory.peakBoundaryNodes
+            << " boundaries, " << result.candidates.size() << " candidates\n";
+        return std::make_pair(measurement, result.candidates);
+    };
+    const auto fixed = measure(64);
+    const auto expanded = measure(128);
+    const auto wide = measure(256);
+    const auto baseline = measure(2000);
+    require(fixed.first.candidates == baseline.first.candidates &&
+        fixed.first.first == baseline.first.first,
+        "fixed grouped width keeps the baseline candidate count and first choice");
+    require(expanded.first.candidates == baseline.first.candidates &&
+        wide.first.candidates == baseline.first.candidates,
+        "larger grouped widths keep the baseline candidate count");
+    const auto stablePrefix = [&](const std::vector<SentenceCandidate>& candidates) {
+        const auto count = std::min<std::size_t>(5, candidates.size());
+        for (std::size_t index = 0; index < count; ++index) {
+            if (candidates[index].text != baseline.second[index].text) return false;
+        }
+        return true;
+    };
+    require(stablePrefix(fixed.second), "fixed grouped width keeps the baseline top five");
+    require(fixed.first.states <= wide.first.states,
+        "fixed grouped width uses no more states than 256");
+    require(expanded.first.first == fixed.first.first,
+        "128 width shows no first-choice gain over the fixed width");
+}
+
 void testGroupedLearningDiffUsesExpandedCode() {
     const std::u16string groupedRaw = std::u16string(1, groupedCodeTokenFor(u"qw")) +
         std::u16string(1, groupedCodeTokenFor(u"er"));
@@ -1614,6 +1681,7 @@ int main() {
         testSentenceIncrementalDecode(temp);
         testFivegramScoreCache(temp);
         testSentenceLongMemoryControl(temp);
+        testSentenceSearchWidthComparison(temp);
         testGroupedLearningDiffUsesExpandedCode();
         testSentenceSessionAndStaleGeneration(temp);
         testSentenceTicketLifecycle(temp);
