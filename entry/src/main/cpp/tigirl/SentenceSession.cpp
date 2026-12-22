@@ -101,7 +101,7 @@ void SentenceSession::moveSelection(int delta,int pageSize,bool tab) {
 }
 std::u16string SentenceSession::liveRaw() const {return raw_.substr(committedRaw_);}
 std::u16string SentenceSession::candidateText(int index) const {
-    if(index<0 || index>=static_cast<int>(result_->candidates.size()) || resultResources_!=resources_)return {};
+    if(!current() || index<0 || index>=static_cast<int>(result_->candidates.size()) || resultResources_!=resources_)return {};
     const auto& text=result_->candidates[index].text;
     return starts(text,committed_)?text.substr(committed_.size()):std::u16string{};
 }
@@ -317,7 +317,7 @@ std::vector<SentenceLearningEvent> SentenceSession::learningThrough(std::u16stri
     return result;
 }
 std::u16string SentenceSession::displayCode() const {
-    auto live=liveRaw();if(!hasResult_ || resultResources_!=resources_ || result_->candidates.empty())return live;
+    auto live=liveRaw();if(!current() || result_->candidates.empty())return live;
     int index=selected_<static_cast<int>(result_->candidates.size())?selected_:0;
     auto segmented=result_->candidates[index].segmentedCode;if(segmented.empty())return live;
     std::size_t rawIndex=0;for(auto& c:segmented)if(c!=u' ' && rawIndex<raw_.size())c=raw_[rawIndex++];

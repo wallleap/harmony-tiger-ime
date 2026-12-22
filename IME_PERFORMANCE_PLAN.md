@@ -47,9 +47,9 @@
 
 依赖 03。与 05 配套验收后再启用默认路径。
 
-- [ ] 在 napi_init.cpp 和 Index.d.ts 增加异步结果通知，通过受支持的线程安全机制回到 ArkTS 线程，工作线程不直接操作 ArkUI 或输入框。
-- [ ] 在 ImeController.ets 拆开 runNativeLetterGroup、普通字母路径和 ensureSentenceDecoded 中的同步等待。编码立即回显，候选按会话版本发布。待解码期间旧候选不可误选。
-- [ ] 检查现有 awaitSentenceDecode 的按键重试语义，按请求编号恢复挂起操作。保留原始编码光标、分组信息和已确认前缀。
+- [x] 在 napi_init.cpp 和 Index.d.ts 增加异步结果通知，通过受支持的线程安全机制回到 ArkTS 线程，工作线程不直接操作 ArkUI 或输入框。
+- [x] 在 ImeController.ets 拆开 runNativeLetterGroup、普通字母路径和 ensureSentenceDecoded 中的同步等待。编码立即回显，候选按会话版本发布。待解码期间旧候选不可误选。
+- [x] 检查现有 awaitSentenceDecode 的按键重试语义，按请求编号恢复挂起操作。保留原始编码光标、分组信息和已确认前缀。
 - **验收** 人为延迟解码 300 ms 时仍能连续输入、退格、改码。停止后候选与最终编码一致。回退到同步入口。
 
 ### 05　保证选词和上屏顺序，真机试用

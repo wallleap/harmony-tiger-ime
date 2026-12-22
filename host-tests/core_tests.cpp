@@ -13,12 +13,14 @@
 
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <fcntl.h>
 #include <unistd.h>
 #include <zlib.h>
@@ -767,6 +769,7 @@ void testSentenceTicketLifecycle(const std::filesystem::path& directory) {
     const auto beforeEdit = afterClear;
     session.append(u'b');
     require(!session.apply(*beforeEdit, resultFor(u"改码前")), "edit rejects previous result");
+    require(session.candidateText(0).empty(), "edited generation hides stale candidates");
 
     session.start(u"ab", 11);
     const auto beforeLock = session.request();
@@ -1099,12 +1102,35 @@ void testBridgeBackgroundDecode(const std::filesystem::path& directory) {
         dictionaryPath.string(), sentencePath.string(), {}, {}, {});
     configure(asyncHandle);
     tigerime::setDecodeDelayForTests(asyncHandle, 40);
+    std::mutex callbackMutex;
+    std::condition_variable callbackCv;
+    std::uint64_t callbackSequence = 0;
+    bool callbackApplied = false;
+    tigerime::setSentenceDecodeCallback(
+        asyncHandle,
+        [&](std::uint64_t sequence, bool applied) {
+            {
+                std::lock_guard<std::mutex> lock(callbackMutex);
+                callbackSequence = sequence;
+                callbackApplied = applied;
+            }
+            callbackCv.notify_all();
+        });
+    std::uint64_t latestSequence = 0;
     for (const int key : {'A', 'B', 'C', 'D'}) {
         sendBridgeKeyWithoutDecode(asyncHandle, key);
-        tigerime::requestSentenceDecode(asyncHandle);
+        latestSequence = tigerime::requestSentenceDecode(asyncHandle);
     }
     require(tigerime::waitSentenceDecode(asyncHandle, 5000),
         "background decode settles after A-B-C-D");
+    {
+        std::unique_lock<std::mutex> lock(callbackMutex);
+        require(callbackCv.wait_for(lock, std::chrono::milliseconds(500), [&] {
+            return callbackSequence != 0;
+        }), "background completion callback arrives");
+        require(callbackSequence == latestSequence && callbackApplied,
+            "completion callback reports latest applied decode");
+    }
     require(tigerime::sentenceDecodeIdle(asyncHandle),
         "background decode queue is empty");
     const auto actual = tigerime::snapshot(asyncHandle);
@@ -1150,6 +1176,30 @@ void testBridgeBackgroundDecode(const std::filesystem::path& directory) {
     require(tigerime::waitSentenceDecode(asyncHandle, 2000),
         "model revision ends background decode wait");
     tigerime::cancel(asyncHandle);
+
+    auto slowHandle = tigerime::createSession(
+        dictionaryPath.string(), sentencePath.string(), {}, {}, {});
+    configure(slowHandle);
+    tigerime::setDecodeDelayForTests(slowHandle, 300);
+    const auto slowStart = std::chrono::steady_clock::now();
+    for (const int key : {'A', 'B', 'C', 'D'}) {
+        sendBridgeKeyWithoutDecode(slowHandle, key);
+        tigerime::requestSentenceDecode(slowHandle);
+    }
+    const auto slowKeysMicros = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - slowStart).count();
+    require(slowKeysMicros < 200000,
+        "300 ms delayed decode does not block continuous key input");
+    require(tigerime::waitSentenceDecode(slowHandle, 5000),
+        "slow background decode settles");
+    const auto slowSnapshot = tigerime::snapshot(slowHandle);
+    require(slowSnapshot.raw == expected.raw &&
+        slowSnapshot.total == expected.total,
+        "slow background final result matches sync");
+    requireSameCandidates(
+        slowSnapshot.allCandidates, expected.allCandidates,
+        "slow background final candidates match sync");
+    tigerime::destroySession(slowHandle);
 
     // Destroying a session with an active worker must cancel and join it
     // without a use-after-free or a late result write.

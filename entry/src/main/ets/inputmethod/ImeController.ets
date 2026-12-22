@@ -24,11 +24,13 @@ import {
   inflateRawFile,
   processKey,
   processLetterGroup as nativeProcessLetterGroup,
+  requestSentenceDecode as nativeRequestSentenceDecode,
   selectCandidate as nativeSelectCandidate,
   setChinese as nativeSetChinese,
   setCompositionGroups as nativeSetCompositionGroups,
   setCompositionRaw as nativeSetCompositionRaw,
   setPrivateInput,
+  setSentenceDecodeListener,
   setPerformanceDiagnostics as nativeSetPerformanceDiagnostics,
   ConfigureOptions as NativeConfigureOptions,
   KeyInput as NativeKeyInput,
@@ -213,6 +215,16 @@ function emptyOutcome(): NativeKeyOutcome {
   };
 }
 
+function queuedOutcome(): NativeKeyOutcome {
+  return {
+    handled: true,
+    cancelComposition: false,
+    awaitSentenceDecode: true,
+    openAddWord: false,
+    commit: ''
+  };
+}
+
 function mergeOutcome(first: NativeKeyOutcome, second: NativeKeyOutcome): NativeKeyOutcome {
   return {
     handled: first.handled || second.handled,
@@ -364,6 +376,8 @@ export class ImeController {
   private activePerformanceRequest: ActivePerformanceRequest | null = null;
   private publishedPerformanceRequest: PublishedPerformanceRequest | null = null;
   private performanceDisplayTimer: number = -1;
+  private queuedNativeInputs: NativeKeyInput[] = [];
+  private decodeListenerHandle: number = 0;
   private localTarget: LocalTextTarget | null = null;
   private localLiteralMode: boolean = false;
   private voice: VoiceAsr | null = null;
@@ -396,6 +410,7 @@ export class ImeController {
     this.cancelClipboardPermissionWait();
     this.refreshClipboardPermissionState();
     hilog.info(DOMAIN, TAG, 'inputStart');
+    this.queuedNativeInputs = [];
     this.focusReconcileSequence++;
     this.keyboardController = keyboardController;
     this.inputClient = inputClient;
@@ -457,6 +472,7 @@ export class ImeController {
 
   private finishInputSession(): void {
     this.clearPerformanceRequest();
+    this.queuedNativeInputs = [];
     this.cancelVoice();
     this.cancelClipboardPermissionWait();
     this.focusReconcileSequence++;
@@ -765,6 +781,8 @@ export class ImeController {
     this.focusReconcileSequence++;
     this.stopClipboardMonitor();
     this.unregisterListeners();
+    this.queuedNativeInputs = [];
+    this.detachDecodeListener();
     if (this.handle > 0) {
       try {
         destroyEngine(this.handle);
@@ -1051,17 +1069,14 @@ export class ImeController {
   }
 
   private runNativeLetterGroup(letters: string): NativeKeyOutcome {
-    let combined = emptyOutcome();
-    for (let attempt = 0; attempt < 3; attempt++) {
+    try {
       const result = nativeProcessLetterGroup(this.handle, letters);
-      combined = mergeOutcome(combined, result);
-      if (!result.awaitSentenceDecode) {
-        break;
-      }
-      decodeSentence(this.handle);
+      this.ensureSentenceDecodedAsync();
+      return result;
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'process letter group failed: %{public}s', errorText(error as Error));
+      return emptyOutcome();
     }
-    this.ensureSentenceDecoded();
-    return combined;
   }
 
   moveCursor(delta: number): void {
@@ -1755,6 +1770,7 @@ export class ImeController {
     if (!this.ready || this.handle <= 0) {
       return;
     }
+    this.queuedNativeInputs = [];
     this.beginPerformanceRequest('cancel-composition');
     try {
       nativeCancel(this.handle);
@@ -2165,6 +2181,7 @@ export class ImeController {
       next.schemeId = target.id;
       this.handle = newHandle;
       newHandle = 0;
+      this.attachDecodeListener();
       this.settings = normalizeSettings(next);
       this.applyNativeSettings();
       this.modelManager.setEngineHandle(this.handle, target.hasSentence);
@@ -2797,6 +2814,7 @@ export class ImeController {
         learningPath
       );
       this.ready = true;
+      this.attachDecodeListener();
       this.modelManager.setEngineHandle(this.handle, scheme.hasSentence);
       this.applyNativeSettings();
       AppStorage.setOrCreate(STORAGE_READY, true);
@@ -3752,18 +3770,37 @@ export class ImeController {
   }
 
   private runNativeKey(input: NativeKeyInput): NativeKeyOutcome {
-    let combined = emptyOutcome();
-    let current = input;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const result = processKey(this.handle, current);
-      combined = mergeOutcome(combined, result);
-      if (!result.awaitSentenceDecode) {
-        break;
-      }
-      decodeSentence(this.handle);
+    if (this.queuedNativeInputs.length > 0) {
+      this.queuedNativeInputs.push(input);
+      return queuedOutcome();
     }
-    this.ensureSentenceDecoded();
-    return combined;
+    try {
+      const result = processKey(this.handle, input);
+      if (result.awaitSentenceDecode) {
+        this.queuedNativeInputs.push(input);
+        this.ensureSentenceDecodedAsync();
+        return queuedOutcome();
+      }
+      this.ensureSentenceDecodedAsync();
+      return result;
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'process key failed: %{public}s', errorText(error as Error));
+      return emptyOutcome();
+    }
+  }
+
+  private ensureSentenceDecodedAsync(): number {
+    if (this.handle <= 0) {
+      return 0;
+    }
+    try {
+      if (getSnapshot(this.handle).sentenceDecodePending) {
+        return nativeRequestSentenceDecode(this.handle);
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'request sentence decode failed: %{public}s', errorText(error as Error));
+    }
+    return 0;
   }
 
   private ensureSentenceDecoded(): void {
@@ -3777,6 +3814,90 @@ export class ImeController {
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'sentence decode failed: %{public}s', errorText(error as Error));
     }
+  }
+
+  private attachDecodeListener(): void {
+    if (this.handle <= 0 || this.decodeListenerHandle === this.handle) {
+      return;
+    }
+    if (this.decodeListenerHandle > 0) {
+      setSentenceDecodeListener(this.decodeListenerHandle, null);
+      this.decodeListenerHandle = 0;
+    }
+    try {
+      setSentenceDecodeListener(this.handle, (sequence: number, applied: boolean) => {
+        this.handleSentenceDecodeCompletion(sequence, applied);
+      });
+      this.decodeListenerHandle = this.handle;
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'attach decode listener failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  private detachDecodeListener(): void {
+    if (this.decodeListenerHandle <= 0) {
+      return;
+    }
+    try {
+      setSentenceDecodeListener(this.decodeListenerHandle, null);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'detach decode listener failed: %{public}s', errorText(error as Error));
+    }
+    this.decodeListenerHandle = 0;
+  }
+
+  private handleSentenceDecodeCompletion(sequence: number, applied: boolean): void {
+    if (this.destroyed || this.handle <= 0) {
+      return;
+    }
+    const hadQueuedInputs = this.queuedNativeInputs.length > 0;
+    let queuedOutcomeTotal = emptyOutcome();
+    try {
+      queuedOutcomeTotal = this.flushNativeInputQueue();
+      if (this.queuedNativeInputs.length === 0) {
+        if (!applied && getSnapshot(this.handle).sentenceDecodePending) {
+          decodeSentence(this.handle);
+        }
+        this.ensureSentenceDecodedAsync();
+      }
+      const view = this.readSnapshotView();
+      if (hadQueuedInputs) {
+        this.applyEditorState(queuedOutcomeTotal.commit, view, true);
+        if (queuedOutcomeTotal.commit.length > 0 || queuedOutcomeTotal.openAddWord) {
+          this.refreshStatus();
+        }
+      } else {
+        this.applyEditorState('', view, true);
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'decode completion failed: %{public}s', errorText(error as Error));
+    }
+    if (sequence > 0) {
+      this.updateCandidateVisibility();
+    }
+  }
+
+  private flushNativeInputQueue(): NativeKeyOutcome {
+    let combined = emptyOutcome();
+    while (this.queuedNativeInputs.length > 0) {
+      const input = this.queuedNativeInputs[0];
+      const result = processKey(this.handle, input);
+      combined = mergeOutcome(combined, result);
+      if (result.awaitSentenceDecode) {
+        if (combined.commit.length > 0 || combined.openAddWord) {
+          const view = this.readSnapshotView();
+          this.applyEditorState(combined.commit, view, true);
+          if (combined.commit.length > 0 || combined.openAddWord) {
+            this.refreshStatus();
+          }
+          combined.commit = '';
+          combined.openAddWord = false;
+        }
+        return combined;
+      }
+      this.queuedNativeInputs = this.queuedNativeInputs.slice(1);
+    }
+    return combined;
   }
 
   private readSnapshotView(): SnapshotView {

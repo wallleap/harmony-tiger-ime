@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -102,9 +103,12 @@ bool setCompositionGroups(std::intptr_t handle, const std::vector<std::u16string
 bool decodeSentence(std::intptr_t handle);
 // Queue the latest background decode. No more than one request is retained
 // while another request is running.
-bool requestSentenceDecode(std::intptr_t handle);
+// Returns the queued request sequence, or zero when no decode is pending.
+std::uint64_t requestSentenceDecode(std::intptr_t handle);
 bool waitSentenceDecode(std::intptr_t handle, std::uint32_t timeoutMs);
 bool sentenceDecodeIdle(std::intptr_t handle);
+using SentenceDecodeCallback = std::function<void(std::uint64_t sequence, bool applied)>;
+void setSentenceDecodeCallback(std::intptr_t handle, SentenceDecodeCallback callback);
 // Host-test hook for deterministic cancellation/ordering tests.
 void setDecodeDelayForTests(std::intptr_t handle, int milliseconds);
 SnapshotData snapshot(std::intptr_t handle);

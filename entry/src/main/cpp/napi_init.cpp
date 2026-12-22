@@ -1,8 +1,12 @@
 #include "napi/native_api.h"
 #include "ime_bridge.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -343,6 +347,63 @@ napi_value makePerformanceMetrics(napi_env env, const PerformanceMetrics& metric
     return object;
 }
 
+struct DecodeListener {
+    napi_env env = nullptr;
+    napi_threadsafe_function tsfn = nullptr;
+    std::intptr_t handle = 0;
+    std::atomic<bool> active{true};
+};
+
+struct DecodeCompletion {
+    std::shared_ptr<DecodeListener> listener;
+    std::uint64_t sequence = 0;
+    bool applied = false;
+};
+
+std::mutex decodeListenersMutex;
+std::map<std::pair<napi_env, std::intptr_t>, std::shared_ptr<DecodeListener>> decodeListeners;
+
+void callDecodeListener(
+    napi_env env,
+    napi_value callback,
+    void*,
+    void* data) {
+    std::unique_ptr<DecodeCompletion> completion(
+        static_cast<DecodeCompletion*>(data));
+    if (!completion || !completion->listener ||
+        !completion->listener->active.load(std::memory_order_acquire) || !callback) {
+        return;
+    }
+    napi_value undefined = nullptr;
+    napi_get_undefined(env, &undefined);
+    napi_value argv[2] = {nullptr, nullptr};
+    napi_create_int64(env, static_cast<std::int64_t>(completion->sequence), &argv[0]);
+    napi_get_boolean(env, completion->applied, &argv[1]);
+    napi_value result = nullptr;
+    napi_call_function(env, undefined, callback, 2, argv, &result);
+}
+
+void removeDecodeListener(napi_env env, std::intptr_t handle) {
+    std::shared_ptr<DecodeListener> listener;
+    {
+        std::lock_guard<std::mutex> lock(decodeListenersMutex);
+        const auto found = decodeListeners.find({env, handle});
+        if (found == decodeListeners.end()) {
+            return;
+        }
+        listener = std::move(found->second);
+        decodeListeners.erase(found);
+    }
+    listener->active.store(false, std::memory_order_release);
+    try {
+        setSentenceDecodeCallback(handle, {});
+    } catch (...) {
+    }
+    if (listener->tsfn) {
+        napi_release_threadsafe_function(listener->tsfn, napi_tsfn_release);
+    }
+}
+
 template <typename Fn>
 napi_value guard(napi_env env, Fn&& fn) {
     try {
@@ -381,7 +442,9 @@ napi_value CreateEngine(napi_env env, napi_callback_info info) {
 napi_value DestroyEngine(napi_env env, napi_callback_info info) {
     return guard(env, [&]() {
         const auto args = getArgs(env, info, 1);
-        destroySession(handleValue(env, args[0]));
+        const auto handle = handleValue(env, args[0]);
+        removeDecodeListener(env, handle);
+        destroySession(handle);
         napi_value undefined = nullptr;
         napi_get_undefined(env, &undefined);
         return undefined;
@@ -469,6 +532,79 @@ napi_value DecodeSentence(napi_env env, napi_callback_info info) {
         napi_value result = nullptr;
         napi_get_boolean(env, decodeSentence(handleValue(env, args[0])), &result);
         return result;
+    });
+}
+
+napi_value RequestSentenceDecode(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 1);
+        napi_value result = nullptr;
+        napi_create_int64(
+            env,
+            static_cast<std::int64_t>(requestSentenceDecode(handleValue(env, args[0]))),
+            &result);
+        return result;
+    });
+}
+
+napi_value SetSentenceDecodeListener(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        const auto handle = handleValue(env, args[0]);
+        napi_valuetype type = napi_undefined;
+        if (napi_typeof(env, args[1], &type) != napi_ok) {
+            throw std::runtime_error("cannot inspect decode listener");
+        }
+        removeDecodeListener(env, handle);
+        if (type != napi_function) {
+            napi_value undefined = nullptr;
+            napi_get_undefined(env, &undefined);
+            return undefined;
+        }
+
+        auto listener = std::make_shared<DecodeListener>();
+        listener->env = env;
+        listener->handle = handle;
+        napi_value resourceName = nullptr;
+        napi_create_string_utf8(env, "tigerSentenceDecode", NAPI_AUTO_LENGTH, &resourceName);
+        if (napi_create_threadsafe_function(
+                env,
+                args[1],
+                nullptr,
+                resourceName,
+                0,
+                1,
+                nullptr,
+                nullptr,
+                nullptr,
+                callDecodeListener,
+                &listener->tsfn) != napi_ok) {
+            throw std::runtime_error("cannot create decode listener");
+        }
+        napi_unref_threadsafe_function(env, listener->tsfn);
+        {
+            std::lock_guard<std::mutex> lock(decodeListenersMutex);
+            decodeListeners[{env, handle}] = listener;
+        }
+        setSentenceDecodeCallback(handle, [listener](std::uint64_t sequence, bool applied) {
+            if (!listener->active.load(std::memory_order_acquire)) {
+                return;
+            }
+            auto completion = std::make_unique<DecodeCompletion>();
+            completion->listener = listener;
+            completion->sequence = sequence;
+            completion->applied = applied;
+            const auto raw = completion.get();
+            if (napi_call_threadsafe_function(
+                    listener->tsfn,
+                    raw,
+                    napi_tsfn_nonblocking) == napi_ok) {
+                completion.release();
+            }
+        });
+        napi_value undefined = nullptr;
+        napi_get_undefined(env, &undefined);
+        return undefined;
     });
 }
 
@@ -711,6 +847,8 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "setCompositionRaw", nullptr, SetCompositionRaw, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setCompositionGroups", nullptr, SetCompositionGroups, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "decodeSentence", nullptr, DecodeSentence, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "requestSentenceDecode", nullptr, RequestSentenceDecode, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setSentenceDecodeListener", nullptr, SetSentenceDecodeListener, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getSnapshot", nullptr, GetSnapshot, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "cancel", nullptr, Cancel, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "focusChanged", nullptr, FocusChanged, nullptr, nullptr, nullptr, napi_default, nullptr },
