@@ -49,6 +49,33 @@ export interface SessionStatus {
   learningCount: number;
 }
 
+export interface PerformanceMetrics {
+  requestId: number;
+  keyLockWaitMicros: number;
+  keyEngineMicros: number;
+  keyCommitMicros: number;
+  keyLearningMicros: number;
+  decodeSessionLockWaitMicros: number;
+  decodeLockWaitMicros: number;
+  decodeRequestMicros: number;
+  decodeLearningMicros: number;
+  decodeComputeMicros: number;
+  decoderLockWaitMicros: number;
+  decoderTotalMicros: number;
+  decodeExpandMicros: number;
+  decodeEmitMicros: number;
+  decodeApplyMicros: number;
+  snapshotEngineMicros: number;
+  snapshotConvertMicros: number;
+  snapshotNapiMicros: number;
+  decodeCount: number;
+  snapshotCount: number;
+  expandedStates: number;
+  rawLength: number;
+  candidateCount: number;
+  allCandidateCount: number;
+}
+
 export interface ConfigureOptions {
   maxCodeLength: number;
   pageSize: number;
@@ -93,6 +120,9 @@ export const configureShortcut: (handle: number, options: ConfigureOptions) => b
 export const setPrivateInput: (handle: number, privateInput: boolean) => void;
 export const clearLearning: (handle: number) => boolean;
 export const getLearningCount: (handle: number) => number;
+export const setPerformanceDiagnostics: (handle: number, enabled: boolean) => void;
+export const beginPerformanceRequest: (handle: number, requestId: number) => void;
+export const getPerformanceMetrics: (handle: number, requestId: number) => PerformanceMetrics;
 export const copyRawFile: (
   sourceFd: number,
   offset: number,

@@ -322,6 +322,214 @@ void testNineKeyCandidateSnapshot(const std::filesystem::path& directory) {
     }
 }
 
+struct LayoutReplayRecord {
+    int step = 0;
+    int expandedStates = 0;
+    int candidateCount = 0;
+    int boundaryCount = 0;
+    int committedRaw = 0;
+    int commitLength = 0;
+    std::u16string firstCandidate;
+};
+
+struct LayoutReplayResult {
+    std::vector<LayoutReplayRecord> records;
+    std::uint64_t digest = 14695981039346656037ull;
+};
+
+void appendDigest(std::uint64_t& digest, std::u16string_view text) {
+    for (const auto code : text) {
+        digest ^= code;
+        digest *= 1099511628211ull;
+    }
+    digest ^= 0xffff;
+    digest *= 1099511628211ull;
+}
+
+void appendDigest(std::uint64_t& digest, std::uint64_t value) {
+    for (int shift = 0; shift < 64; shift += 8) {
+        digest ^= (value >> shift) & 0xff;
+        digest *= 1099511628211ull;
+    }
+}
+
+std::u16string replayLogicalRaw(const std::vector<std::u16string>& groups) {
+    std::u16string raw;
+    for (const auto& group : groups) {
+        const auto normalized = normalizedGroupedLetters(group);
+        const auto token = normalized.size() == 1
+            ? normalized.front()
+            : groupedCodeTokenFor(normalized);
+        require(token != 0, "replay group token");
+        raw.push_back(token);
+    }
+    return raw;
+}
+
+LayoutReplayResult replayLayout(
+    const std::filesystem::path& directory,
+    int layout,
+    const std::vector<std::u16string>& groups,
+    bool reverseCandidates) {
+    std::vector<ImportedLexiconEntry> entries;
+    std::u16string firstText;
+    std::u16string secondText;
+    std::u16string actualCode;
+    for (std::size_t index = 0; index < groups.size(); ++index) {
+        const auto letters = normalizedGroupedLetters(groups[index]);
+        require(!letters.empty(), "replay group letters");
+        actualCode.push_back(letters.front());
+        firstText.push_back(static_cast<char16_t>(0x4e00 + index * 2));
+        secondText.push_back(static_cast<char16_t>(0x4e01 + index * 2));
+        entries.push_back({
+            actualCode,
+            reverseCandidates
+                ? std::vector<std::u16string>{secondText, firstText}
+                : std::vector<std::u16string>{firstText, secondText}
+        });
+    }
+    const auto path = writeFixture(
+        directory,
+        prepareSentenceLexicon(entries),
+        u"layout-" + std::u16string(1, static_cast<char16_t>(u'0' + layout / 10)) +
+            std::u16string(1, static_cast<char16_t>(u'0' + layout % 10)) +
+            (reverseCandidates ? u"-b.tcd" : u"-a.tcd"));
+    auto lexicon = std::make_shared<SentenceLexicon>(Dictionary::Open(path));
+    const auto raw = replayLogicalRaw(groups);
+
+    SentenceDecoder directDecoder(lexicon);
+    std::u16string prefix;
+    LayoutReplayResult result;
+    for (std::size_t index = 0; index < groups.size(); ++index) {
+        prefix.push_back(raw[index]);
+        const auto decoded = directDecoder.decode(prefix, 20, true);
+        require(!decoded.candidates.empty(), "layout replay candidates");
+        const auto& first = decoded.candidates.front();
+        require(static_cast<int>(first.text.size()) == static_cast<int>(index + 1),
+            "layout replay candidate length");
+        require(first.boundary != nullptr, "layout replay first boundary");
+        int boundaryCount = 0;
+        int previousRawLength = static_cast<int>(index + 1);
+        for (auto boundary = first.boundary; boundary; boundary = boundary->previous) {
+            ++boundaryCount;
+            require(!boundary->actualCode.empty(), "layout replay actual-code boundary");
+            require(boundary->rawLength > 0 && boundary->rawLength <= previousRawLength,
+                "layout replay boundary raw positions are ordered");
+            previousRawLength = boundary->rawLength;
+            require(std::none_of(boundary->actualCode.begin(), boundary->actualCode.end(),
+                [](char16_t code) { return groupedCodeToken(code); }),
+                "layout replay learning code has no private grouped token");
+        }
+        require(first.boundary->rawLength == static_cast<int>(index + 1),
+            "layout replay boundary ends at the current logical key");
+        std::set<std::u16string> unique;
+        for (const auto& candidate : decoded.candidates) {
+            require(unique.insert(candidate.text).second, "layout replay candidate order is unique");
+        }
+
+        LayoutReplayRecord record;
+        record.step = static_cast<int>(index + 1);
+        record.expandedStates = decoded.expandedStates;
+        record.candidateCount = static_cast<int>(decoded.candidates.size());
+        record.boundaryCount = boundaryCount;
+        record.firstCandidate = first.text;
+        result.records.push_back(record);
+        appendDigest(result.digest, static_cast<std::uint64_t>(record.step));
+        appendDigest(result.digest, static_cast<std::uint64_t>(record.expandedStates));
+        appendDigest(result.digest, static_cast<std::uint64_t>(record.candidateCount));
+        for (const auto& candidate : decoded.candidates) {
+            appendDigest(result.digest, candidate.text);
+        }
+        for (auto boundary = first.boundary; boundary; boundary = boundary->previous) {
+            appendDigest(result.digest, boundary->actualCode);
+        }
+    }
+
+    SentenceLearningEvent learned;
+    learned.id = "layout-replay";
+    learned.time = 1;
+    learned.mode = u"layout-replay";
+    learned.code = actualCode.substr(0, 1);
+    learned.text = firstText.substr(0, 1);
+    learned.levels = 1;
+    directDecoder.setLearning(
+        SentenceLearningSnapshot::build({learned}), u"layout-replay");
+    const auto learnedResult = directDecoder.decode(raw.substr(0, 1), 20, true);
+    require(learnedResult.learningAffected, "layout replay learning boundary is exercised");
+    require(std::any_of(learnedResult.candidates.begin(), learnedResult.candidates.end(),
+        [&](const auto& candidate) { return candidate.text == firstText.substr(0, 1); }),
+        "layout replay learned prefix remains available");
+
+    Engine engine(Dictionary::Open(path));
+    engine.enableSentenceInput(true, 1, true, 0);
+    SentenceDecoder engineDecoder(lexicon);
+    SentencePathQueries queries;
+    queries.complete = [&](auto value, auto required, auto excluded, bool grouped,
+                           const SentenceLockedPrefix* locked) {
+        return engineDecoder.hasCompleteCandidate(value, required, excluded, grouped, locked);
+    };
+    queries.properPrefix = [&](auto value) {
+        return engineDecoder.isProperCodePrefix(value);
+    };
+    queries.competingBoundaryEnd = [&](auto value, int start, int end, int minimumLength) {
+        return engineDecoder.competingBoundaryEnd(value, start, end, minimumLength);
+    };
+    int committedRaw = 0;
+    for (std::size_t index = 0; index < groups.size(); ++index) {
+        const auto keyResult = engine.pressLetterGroup(groups[index], queries);
+        if (auto ticket = engine.sentenceRequest()) {
+            engine.applySentenceResult(*ticket, engineDecoder.decode(
+                ticket->raw, 20, true, ticket->requiredPrefix, ticket->lockedPrefix));
+            committedRaw = ticket->committedRaw;
+        }
+        result.records[index].committedRaw = committedRaw;
+        result.records[index].commitLength = static_cast<int>(keyResult.commit.size());
+        appendDigest(result.digest, static_cast<std::uint64_t>(committedRaw));
+        appendDigest(result.digest, static_cast<std::uint64_t>(keyResult.commit.size()));
+    }
+    return result;
+}
+
+void testLayoutPerformanceReplay(const std::filesystem::path& directory) {
+    const std::vector<std::vector<std::u16string>> layouts = {
+        {u"abc", u"def", u"ghi", u"jkl", u"mno", u"pqrs", u"tuv", u"wxyz",
+            u"abc", u"def", u"ghi", u"jkl", u"mno", u"pqrs"},
+        {u"qw", u"er", u"ty", u"ui", u"op", u"as", u"df", u"gh", u"jk",
+            u"zx", u"cv", u"bn", u"m", u"bn"},
+        {u"q", u"we", u"rt", u"y", u"u", u"io", u"p", u"a", u"sd",
+            u"fg", u"h", u"jk", u"l", u"z", u"xc", u"v", u"bn", u"m"},
+        {u"q", u"w", u"e", u"r", u"t", u"y", u"u", u"i", u"o", u"p",
+            u"a", u"s", u"d", u"f", u"g", u"h", u"j", u"k", u"l", u"z",
+            u"x", u"c", u"v", u"b", u"n", u"m",
+            u"q", u"w", u"e", u"r", u"t", u"y", u"u", u"i", u"o", u"p",
+            u"a", u"s", u"d", u"f", u"g", u"h", u"j", u"k", u"l", u"z",
+            u"x", u"c", u"v", u"b", u"n", u"m"}
+    };
+    const int layoutNumbers[] = {9, 14, 18, 26};
+    for (std::size_t layoutIndex = 0; layoutIndex < layouts.size(); ++layoutIndex) {
+        for (const bool reverse : {false, true}) {
+            const auto first = replayLayout(
+                directory, layoutNumbers[layoutIndex], layouts[layoutIndex], reverse);
+            const auto second = replayLayout(
+                directory, layoutNumbers[layoutIndex], layouts[layoutIndex], reverse);
+            require(first.digest == second.digest, "layout replay deterministic");
+            std::cout << "layout replay " << layoutNumbers[layoutIndex]
+                      << (reverse ? " fixture-b" : " fixture-a")
+                      << " keys=" << first.records.size()
+                      << " digest=" << first.digest << '\n';
+            for (const auto& record : first.records) {
+                std::cout << "  key=" << record.step
+                          << " expanded=" << record.expandedStates
+                          << " candidates=" << record.candidateCount
+                          << " first_size=" << record.firstCandidate.size()
+                          << " boundaries=" << record.boundaryCount
+                          << " committed_raw=" << record.committedRaw
+                          << " commit_size=" << record.commitLength << '\n';
+            }
+        }
+    }
+}
+
 void testGroupedSentenceInput(const std::filesystem::path& directory) {
     const auto path = writeFixture(directory, prepareSentenceLexicon({
         {u"qe", {u"甲"}},
@@ -705,6 +913,47 @@ void testBridgeSentenceLearningAndPrivacy(const std::filesystem::path& directory
     tigerime::destroySession(handle);
 }
 
+void testBridgePerformanceMetrics(const std::filesystem::path& directory) {
+    const auto root = directory / "bridge-performance";
+    std::filesystem::create_directories(root);
+    const auto dictionaryPath = writeFixture(
+        root,
+        buildImportedLexicon(parseLexiconRows(u"我\two\t100\n", false)),
+        u"tiger.tcd");
+    const auto sentencePath = writeFixture(
+        root,
+        prepareSentenceLexicon({
+            {u"ab", {u"甲", u"乙"}},
+            {u"cd", {u"丙"}}
+        }),
+        u"sentence.tcd");
+    auto handle = tigerime::createSession(
+        dictionaryPath.string(), sentencePath.string(), {}, {}, {});
+
+    tigerime::setPerformanceDiagnostics(handle, false);
+    tigerime::beginPerformanceRequest(handle, 1);
+    sendBridgeKey(handle, 'A');
+    const auto disabled = tigerime::performanceMetrics(handle, 1);
+    require(disabled.requestId == 0 && disabled.decodeCount == 0,
+        "disabled performance diagnostics stay silent");
+
+    tigerime::setPerformanceDiagnostics(handle, true);
+    tigerime::beginPerformanceRequest(handle, 2);
+    sendBridgeKey(handle, 'A');
+    const auto first = tigerime::performanceMetrics(handle, 2);
+    require(first.requestId == 2, "performance request id");
+    require(first.decodeCount >= 1, "performance decode count");
+    require(first.snapshotCount >= 1, "performance snapshot count");
+    tigerime::beginPerformanceRequest(handle, 3);
+    sendBridgeKey(handle, 'B');
+    const auto second = tigerime::performanceMetrics(handle, 3);
+    require(second.requestId == 3 && second.decodeCount >= 1,
+        "performance request resets without mixing request ids");
+    require(tigerime::performanceMetrics(handle, 2).requestId == 0,
+        "stale performance request is not readable");
+    tigerime::destroySession(handle);
+}
+
 void testBridgeRawCopy(const std::filesystem::path& directory) {
     const auto root = directory / "bridge-copy";
     std::filesystem::create_directories(root);
@@ -789,6 +1038,7 @@ int main() {
         testGroupedOrdinaryInput(temp);
         testTemporaryPinyinGroupedInput(temp);
         testNineKeyCandidateSnapshot(temp);
+        testLayoutPerformanceReplay(temp);
         testGroupedSentenceInput(temp);
         testGroupedSentenceSearch(temp);
         testGroupedLearningDiffUsesExpandedCode();
@@ -797,6 +1047,7 @@ int main() {
         testBridgeUserStorePersistence(temp);
         testBridgeGroupedInput(temp);
         testBridgeSentenceLearningAndPrivacy(temp);
+        testBridgePerformanceMetrics(temp);
         testBridgeRawCopy(temp);
         testBridgeRawInflate(temp);
         std::cout << "All host core tests passed\n";

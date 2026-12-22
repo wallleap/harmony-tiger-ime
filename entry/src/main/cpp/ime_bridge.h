@@ -58,6 +58,33 @@ struct SessionStatus {
     std::size_t learningCount = 0;
 };
 
+struct PerformanceMetrics {
+    std::uint64_t requestId = 0;
+    std::uint64_t keyLockWaitMicros = 0;
+    std::uint64_t keyEngineMicros = 0;
+    std::uint64_t keyCommitMicros = 0;
+    std::uint64_t keyLearningMicros = 0;
+    std::uint64_t decodeSessionLockWaitMicros = 0;
+    std::uint64_t decodeLockWaitMicros = 0;
+    std::uint64_t decodeRequestMicros = 0;
+    std::uint64_t decodeLearningMicros = 0;
+    std::uint64_t decodeComputeMicros = 0;
+    std::uint64_t decoderLockWaitMicros = 0;
+    std::uint64_t decoderTotalMicros = 0;
+    std::uint64_t decodeExpandMicros = 0;
+    std::uint64_t decodeEmitMicros = 0;
+    std::uint64_t decodeApplyMicros = 0;
+    std::uint64_t snapshotEngineMicros = 0;
+    std::uint64_t snapshotConvertMicros = 0;
+    std::uint64_t snapshotNapiMicros = 0;
+    std::uint32_t decodeCount = 0;
+    std::uint32_t snapshotCount = 0;
+    std::uint32_t expandedStates = 0;
+    std::uint32_t rawLength = 0;
+    std::uint32_t candidateCount = 0;
+    std::uint32_t allCandidateCount = 0;
+};
+
 std::intptr_t createSession(
     const std::string& dictionaryPath,
     const std::string& sentenceDictionaryPath,
@@ -107,5 +134,10 @@ bool configureShortcut(
 void setPrivateInput(std::intptr_t handle, bool privateInput);
 bool clearLearning(std::intptr_t handle);
 std::size_t learningCount(std::intptr_t handle);
+
+void setPerformanceDiagnostics(std::intptr_t handle, bool enabled);
+void beginPerformanceRequest(std::intptr_t handle, std::uint64_t requestId);
+void addSnapshotNapiMicros(std::intptr_t handle, std::uint64_t micros);
+PerformanceMetrics performanceMetrics(std::intptr_t handle, std::uint64_t requestId);
 
 }

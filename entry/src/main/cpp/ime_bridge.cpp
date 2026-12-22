@@ -15,7 +15,9 @@
 #include "tigirl/UserStore.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -51,6 +53,9 @@ struct Session {
 
     std::uint64_t sentenceResources = 1;
     std::uint64_t decoderResources = 0;
+    std::atomic<bool> performanceDiagnostics{false};
+    std::atomic<std::uint64_t> performanceRequest{0};
+    PerformanceMetrics performance;
     bool autoCommit = true;
     bool selfLearningEnabled = true;
     bool privateInput = false;
@@ -62,6 +67,44 @@ struct Session {
 std::mutex sessionsMutex;
 std::map<std::intptr_t, std::shared_ptr<Session>> sessions;
 std::intptr_t nextHandle = 1;
+
+using PerfClock = std::chrono::steady_clock;
+
+std::uint64_t elapsedMicros(PerfClock::time_point start) {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(PerfClock::now() - start).count());
+}
+
+void addMicros(std::uint64_t& target, PerfClock::time_point start) {
+    target += elapsedMicros(start);
+}
+
+void addMetrics(PerformanceMetrics& target, const PerformanceMetrics& source) {
+    target.keyLockWaitMicros += source.keyLockWaitMicros;
+    target.keyEngineMicros += source.keyEngineMicros;
+    target.keyCommitMicros += source.keyCommitMicros;
+    target.keyLearningMicros += source.keyLearningMicros;
+    target.decodeSessionLockWaitMicros += source.decodeSessionLockWaitMicros;
+    target.decodeLockWaitMicros += source.decodeLockWaitMicros;
+    target.decodeRequestMicros += source.decodeRequestMicros;
+    target.decodeLearningMicros += source.decodeLearningMicros;
+    target.decodeComputeMicros += source.decodeComputeMicros;
+    target.decoderLockWaitMicros += source.decoderLockWaitMicros;
+    target.decoderTotalMicros += source.decoderTotalMicros;
+    target.decodeExpandMicros += source.decodeExpandMicros;
+    target.decodeEmitMicros += source.decodeEmitMicros;
+    target.decodeApplyMicros += source.decodeApplyMicros;
+    target.snapshotEngineMicros += source.snapshotEngineMicros;
+    target.snapshotConvertMicros += source.snapshotConvertMicros;
+    target.snapshotNapiMicros += source.snapshotNapiMicros;
+    target.decodeCount += source.decodeCount;
+    target.snapshotCount += source.snapshotCount;
+    target.expandedStates += source.expandedStates;
+    target.rawLength = source.rawLength != 0 ? source.rawLength : target.rawLength;
+    target.candidateCount = source.candidateCount != 0 ? source.candidateCount : target.candidateCount;
+    target.allCandidateCount = source.allCandidateCount != 0
+        ? source.allCandidateCount : target.allCandidateCount;
+}
 
 std::u16string utf8ToUtf16(std::string_view value) {
     std::u16string utf16;
@@ -398,7 +441,12 @@ void destroySession(std::intptr_t handle) {
 
 KeyOutcome processKey(std::intptr_t handle, const KeyInput& input) {
     auto session = findSession(handle);
-    std::lock_guard<std::mutex> lock(session->mutex);
+    const bool trace = session->performanceDiagnostics.load(std::memory_order_relaxed);
+    const auto lockStart = trace ? PerfClock::now() : PerfClock::time_point{};
+    std::unique_lock<std::mutex> lock(session->mutex);
+    if (trace) {
+        addMicros(session->performance.keyLockWaitMicros, lockStart);
+    }
     if (!session->engine) {
         throw std::runtime_error("IME engine is not initialized");
     }
@@ -414,23 +462,52 @@ KeyOutcome processKey(std::intptr_t handle, const KeyInput& input) {
     event.num = input.num;
     event.extended = input.extended;
 
+    const auto engineStart = trace ? PerfClock::now() : PerfClock::time_point{};
     const auto queries = makeQueries(session->queryDecoder.get());
     const auto result = session->engine->process(event, queries);
+    if (trace) {
+        addMicros(session->performance.keyEngineMicros, engineStart);
+    }
+    const auto commitStart = trace ? PerfClock::now() : PerfClock::time_point{};
     commitUserChanges(*session);
+    if (trace) {
+        addMicros(session->performance.keyCommitMicros, commitStart);
+    }
+    const auto learningStart = trace ? PerfClock::now() : PerfClock::time_point{};
     commitSentenceLearning(*session, result);
+    if (trace) {
+        addMicros(session->performance.keyLearningMicros, learningStart);
+    }
     return outcomeFromResult(result);
 }
 
 KeyOutcome processLetterGroup(std::intptr_t handle, const std::u16string& letters) {
     auto session = findSession(handle);
-    std::lock_guard<std::mutex> lock(session->mutex);
+    const bool trace = session->performanceDiagnostics.load(std::memory_order_relaxed);
+    const auto lockStart = trace ? PerfClock::now() : PerfClock::time_point{};
+    std::unique_lock<std::mutex> lock(session->mutex);
+    if (trace) {
+        addMicros(session->performance.keyLockWaitMicros, lockStart);
+    }
     if (!session->engine) {
         throw std::runtime_error("IME engine is not initialized");
     }
+    const auto engineStart = trace ? PerfClock::now() : PerfClock::time_point{};
     const auto queries = makeQueries(session->queryDecoder.get());
     const auto result = session->engine->pressLetterGroup(letters, queries);
+    if (trace) {
+        addMicros(session->performance.keyEngineMicros, engineStart);
+    }
+    const auto commitStart = trace ? PerfClock::now() : PerfClock::time_point{};
     commitUserChanges(*session);
+    if (trace) {
+        addMicros(session->performance.keyCommitMicros, commitStart);
+    }
+    const auto learningStart = trace ? PerfClock::now() : PerfClock::time_point{};
     commitSentenceLearning(*session, result);
+    if (trace) {
+        addMicros(session->performance.keyLearningMicros, learningStart);
+    }
     return outcomeFromResult(result);
 }
 
@@ -481,17 +558,32 @@ bool setCompositionGroups(std::intptr_t handle, const std::vector<std::u16string
 
 bool decodeSentence(std::intptr_t handle) {
     auto session = findSession(handle);
-    std::lock_guard<std::mutex> decodeLock(session->decodeMutex);
+    const bool trace = session->performanceDiagnostics.load(std::memory_order_relaxed);
+    PerformanceMetrics delta;
+    delta.requestId = session->performanceRequest.load(std::memory_order_relaxed);
+    const auto decodeLockStart = trace ? PerfClock::now() : PerfClock::time_point{};
+    std::unique_lock<std::mutex> decodeLock(session->decodeMutex);
+    if (trace) {
+        addMicros(delta.decodeLockWaitMicros, decodeLockStart);
+    }
 
     std::shared_ptr<tiger::SentenceDecoder> decoder;
     tiger::SentenceDecodeTicket ticket;
     bool autoCommit = false;
     {
-        std::lock_guard<std::mutex> lock(session->mutex);
+        const auto sessionLockStart = trace ? PerfClock::now() : PerfClock::time_point{};
+        std::unique_lock<std::mutex> lock(session->mutex);
+        if (trace) {
+            addMicros(delta.decodeSessionLockWaitMicros, sessionLockStart);
+        }
         if (!session->engine || !session->sentenceLexicon) {
             return false;
         }
+        const auto requestStart = trace ? PerfClock::now() : PerfClock::time_point{};
         const auto request = session->engine->sentenceRequest();
+        if (trace) {
+            addMicros(delta.decodeRequestMicros, requestStart);
+        }
         if (!request) {
             return false;
         }
@@ -511,6 +603,7 @@ bool decodeSentence(std::intptr_t handle) {
         return false;
     }
 
+    const auto learningStart = trace ? PerfClock::now() : PerfClock::time_point{};
     if (session->learningStore) {
         try {
             session->learningStore->refresh();
@@ -521,34 +614,65 @@ bool decodeSentence(std::intptr_t handle) {
         ? session->learningStore->snapshot()
         : std::shared_ptr<const tiger::SentenceLearningSnapshot>{};
     decoder->setLearning(learning, sentenceLearningMode());
+    if (trace) {
+        addMicros(delta.decodeLearningMicros, learningStart);
+    }
 
     tiger::SentenceDecodeResult result;
+    tiger::SentenceDecodeMetrics decoderMetrics;
+    const auto decodeStart = trace ? PerfClock::now() : PerfClock::time_point{};
     try {
         result = decoder->decode(
             ticket.raw,
             20,
             autoCommit,
             ticket.requiredPrefix,
-            ticket.lockedPrefix);
+            ticket.lockedPrefix,
+            {},
+            trace ? &decoderMetrics : nullptr);
         decoder->retainCommittedHistory(ticket.raw, ticket.committedRaw);
     } catch (...) {
         return false;
     }
+    if (trace) {
+        addMicros(delta.decodeComputeMicros, decodeStart);
+        delta.decoderLockWaitMicros += decoderMetrics.lockWaitMicros;
+        delta.decoderTotalMicros += decoderMetrics.totalMicros;
+        delta.decodeExpandMicros += decoderMetrics.expandMicros;
+        delta.decodeEmitMicros += decoderMetrics.emitMicros;
+        delta.expandedStates += static_cast<std::uint32_t>(
+            std::max(0, decoderMetrics.expandedStates));
+        ++delta.decodeCount;
+        delta.rawLength = static_cast<std::uint32_t>(ticket.raw.size());
+        delta.candidateCount = static_cast<std::uint32_t>(result.candidates.size());
+    }
 
+    const auto applyStart = trace ? PerfClock::now() : PerfClock::time_point{};
     std::lock_guard<std::mutex> lock(session->mutex);
     if (!session->engine) {
         return false;
     }
-    return session->engine->applySentenceResult(ticket, std::move(result));
+    const bool applied = session->engine->applySentenceResult(ticket, std::move(result));
+    if (trace) {
+        addMicros(delta.decodeApplyMicros, applyStart);
+        addMetrics(session->performance, delta);
+    }
+    return applied;
 }
 
 SnapshotData snapshot(std::intptr_t handle) {
     auto session = findSession(handle);
+    const bool trace = session->performanceDiagnostics.load(std::memory_order_relaxed);
+    const auto engineStart = trace ? PerfClock::now() : PerfClock::time_point{};
     std::lock_guard<std::mutex> lock(session->mutex);
     if (!session->engine) {
         throw std::runtime_error("IME engine is not initialized");
     }
     const auto source = session->engine->snapshot();
+    if (trace) {
+        addMicros(session->performance.snapshotEngineMicros, engineStart);
+    }
+    const auto convertStart = trace ? PerfClock::now() : PerfClock::time_point{};
     SnapshotData data;
     data.chinese = source.chinese;
     data.mode = static_cast<int>(source.mode);
@@ -566,6 +690,13 @@ SnapshotData snapshot(std::intptr_t handle) {
     data.allCandidates.reserve(source.allCandidates.size());
     for (const auto& candidate : source.allCandidates) {
         data.allCandidates.push_back({candidate.display, candidate.commit, candidate.annotation});
+    }
+    if (trace) {
+        addMicros(session->performance.snapshotConvertMicros, convertStart);
+        ++session->performance.snapshotCount;
+        session->performance.rawLength = static_cast<std::uint32_t>(data.raw.size());
+        session->performance.candidateCount = static_cast<std::uint32_t>(data.candidates.size());
+        session->performance.allCandidateCount = static_cast<std::uint32_t>(data.allCandidates.size());
     }
     return data;
 }
@@ -708,6 +839,46 @@ std::size_t learningCount(std::intptr_t handle) {
     } catch (...) {
         return 0;
     }
+}
+
+void setPerformanceDiagnostics(std::intptr_t handle, bool enabled) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    session->performanceDiagnostics.store(enabled, std::memory_order_relaxed);
+    if (!enabled) {
+        session->performanceRequest.store(0, std::memory_order_relaxed);
+        session->performance = {};
+    }
+}
+
+void beginPerformanceRequest(std::intptr_t handle, std::uint64_t requestId) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->performanceDiagnostics.load(std::memory_order_relaxed)) {
+        return;
+    }
+    session->performanceRequest.store(requestId, std::memory_order_relaxed);
+    session->performance = {};
+    session->performance.requestId = requestId;
+}
+
+void addSnapshotNapiMicros(std::intptr_t handle, std::uint64_t micros) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (session->performanceDiagnostics.load(std::memory_order_relaxed) &&
+        session->performanceRequest.load(std::memory_order_relaxed) != 0) {
+        session->performance.snapshotNapiMicros += micros;
+    }
+}
+
+PerformanceMetrics performanceMetrics(std::intptr_t handle, std::uint64_t requestId) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->performanceDiagnostics.load(std::memory_order_relaxed) ||
+        session->performance.requestId != requestId) {
+        return {};
+    }
+    return session->performance;
 }
 
 bool copyRawFile(

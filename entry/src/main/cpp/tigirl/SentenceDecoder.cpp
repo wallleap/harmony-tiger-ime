@@ -4,6 +4,7 @@
 #include "Grapheme.h"
 #include "Unicode.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -308,8 +309,22 @@ void SentenceDecoder::retainCommittedHistory(std::u16string_view input,int commi
     if(floor>states.first && floor-states.first>=64)states.discardBefore(floor);
 }
 SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit,bool evidence,std::u16string_view required,
-    std::shared_ptr<const SentenceLockedPrefix> lockedPrefix,std::shared_ptr<const std::atomic<bool>> cancellation) {
-    std::lock_guard<std::mutex> lock(decodeMutex_);
+    std::shared_ptr<const SentenceLockedPrefix> lockedPrefix,std::shared_ptr<const std::atomic<bool>> cancellation,
+    SentenceDecodeMetrics* metrics) {
+    using Clock=std::chrono::steady_clock;
+    const auto metricsStart=metrics?Clock::now():Clock::time_point{};
+    struct MetricsScope {
+        SentenceDecodeMetrics* metrics;
+        Clock::time_point start;
+        ~MetricsScope() {
+            if(metrics)metrics->totalMicros=static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start).count());
+        }
+    } metricsScope{metrics,metricsStart};
+    const auto lockStart=metrics?Clock::now():Clock::time_point{};
+    std::unique_lock<std::mutex> lock(decodeMutex_);
+    if(metrics)metrics->lockWaitMicros=static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-lockStart).count());
     cancellation_=cancellation.get();
     struct Reset {const std::atomic<bool>*& value;~Reset(){value=nullptr;}} reset{cancellation_};
     checkCancelled();
@@ -324,7 +339,9 @@ SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit
     // A narrowed frontier cannot be widened again by reusing the pruned states.
     if (cache_ && (cache_->locked != lockedPrefix || cache_->lattice->beamWidth != width)) cache_.reset();
     if(cache_ && cache_->raw==raw && cache_->limit==limit && cache_->evidence==evidence && cache_->required==required) {
-        auto result=cache_->result;result.expandedStates=0;return result;
+        auto result=cache_->result;result.expandedStates=0;
+        if(metrics)metrics->expandedStates=0;
+        return result;
     }
     // Take ownership before mutation. Exceptions/cancellation destroy partially
     // updated state and cannot leave a stale cache entry or publish a half result.
@@ -359,7 +376,10 @@ SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit
             }
             seed.mass=seed.score-seed.supplementScore;lattice.states[start].add(std::move(seed),[&](const State& a,const State& b){return lattice.equalText(a,b);});
         }
+        const auto expandStart=metrics?Clock::now():Clock::time_point{};
         expanded=expand(raw,lattice,start);
+        if(metrics)metrics->expandMicros=static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-expandStart).count());
     };
     if(previous && previous->raw==raw)next->lattice=std::move(previous->lattice);
     else if(previous && previous->lattice && !previous->lattice->learningAffected) {
@@ -373,7 +393,10 @@ SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit
            !selector(raw[oldLength]) && from>=previous->lattice->states.first) {
             next->lattice=std::move(previous->lattice);next->lattice->states.resize(length+1);
             next->lattice->evaluated.clear();next->lattice->segments.clear();
+            const auto expandStart=metrics?Clock::now():Clock::time_point{};
             expanded=expand(raw,*next->lattice,from,oldLength);
+            if(metrics)metrics->expandMicros=static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-expandStart).count());
             // Newly reached learning hints can change global beam ordering. An
             // influenced generation is always reconstructed with fresh order.
             if(next->lattice->learningAffected)next->lattice.reset();
@@ -387,7 +410,14 @@ SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit
     }
     previous.reset();
     if(!next->lattice)fresh();
-    next->result=emit(raw,*next->lattice,limit,expanded,evidence,required);checkCancelled();
+    const auto emitStart=metrics?Clock::now():Clock::time_point{};
+    next->result=emit(raw,*next->lattice,limit,expanded,evidence,required);
+    if(metrics){
+        metrics->emitMicros=static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-emitStart).count());
+        metrics->expandedStates=expanded;
+    }
+    checkCancelled();
     next->raw=std::move(raw);next->required=required;next->limit=limit;next->evidence=evidence;
     cache_=std::move(next);return cache_->result;
 }

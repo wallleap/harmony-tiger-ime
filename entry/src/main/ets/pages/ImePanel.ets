@@ -1901,6 +1901,13 @@ struct ImePanel {
   onCandidateSnapshotChanged(): void {
     this.nineKeyQuickSymbolsVisible = false;
     this.refreshPhraseCandidates();
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.completeCandidateDisplay(
+        this.snapshot.raw.length,
+        this.snapshot.allCandidates.length
+      );
+    }
     if (this.snapshot.raw.length > 0 || this.hasCandidateContent()) {
       this.clearActiveClipboardCandidate();
     }

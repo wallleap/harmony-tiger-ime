@@ -187,6 +187,13 @@ struct PreferenceSettings {
           isOn: this.settings.embedCode,
           onToggle: (value: boolean) => this.saveBoolean('embedCode', value)
         })
+        this.DividerRow()
+        SettingsSwitchRow({
+          title: '性能诊断日志',
+          subtitle: '记录按键、解码、快照和候选显示耗时；不记录输入内容，仅用于排查卡顿',
+          isOn: this.settings.performanceDiagnostics,
+          onToggle: (value: boolean) => this.saveBoolean('performanceDiagnostics', value)
+        })
       } else if (this.section === 'behavior') {
         SettingsSwitchRow({
           title: 'Shift 切换中英文',

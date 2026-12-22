@@ -134,6 +134,7 @@ export interface ImeSettings {
   clipboardCandidateDisplay: boolean;
   keySwipeUpEnabled: boolean;
   keySwipeDownEnabled: boolean;
+  performanceDiagnostics: boolean;
   keyboardLayout: number;
   toolbarShortcutIds: string[];
 }
@@ -217,6 +218,7 @@ export const DEFAULT_SETTINGS: ImeSettings = {
   clipboardCandidateDisplay: true,
   keySwipeUpEnabled: true,
   keySwipeDownEnabled: false,
+  performanceDiagnostics: false,
   keyboardLayout: 26,
   toolbarShortcutIds: DEFAULT_TOOLBAR_SHORTCUT_IDS.slice()
 };
@@ -299,6 +301,7 @@ export function cloneSettings(source: ImeSettings): ImeSettings {
     clipboardCandidateDisplay: source.clipboardCandidateDisplay,
     keySwipeUpEnabled: source.keySwipeUpEnabled,
     keySwipeDownEnabled: source.keySwipeDownEnabled,
+    performanceDiagnostics: source.performanceDiagnostics,
     keyboardLayout: source.keyboardLayout,
     toolbarShortcutIds: source.toolbarShortcutIds.slice()
   };
@@ -372,6 +375,7 @@ export function normalizeSettings(input: ImeSettings): ImeSettings {
     clipboardCandidateDisplay: input.clipboardCandidateDisplay !== false,
     keySwipeUpEnabled: input.keySwipeUpEnabled !== false,
     keySwipeDownEnabled: input.keySwipeDownEnabled === true,
+    performanceDiagnostics: input.performanceDiagnostics === true,
     keyboardLayout: normalizeKeyboardLayout(input.keyboardLayout),
     toolbarShortcutIds: normalizeToolbarShortcutIds(input.toolbarShortcutIds, migrateKeyboardLayoutShortcut)
   };

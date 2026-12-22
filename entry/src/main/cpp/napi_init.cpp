@@ -1,6 +1,7 @@
 #include "napi/native_api.h"
 #include "ime_bridge.h"
 
+#include <chrono>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -295,6 +296,53 @@ napi_value makeStatus(napi_env env, const SessionStatus& status) {
     return object;
 }
 
+napi_value makePerformanceMetrics(napi_env env, const PerformanceMetrics& metrics) {
+    napi_value object = nullptr;
+    napi_create_object(env, &object);
+    setDouble(env, object, "requestId", static_cast<double>(metrics.requestId));
+    setDouble(env, object, "keyLockWaitMicros",
+        static_cast<double>(metrics.keyLockWaitMicros));
+    setDouble(env, object, "keyEngineMicros",
+        static_cast<double>(metrics.keyEngineMicros));
+    setDouble(env, object, "keyCommitMicros",
+        static_cast<double>(metrics.keyCommitMicros));
+    setDouble(env, object, "keyLearningMicros",
+        static_cast<double>(metrics.keyLearningMicros));
+    setDouble(env, object, "decodeSessionLockWaitMicros",
+        static_cast<double>(metrics.decodeSessionLockWaitMicros));
+    setDouble(env, object, "decodeLockWaitMicros",
+        static_cast<double>(metrics.decodeLockWaitMicros));
+    setDouble(env, object, "decodeRequestMicros",
+        static_cast<double>(metrics.decodeRequestMicros));
+    setDouble(env, object, "decodeLearningMicros",
+        static_cast<double>(metrics.decodeLearningMicros));
+    setDouble(env, object, "decodeComputeMicros",
+        static_cast<double>(metrics.decodeComputeMicros));
+    setDouble(env, object, "decoderLockWaitMicros",
+        static_cast<double>(metrics.decoderLockWaitMicros));
+    setDouble(env, object, "decoderTotalMicros",
+        static_cast<double>(metrics.decoderTotalMicros));
+    setDouble(env, object, "decodeExpandMicros",
+        static_cast<double>(metrics.decodeExpandMicros));
+    setDouble(env, object, "decodeEmitMicros",
+        static_cast<double>(metrics.decodeEmitMicros));
+    setDouble(env, object, "decodeApplyMicros",
+        static_cast<double>(metrics.decodeApplyMicros));
+    setDouble(env, object, "snapshotEngineMicros",
+        static_cast<double>(metrics.snapshotEngineMicros));
+    setDouble(env, object, "snapshotConvertMicros",
+        static_cast<double>(metrics.snapshotConvertMicros));
+    setDouble(env, object, "snapshotNapiMicros",
+        static_cast<double>(metrics.snapshotNapiMicros));
+    setUint(env, object, "decodeCount", metrics.decodeCount);
+    setUint(env, object, "snapshotCount", metrics.snapshotCount);
+    setUint(env, object, "expandedStates", metrics.expandedStates);
+    setUint(env, object, "rawLength", metrics.rawLength);
+    setUint(env, object, "candidateCount", metrics.candidateCount);
+    setUint(env, object, "allCandidateCount", metrics.allCandidateCount);
+    return object;
+}
+
 template <typename Fn>
 napi_value guard(napi_env env, Fn&& fn) {
     try {
@@ -427,7 +475,15 @@ napi_value DecodeSentence(napi_env env, napi_callback_info info) {
 napi_value GetSnapshot(napi_env env, napi_callback_info info) {
     return guard(env, [&]() {
         const auto args = getArgs(env, info, 1);
-        return makeSnapshot(env, snapshot(handleValue(env, args[0])));
+        const auto handle = handleValue(env, args[0]);
+        const auto start = std::chrono::steady_clock::now();
+        const auto data = snapshot(handle);
+        auto object = makeSnapshot(env, data);
+        addSnapshotNapiMicros(
+            handle,
+            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - start).count()));
+        return object;
     });
 }
 
@@ -538,6 +594,45 @@ napi_value GetLearningCount(napi_env env, napi_callback_info info) {
     });
 }
 
+napi_value SetPerformanceDiagnostics(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        setPerformanceDiagnostics(handleValue(env, args[0]), boolValue(env, args[1]));
+        napi_value undefined = nullptr;
+        napi_get_undefined(env, &undefined);
+        return undefined;
+    });
+}
+
+napi_value BeginPerformanceRequest(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        const auto requestId = int64Value(env, args[1], "performance request ID");
+        if (requestId <= 0) {
+            throw std::runtime_error("performance request ID must be positive");
+        }
+        beginPerformanceRequest(
+            handleValue(env, args[0]),
+            static_cast<std::uint64_t>(requestId));
+        napi_value undefined = nullptr;
+        napi_get_undefined(env, &undefined);
+        return undefined;
+    });
+}
+
+napi_value GetPerformanceMetrics(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        const auto requestId = int64Value(env, args[1], "performance request ID");
+        if (requestId <= 0) {
+            throw std::runtime_error("performance request ID must be positive");
+        }
+        return makePerformanceMetrics(env, performanceMetrics(
+            handleValue(env, args[0]),
+            static_cast<std::uint64_t>(requestId)));
+    });
+}
+
 napi_value CopyRawFile(napi_env env, napi_callback_info info) {
     return guard(env, [&]() {
         const auto args = getArgs(env, info, 4);
@@ -626,6 +721,9 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "setPrivateInput", nullptr, SetPrivateInput, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "clearLearning", nullptr, ClearLearning, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getLearningCount", nullptr, GetLearningCount, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setPerformanceDiagnostics", nullptr, SetPerformanceDiagnostics, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "beginPerformanceRequest", nullptr, BeginPerformanceRequest, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "getPerformanceMetrics", nullptr, GetPerformanceMetrics, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "copyRawFile", nullptr, CopyRawFile, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "gzipRawFileSize", nullptr, GzipRawFileSize, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "inflateRawFile", nullptr, InflateRawFile, nullptr, nullptr, nullptr, napi_default, nullptr }

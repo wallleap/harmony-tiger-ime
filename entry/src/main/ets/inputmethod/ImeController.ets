@@ -3,13 +3,14 @@ import {
   inputMethodEngine
 } from '@kit.IMEKit';
 import { display } from '@kit.ArkUI';
-import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo, pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { Action as InputAction, inputDevice, KeyCode, KeyEvent as InputKeyEvent } from '@kit.InputKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { bundleManager, Want } from '@kit.AbilityKit';
 import {
   cancel as nativeCancel,
+  beginPerformanceRequest as nativeBeginPerformanceRequest,
   clearLearning as nativeClearLearning,
   configureShortcut,
   createEngine,
@@ -18,6 +19,7 @@ import {
   focusChanged,
   gzipRawFileSize,
   getSnapshot,
+  getPerformanceMetrics,
   getStatus,
   inflateRawFile,
   processKey,
@@ -27,9 +29,11 @@ import {
   setCompositionGroups as nativeSetCompositionGroups,
   setCompositionRaw as nativeSetCompositionRaw,
   setPrivateInput,
+  setPerformanceDiagnostics as nativeSetPerformanceDiagnostics,
   ConfigureOptions as NativeConfigureOptions,
   KeyInput as NativeKeyInput,
   KeyOutcome as NativeKeyOutcome,
+  PerformanceMetrics as NativePerformanceMetrics,
   SessionStatus as NativeSessionStatus,
   SnapshotData as NativeSnapshotData
 } from 'libtiger_ime.so';
@@ -131,6 +135,32 @@ interface UndoEntry {
   text: string;
   position: number;
   replacement: string;
+}
+
+interface ActivePerformanceRequest {
+  requestId: number;
+  source: string;
+  startedNanos: number;
+  snapshotViewMicros: number;
+  snapshotReads: number;
+}
+
+interface PublishedPerformanceRequest {
+  requestId: number;
+  source: string;
+  startedNanos: number;
+}
+
+function performanceNanos(): number {
+  try {
+    return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP, true);
+  } catch (_error) {
+    return Date.now() * 1000000;
+  }
+}
+
+function elapsedMicros(startNanos: number): number {
+  return Math.max(0, Math.round((performanceNanos() - startNanos) / 1000));
 }
 
 export const STORAGE_INPUT_SESSION = 'imeInputSession';
@@ -330,6 +360,10 @@ export class ImeController {
   private clipboardPermissionDeadline: number = 0;
   private clipboardCandidateShownIds: Set<string> = new Set<string>();
   private entrySequence: number = 0;
+  private performanceRequestSequence: number = 0;
+  private activePerformanceRequest: ActivePerformanceRequest | null = null;
+  private publishedPerformanceRequest: PublishedPerformanceRequest | null = null;
+  private performanceDisplayTimer: number = -1;
   private localTarget: LocalTextTarget | null = null;
   private localLiteralMode: boolean = false;
   private voice: VoiceAsr | null = null;
@@ -422,6 +456,7 @@ export class ImeController {
   };
 
   private finishInputSession(): void {
+    this.clearPerformanceRequest();
     this.cancelVoice();
     this.cancelClipboardPermissionWait();
     this.focusReconcileSequence++;
@@ -716,6 +751,7 @@ export class ImeController {
   }
 
   onDestroy(): void {
+    this.clearPerformanceRequest();
     this.cancelVoice();
     this.cancelClipboardPermissionWait();
     this.destroyed = true;
@@ -785,6 +821,76 @@ export class ImeController {
     return this.settings;
   }
 
+  completeCandidateDisplay(rawLength: number, candidateCount: number): void {
+    if (!this.settings.performanceDiagnostics || rawLength === 0 || candidateCount === 0) {
+      return;
+    }
+    const pending = this.publishedPerformanceRequest;
+    if (pending === null) {
+      return;
+    }
+    const requestId = pending.requestId;
+    if (this.performanceDisplayTimer >= 0) {
+      clearTimeout(this.performanceDisplayTimer);
+    }
+    this.performanceDisplayTimer = setTimeout(() => {
+      this.performanceDisplayTimer = -1;
+      const current = this.publishedPerformanceRequest;
+      if (current === null || current.requestId !== requestId) {
+        return;
+      }
+      hilog.info(
+        DOMAIN,
+        TAG,
+        'perf-display request_id=%{public}d source=%{public}s layout=%{public}d first_candidate_ms=%{public}f raw_length=%{public}d candidates=%{public}d',
+        current.requestId,
+        current.source,
+        this.settings.keyboardLayout,
+        elapsedMicros(current.startedNanos) / 1000,
+        rawLength,
+        candidateCount
+      );
+      this.publishedPerformanceRequest = null;
+    }, 0);
+  }
+
+  private beginPerformanceRequest(source: string): void {
+    if (!this.settings.performanceDiagnostics || this.handle <= 0) {
+      return;
+    }
+    if (this.activePerformanceRequest !== null &&
+      elapsedMicros(this.activePerformanceRequest.startedNanos) < 1000000) {
+      return;
+    }
+    if (this.performanceDisplayTimer >= 0) {
+      clearTimeout(this.performanceDisplayTimer);
+      this.performanceDisplayTimer = -1;
+    }
+    this.publishedPerformanceRequest = null;
+    const requestId = ++this.performanceRequestSequence;
+    this.activePerformanceRequest = {
+      requestId: requestId,
+      source: source,
+      startedNanos: performanceNanos(),
+      snapshotViewMicros: 0,
+      snapshotReads: 0
+    };
+    try {
+      nativeBeginPerformanceRequest(this.handle, requestId);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'beginPerformanceRequest failed: %{public}s', errorText(error as Error));
+    }
+  }
+
+  private clearPerformanceRequest(): void {
+    this.activePerformanceRequest = null;
+    this.publishedPerformanceRequest = null;
+    if (this.performanceDisplayTimer >= 0) {
+      clearTimeout(this.performanceDisplayTimer);
+      this.performanceDisplayTimer = -1;
+    }
+  }
+
   isInputActive(): boolean {
     return !this.destroyed && this.keyboardController !== null && this.inputClient !== null;
   }
@@ -812,6 +918,7 @@ export class ImeController {
     if (!this.ready || this.handle <= 0) {
       return;
     }
+    this.beginPerformanceRequest('composition-edit');
     const minimum = raw.startsWith('·') ? 1 : 0;
     if (raw.length <= minimum) {
       try {
@@ -840,6 +947,7 @@ export class ImeController {
     if (!this.ready || this.handle <= 0) {
       return;
     }
+    this.beginPerformanceRequest('composition-edit');
     if (groups.length === 0) {
       try {
         nativeCancel(this.handle);
@@ -925,6 +1033,7 @@ export class ImeController {
       }
       return;
     }
+    this.beginPerformanceRequest('letter-group');
     let outcome: NativeKeyOutcome;
     try {
       outcome = this.runNativeLetterGroup(letters);
@@ -1008,6 +1117,7 @@ export class ImeController {
       }
       return;
     }
+    this.beginPerformanceRequest('letter');
     if (this.snapshot.raw.length > 0 && this.compositionCursor < this.snapshot.raw.length) {
       const mixed = this.snapshot.surface.length > 0 && this.snapshot.mode !== 5;
       const text = uppercase && mixed ? upper : letter.toLowerCase();
@@ -1548,6 +1658,7 @@ export class ImeController {
     if (!this.ready || this.handle <= 0 || this.inputClient === null) {
       return;
     }
+    this.beginPerformanceRequest('candidate-select');
     try {
       const nativeIndex = this.snapshot.mode === 5
         ? index
@@ -1570,6 +1681,7 @@ export class ImeController {
     if (!this.ready || this.handle <= 0 || this.inputClient === null) {
       return;
     }
+    this.beginPerformanceRequest('candidate-select');
     try {
       const outcome = nativeSelectCandidate(this.handle, nativeIndex);
       this.ensureSentenceDecoded();
@@ -1596,6 +1708,7 @@ export class ImeController {
       }
       return;
     }
+    this.beginPerformanceRequest('symbol');
     let prefix = '';
     if (this.snapshot.raw.length > 0) {
       try {
@@ -1625,6 +1738,7 @@ export class ImeController {
     if (!this.ready || this.handle <= 0) {
       return;
     }
+    this.beginPerformanceRequest('language-toggle');
     try {
       const outcome = nativeSetChinese(this.handle, !this.snapshot.chinese);
       const view = this.readSnapshotView();
@@ -1641,6 +1755,7 @@ export class ImeController {
     if (!this.ready || this.handle <= 0) {
       return;
     }
+    this.beginPerformanceRequest('cancel-composition');
     try {
       nativeCancel(this.handle);
     } catch (error) {
@@ -2648,6 +2763,15 @@ export class ImeController {
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'configureShortcut failed: %{public}s', errorText(error as Error));
     }
+    try {
+      nativeSetPerformanceDiagnostics(this.handle, this.settings.performanceDiagnostics);
+      if (!this.settings.performanceDiagnostics) {
+        this.clearPerformanceRequest();
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'set performance diagnostics failed: %{public}s',
+        errorText(error as Error));
+    }
   }
 
   private initializeEngine(): void {
@@ -3427,6 +3551,9 @@ export class ImeController {
     if (!down && event.action !== InputAction.UP) {
       return false;
     }
+    if (down) {
+      this.beginPerformanceRequest('physical-key');
+    }
     const vk = this.mapKeyCode(event.key.code);
     if (vk <= 0) {
       return false;
@@ -3469,6 +3596,7 @@ export class ImeController {
     if (!this.ready || this.handle <= 0 || this.inputClient === null) {
       return;
     }
+    this.beginPerformanceRequest('mapped-key');
     const downInput: NativeKeyInput = {
       vk: vk,
       down: true,
@@ -3656,7 +3784,14 @@ export class ImeController {
       return EMPTY_SNAPSHOT;
     }
     try {
-      return toSnapshotView(getSnapshot(this.handle));
+      const data = getSnapshot(this.handle);
+      const conversionStart = this.activePerformanceRequest !== null ? performanceNanos() : 0;
+      const view = toSnapshotView(data);
+      if (this.activePerformanceRequest !== null) {
+        this.activePerformanceRequest.snapshotViewMicros += elapsedMicros(conversionStart);
+        this.activePerformanceRequest.snapshotReads++;
+      }
+      return view;
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'getSnapshot failed: %{public}s', errorText(error as Error));
       return this.snapshot;
@@ -3664,6 +3799,16 @@ export class ImeController {
   }
 
   private publishSnapshot(view: SnapshotView): void {
+    const performance = this.activePerformanceRequest;
+    if (performance !== null) {
+      this.publishedPerformanceRequest = {
+        requestId: performance.requestId,
+        source: performance.source,
+        startedNanos: performance.startedNanos
+      };
+      this.activePerformanceRequest = null;
+    }
+    const publishStart = performance !== null ? performanceNanos() : 0;
     this.compositionCursor = Math.max(0, Math.min(this.compositionCursor, view.raw.length));
     const published: SnapshotView = {
       chinese: view.chinese,
@@ -3681,9 +3826,58 @@ export class ImeController {
     };
     this.snapshot = published;
     AppStorage.setOrCreate(STORAGE_SNAPSHOT, published);
+    if (performance !== null) {
+      this.logPerformanceMetrics(performance, elapsedMicros(publishStart), published);
+    }
     if (this.hasPhysicalKeyboard) {
       this.updateCandidateVisibility();
       this.ensureFloatingToolbarVisible(false);
+    }
+  }
+
+  private logPerformanceMetrics(
+    request: ActivePerformanceRequest,
+    publishMicros: number,
+    view: SnapshotView
+  ): void {
+    try {
+      const metrics: NativePerformanceMetrics = getPerformanceMetrics(this.handle, request.requestId);
+      hilog.info(
+        DOMAIN,
+        TAG,
+        'perf-input request_id=%{public}d source=%{public}s layout=%{public}d total_ms=%{public}f key_lock_ms=%{public}f engine_ms=%{public}f key_commit_ms=%{public}f key_learning_ms=%{public}f decode_session_lock_ms=%{public}f decode_lock_ms=%{public}f decode_request_ms=%{public}f decode_learning_ms=%{public}f decode_compute_ms=%{public}f decoder_lock_ms=%{public}f decoder_total_ms=%{public}f decode_expand_ms=%{public}f decode_emit_ms=%{public}f decode_apply_ms=%{public}f snapshot_engine_ms=%{public}f snapshot_convert_ms=%{public}f snapshot_napi_ms=%{public}f snapshot_view_ms=%{public}f publish_ms=%{public}f decodes=%{public}d expanded=%{public}d raw_length=%{public}d candidates=%{public}d all_candidates=%{public}d snapshot_reads=%{public}d',
+        request.requestId,
+        request.source,
+        this.settings.keyboardLayout,
+        elapsedMicros(request.startedNanos) / 1000,
+        metrics.keyLockWaitMicros / 1000,
+        metrics.keyEngineMicros / 1000,
+        metrics.keyCommitMicros / 1000,
+        metrics.keyLearningMicros / 1000,
+        metrics.decodeSessionLockWaitMicros / 1000,
+        metrics.decodeLockWaitMicros / 1000,
+        metrics.decodeRequestMicros / 1000,
+        metrics.decodeLearningMicros / 1000,
+        metrics.decodeComputeMicros / 1000,
+        metrics.decoderLockWaitMicros / 1000,
+        metrics.decoderTotalMicros / 1000,
+        metrics.decodeExpandMicros / 1000,
+        metrics.decodeEmitMicros / 1000,
+        metrics.decodeApplyMicros / 1000,
+        metrics.snapshotEngineMicros / 1000,
+        metrics.snapshotConvertMicros / 1000,
+        metrics.snapshotNapiMicros / 1000,
+        request.snapshotViewMicros / 1000,
+        publishMicros / 1000,
+        metrics.decodeCount,
+        metrics.expandedStates,
+        view.raw.length,
+        view.candidates.length,
+        view.allCandidates.length,
+        request.snapshotReads
+      );
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'getPerformanceMetrics failed: %{public}s', errorText(error as Error));
     }
   }
 

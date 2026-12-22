@@ -88,6 +88,15 @@ struct SentenceDecodeResult {
     std::shared_ptr<const MappedSentenceSupplement> supplemental;
     SentenceEarlyCommitEvidence earlyCommitEvidence;
 };
+// Optional diagnostics populated only when the caller requests them. The
+// default decode path does not read the clock.
+struct SentenceDecodeMetrics {
+    std::uint64_t lockWaitMicros=0;
+    std::uint64_t totalMicros=0;
+    std::uint64_t expandMicros=0;
+    std::uint64_t emitMicros=0;
+    int expandedStates=0;
+};
 struct SentenceDecoderOptions {
     int beamWidth=2000;
     double rankPenalty=0.03;
@@ -116,7 +125,8 @@ public:
     SentenceDecodeResult decode(std::u16string_view raw,int candidateLimit=20,
         bool includeEarlyCommitEvidence=false,std::u16string_view requiredTextPrefix={},
         std::shared_ptr<const SentenceLockedPrefix> lockedPrefix={},
-        std::shared_ptr<const std::atomic<bool>> cancellation={});
+        std::shared_ptr<const std::atomic<bool>> cancellation={},
+        SentenceDecodeMetrics* metrics=nullptr);
     void resetDecodeCache();
     // Drop only old position buckets, not competing frontier states, their
     // scores/text/boundaries, or committed raw coordinates. Earlier edits rebuild.

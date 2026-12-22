@@ -40,6 +40,8 @@ export function withBooleanSetting(current: ImeSettings, name: string, value: bo
     next.keySwipeUpEnabled = value;
   } else if (name === 'keySwipeDownEnabled') {
     next.keySwipeDownEnabled = value;
+  } else if (name === 'performanceDiagnostics') {
+    next.performanceDiagnostics = value;
   } else {
     return null;
   }
