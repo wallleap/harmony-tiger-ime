@@ -808,6 +808,62 @@ void testFivegramScoreCache(const std::filesystem::path& directory) {
         "score is identical after cache eviction");
 }
 
+void testSentenceLongMemoryControl(const std::filesystem::path& directory) {
+    const auto file = writeFixture(directory, prepareSentenceLexicon({
+        {u"qet", {u"甲", u"乙", u"丙", u"丁"}}
+    }), u"long-memory-sentence.tcd");
+    auto lexicon = std::make_shared<SentenceLexicon>(Dictionary::Open(file));
+    SentenceDecoderOptions options;
+    options.beamWidth = 64;
+    SentenceDecoder decoder(lexicon, {}, options);
+    const auto repeated = [](int count) {
+        std::u16string raw;
+        for (int index = 0; index < count; ++index) raw += u"qet";
+        return raw;
+    };
+
+    const auto shortRaw = repeated(34);
+    decoder.decode(shortRaw, 20, true);
+    const auto shortPeak = decoder.memoryStatus();
+    require(shortPeak.peakPositions > 0 && shortPeak.peakBoundaryNodes > 0,
+        "100-key decode records peak memory");
+    decoder.retainCommittedHistory(shortRaw, 96);
+    const auto shortRetained = decoder.memoryStatus();
+    require(shortRetained.discardedPositions > 0 &&
+        shortRetained.positions < shortRaw.size(),
+        "100-key committed history is discarded");
+
+    const auto longRaw = repeated(100);
+    decoder.decode(longRaw, 20, true);
+    const auto longPeak = decoder.memoryStatus();
+    require(longPeak.peakPositions >= longRaw.size() / 2 &&
+        longPeak.peakBoundaryNodes > shortPeak.peakBoundaryNodes,
+        "300-key decode records bounded peak growth");
+    decoder.retainCommittedHistory(longRaw, 288);
+    const auto retained = decoder.memoryStatus();
+    require(retained.discardedPositions > shortRetained.discardedPositions &&
+        retained.positions < longRaw.size(),
+        "300-key committed history is discarded");
+
+    const auto shortened = longRaw.substr(0, 240);
+    const auto incremental = decoder.decode(shortened, 20, true);
+    const auto full = decoder.decodeFull(shortened, 20, true);
+    require(incremental.candidates.size() == full.candidates.size() &&
+        incremental.confidencePool().size() == full.confidencePool().size(),
+        "long backspace keeps candidate counts");
+    for (std::size_t index = 0; index < full.candidates.size(); ++index) {
+        require(incremental.candidates[index].text == full.candidates[index].text,
+            "long backspace keeps candidate order");
+        require(static_cast<bool>(incremental.candidates[index].boundary) ==
+            static_cast<bool>(full.candidates[index].boundary),
+            "long backspace keeps boundaries");
+    }
+    decoder.resetDecodeCache();
+    const auto cleared = decoder.memoryStatus();
+    require(cleared.positions == 0 && cleared.states == 0 && cleared.boundaryNodes == 0,
+        "clearing the decode cache releases history");
+}
+
 void testGroupedLearningDiffUsesExpandedCode() {
     const std::u16string groupedRaw = std::u16string(1, groupedCodeTokenFor(u"qw")) +
         std::u16string(1, groupedCodeTokenFor(u"er"));
@@ -1557,6 +1613,7 @@ int main() {
         testGroupedSentenceSearch(temp);
         testSentenceIncrementalDecode(temp);
         testFivegramScoreCache(temp);
+        testSentenceLongMemoryControl(temp);
         testGroupedLearningDiffUsesExpandedCode();
         testSentenceSessionAndStaleGeneration(temp);
         testSentenceTicketLifecycle(temp);

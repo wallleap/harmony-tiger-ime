@@ -295,7 +295,10 @@ SentenceDecoderMemory SentenceDecoder::memoryStatus() const {
     for(const auto& b:cache_->lattice->states.values){result.states+=b.values.size();result.stateCapacity+=b.values.capacity();}
     result.stateBytes=result.stateCapacity*sizeof(State);result.boundaryNodes=cache_->lattice->boundaries.size();
     result.boundaryCapacity=cache_->lattice->boundaries.capacity();result.boundaryBytes=result.boundaryCapacity*sizeof(Lattice::Boundary);
-    result.publishedBoundaries=cache_->lattice->publishedBoundaries.size();return result;
+    result.publishedBoundaries=cache_->lattice->publishedBoundaries.size();
+    result.discardedPositions=discardedPositions_;result.discardedStates=discardedStates_;
+    result.peakPositions=peakPositions_;result.peakStates=peakStates_;result.peakBoundaryNodes=peakBoundaryNodes_;
+    return result;
 }
 SentenceDecoderCacheStats SentenceDecoder::cacheStats() const {
     std::lock_guard<std::mutex> lock(decodeMutex_);return cacheStats_;
@@ -309,7 +312,13 @@ void SentenceDecoder::retainCommittedHistory(std::u16string_view input,int commi
     // Absolute offsets and the original boundary chains deliberately stay intact.
     const int floor=std::min(committedRaw,static_cast<int>(cache_->raw.size())-maxCode-tail);
     auto& states=cache_->lattice->states;
-    if(floor>states.first && floor-states.first>=64)states.discardBefore(floor);
+    if(floor>states.first && floor-states.first>=64){
+        const auto first=states.first;std::size_t removedStates=0;
+        for(int position=first;position<floor;++position)removedStates+=states[position].values.size();
+        states.discardBefore(floor);
+        discardedPositions_+=static_cast<std::uint64_t>(states.first-first);
+        discardedStates_+=static_cast<std::uint64_t>(removedStates);
+    }
 }
 SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit,bool evidence,std::u16string_view required,
     std::shared_ptr<const SentenceLockedPrefix> lockedPrefix,std::shared_ptr<const std::atomic<bool>> cancellation,
@@ -473,7 +482,13 @@ SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit
     }
     checkCancelled();
     next->raw=std::move(raw);next->required=required;next->limit=limit;next->evidence=evidence;
-    cache_=std::move(next);return cache_->result;
+    cache_=std::move(next);
+    const auto& lattice=*cache_->lattice;
+    peakPositions_=std::max(peakPositions_,lattice.states.values.size());
+    std::size_t statesCount=0;for(const auto& bucket:lattice.states.values)statesCount+=bucket.values.size();
+    peakStates_=std::max(peakStates_,statesCount);
+    peakBoundaryNodes_=std::max(peakBoundaryNodes_,lattice.boundaries.size());
+    return cache_->result;
 }
 bool SentenceDecoder::isProperCodePrefix(std::u16string_view raw) const {
     return lexicon_->isProperCodePrefix(normalizeRawCode(raw));

@@ -71,6 +71,8 @@ struct SentenceDecodeCancelled : std::exception {
 struct SentenceDecoderMemory {
     std::size_t positions=0,states=0,stateCapacity=0,stateBytes=0;
     std::size_t boundaryNodes=0,boundaryCapacity=0,boundaryBytes=0,publishedBoundaries=0;
+    std::uint64_t discardedPositions=0,discardedStates=0;
+    std::size_t peakPositions=0,peakStates=0,peakBoundaryNodes=0;
 };
 enum class SentenceDecodeCachePath : unsigned {
     None,ExactHit,ResultReuse,AppendReuse,BackspaceReuse,FullRebuild
@@ -168,6 +170,8 @@ private:
     std::u16string learningMode_;
     std::unique_ptr<Cache> cache_;
     SentenceDecoderCacheStats cacheStats_;
+    std::uint64_t discardedPositions_=0,discardedStates_=0;
+    std::size_t peakPositions_=0,peakStates_=0,peakBoundaryNodes_=0;
     mutable std::mutex decodeMutex_;
     double transition(Lattice& lattice,std::u16string_view previous2,std::u16string_view previous1,std::u16string_view target) const;
     double step(Lattice&,SentenceLmHistory&,std::u16string_view,std::u16string_view,std::u16string_view) const;
