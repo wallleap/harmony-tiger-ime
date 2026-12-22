@@ -29,6 +29,9 @@ struct SentencePathBoundary {
     double learningReward=0;
     int learningRawStart=0,learningTextStart=0;
     std::uint64_t textHash=0; // Internal rolling UTF-16 hash; ranking never depends on collisions.
+    // Exact letters represented by this edge. Selectors are appended by the
+    // decoder so learning never stores private grouped-code placeholders.
+    std::u16string actualCode;
 };
 struct SentenceLockedPrefix {
     std::u16string rawCode,text;

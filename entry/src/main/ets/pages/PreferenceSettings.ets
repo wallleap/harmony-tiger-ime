@@ -172,8 +172,8 @@ struct PreferenceSettings {
         })
         this.DividerRow()
         SettingsNumberRow({
-          title: '每页候选数',
-          subtitle: '候选栏每页显示的候选数量（1–10）',
+          title: '外接键盘每页候选数',
+          subtitle: '仅用于外接键盘候选窗，软键盘显示全部候选（1–10）',
           value: this.settings.pageSize,
           minimum: 1,
           maximum: 10,

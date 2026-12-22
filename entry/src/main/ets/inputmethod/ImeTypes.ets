@@ -59,14 +59,16 @@ export const TOOLBAR_SHORTCUT_IDS: string[] = [
   'learning',
   'skin',
   'traditional',
-  'feedback'
+  'feedback',
+  'keyboardLayout'
 ];
 export const DEFAULT_TOOLBAR_SHORTCUT_IDS: string[] = [
   'emoji',
   'annotation',
   'clipboard',
   'model',
-  'learning'
+  'learning',
+  'keyboardLayout'
 ];
 
 export interface FloatingToolbarPosition {
@@ -97,7 +99,11 @@ export interface SnapshotView {
   selectedCandidate: number;
   sentenceDecodePending: boolean;
   compositionCursor: number;
+  compositionGroups: string[];
+  // Current page for the external-keyboard candidate window.
   candidates: CandidateView[];
+  // Complete list for the on-screen keyboard.
+  allCandidates: CandidateView[];
 }
 
 export interface ImeSettings {
@@ -128,6 +134,7 @@ export interface ImeSettings {
   clipboardCandidateDisplay: boolean;
   keySwipeUpEnabled: boolean;
   keySwipeDownEnabled: boolean;
+  keyboardLayout: number;
   toolbarShortcutIds: string[];
 }
 
@@ -180,7 +187,9 @@ export const EMPTY_SNAPSHOT: SnapshotView = {
   selectedCandidate: -1,
   sentenceDecodePending: false,
   compositionCursor: 0,
-  candidates: []
+  compositionGroups: [],
+  candidates: [],
+  allCandidates: []
 };
 
 export const DEFAULT_SETTINGS: ImeSettings = {
@@ -208,6 +217,7 @@ export const DEFAULT_SETTINGS: ImeSettings = {
   clipboardCandidateDisplay: true,
   keySwipeUpEnabled: true,
   keySwipeDownEnabled: false,
+  keyboardLayout: 26,
   toolbarShortcutIds: DEFAULT_TOOLBAR_SHORTCUT_IDS.slice()
 };
 
@@ -289,11 +299,20 @@ export function cloneSettings(source: ImeSettings): ImeSettings {
     clipboardCandidateDisplay: source.clipboardCandidateDisplay,
     keySwipeUpEnabled: source.keySwipeUpEnabled,
     keySwipeDownEnabled: source.keySwipeDownEnabled,
+    keyboardLayout: source.keyboardLayout,
     toolbarShortcutIds: source.toolbarShortcutIds.slice()
   };
 }
 
-export function normalizeToolbarShortcutIds(ids: string[] | undefined): string[] {
+export function normalizeKeyboardLayout(value: number | undefined): number {
+  return value === 9 || value === 14 || value === 18 || value === 26 ? value : 26;
+}
+
+export function keyboardLayoutName(layout: number): string {
+  return `${normalizeKeyboardLayout(layout)} 键`;
+}
+
+export function normalizeToolbarShortcutIds(ids: string[] | undefined, migrateKeyboardLayout: boolean = false): string[] {
   if (ids === undefined) {
     return DEFAULT_TOOLBAR_SHORTCUT_IDS.slice();
   }
@@ -303,6 +322,9 @@ export function normalizeToolbarShortcutIds(ids: string[] | undefined): string[]
     if (TOOLBAR_SHORTCUT_IDS.indexOf(id) >= 0 && normalized.indexOf(id) < 0) {
       normalized.push(id);
     }
+  }
+  if (migrateKeyboardLayout && normalized.length > 0 && normalized.indexOf('keyboardLayout') < 0) {
+    normalized.push('keyboardLayout');
   }
   return normalized.length > 0 ? normalized : DEFAULT_TOOLBAR_SHORTCUT_IDS.slice();
 }
@@ -316,6 +338,7 @@ export function clampSettingNumber(value: number, fallback: number, minimum: num
 }
 
 export function normalizeSettings(input: ImeSettings): ImeSettings {
+  const migrateKeyboardLayoutShortcut = input.keyboardLayout === undefined;
   const legacyCommentEnabled = input.showComment === true;
   const commentPinyin = input.commentPinyin === undefined ? legacyCommentEnabled : input.commentPinyin === true;
   const commentSplit = input.commentSplit === undefined ? legacyCommentEnabled : input.commentSplit === true;
@@ -349,6 +372,7 @@ export function normalizeSettings(input: ImeSettings): ImeSettings {
     clipboardCandidateDisplay: input.clipboardCandidateDisplay !== false,
     keySwipeUpEnabled: input.keySwipeUpEnabled !== false,
     keySwipeDownEnabled: input.keySwipeDownEnabled === true,
-    toolbarShortcutIds: normalizeToolbarShortcutIds(input.toolbarShortcutIds)
+    keyboardLayout: normalizeKeyboardLayout(input.keyboardLayout),
+    toolbarShortcutIds: normalizeToolbarShortcutIds(input.toolbarShortcutIds, migrateKeyboardLayoutShortcut)
   };
 }

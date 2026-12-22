@@ -421,6 +421,19 @@ KeyOutcome processKey(std::intptr_t handle, const KeyInput& input) {
     return outcomeFromResult(result);
 }
 
+KeyOutcome processLetterGroup(std::intptr_t handle, const std::u16string& letters) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->engine) {
+        throw std::runtime_error("IME engine is not initialized");
+    }
+    const auto queries = makeQueries(session->queryDecoder.get());
+    const auto result = session->engine->pressLetterGroup(letters, queries);
+    commitUserChanges(*session);
+    commitSentenceLearning(*session, result);
+    return outcomeFromResult(result);
+}
+
 KeyOutcome selectCandidate(std::intptr_t handle, std::uint32_t index) {
     auto session = findSession(handle);
     std::lock_guard<std::mutex> lock(session->mutex);
@@ -455,6 +468,15 @@ bool setCompositionRaw(std::intptr_t handle, const std::u16string& raw) {
         throw std::runtime_error("IME engine is not initialized");
     }
     return session->engine->setCompositionRaw(raw);
+}
+
+bool setCompositionGroups(std::intptr_t handle, const std::vector<std::u16string>& groups) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->engine) {
+        throw std::runtime_error("IME engine is not initialized");
+    }
+    return session->engine->setCompositionGroups(groups);
 }
 
 bool decodeSentence(std::intptr_t handle) {
@@ -536,9 +558,14 @@ SnapshotData snapshot(std::intptr_t handle) {
     data.total = source.total;
     data.selectedCandidate = source.selectedCandidate;
     data.sentenceDecodePending = session->engine->sentenceDecodePending();
+    data.compositionGroups = source.compositionGroups;
     data.candidates.reserve(source.candidates.size());
     for (const auto& candidate : source.candidates) {
         data.candidates.push_back({candidate.display, candidate.commit, candidate.annotation});
+    }
+    data.allCandidates.reserve(source.allCandidates.size());
+    for (const auto& candidate : source.allCandidates) {
+        data.allCandidates.push_back({candidate.display, candidate.commit, candidate.annotation});
     }
     return data;
 }

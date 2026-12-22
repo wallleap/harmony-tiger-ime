@@ -1,4 +1,5 @@
 #pragma once
+#include "GroupedCode.h"
 #include "Dictionary.h"
 #include <map>
 #include <string>
@@ -31,6 +32,23 @@ public:
     };
     Match find(Section section, std::u16string_view key) const;
     std::u16string_view value(const Match& match, std::uint32_t index) const;
+    struct GroupedCandidate {
+        std::u16string actualCode;
+        std::u16string packedValue;
+        std::uint32_t originalRank = 0;
+    };
+    struct GroupedMatch {
+        std::vector<GroupedCandidate> candidates;
+        std::uint32_t count = 0;
+        std::uint32_t flags = 0;
+        bool unique() const { return (flags & 1) != 0; }
+        bool prefix() const { return (flags & 2) != 0; }
+        bool autoSymbol() const { return (flags & 4) != 0; }
+    };
+    // Expand grouped input-code tokens across the base table and user overlay.
+    // Exact ASCII input remains on the ordinary Match path.
+    GroupedMatch findGrouped(std::u16string_view key) const;
+    GroupedMatch findGrouped(Section section, std::u16string_view key) const;
     std::shared_ptr<const Lexicon> changed(const UserChange& change, bool* didChange = nullptr) const;
     std::uint32_t quickSymbols() const;
     std::size_t editedCodes() const { return edits_.size(); }
@@ -52,7 +70,8 @@ private:
     bool applyChange(const UserChange& change);
     using Values = std::vector<std::u16string>;
     using Edits = std::map<std::u16string, std::shared_ptr<const Values>, std::less<>>;
-    bool hasLonger(std::u16string_view code, bool includeEmpty) const;
+    bool hasLonger(Section section, std::u16string_view code, bool includeEmpty) const;
+    std::uint32_t lowerBound(Section section, std::u16string_view code) const;
     std::uint32_t lowerBound(std::u16string_view code) const;
     void rebuildQuickSymbols(std::u16string_view addedKey);
     std::shared_ptr<const Dictionary> dictionary_;

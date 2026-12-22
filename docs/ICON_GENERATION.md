@@ -66,7 +66,9 @@
 | `ic_symbols_line.svg`、`ic_annotation_line.svg`、`ic_model_line.svg`、`ic_learning_line.svg` | 符号、候选注释、模型管理、学习管理 | 24 vp | `text_secondary`，开启候选注释时使用 `brand_primary` |
 | `ic_traditional_line.svg` | 繁体输入（「繁」字） | 24 vp | 工具栏和预览用 `text_secondary`，待添加列表用 `text_primary` |
 | `ic_clipboard_line.svg`、`ic_emoji_line.svg` | 手机工具栏的剪贴板与表情图标占位 | 24 vp | `text_secondary` |
-| `ic_keyboard_line.svg` | 键盘设置「输入方案」入口 | 24 vp | `text_primary` |
+| `ic_method_line.svg` | 「输入方案」入口，四角定位框内为「中」字 | 24 vp | `text_primary` |
+| `ic_keyboard_line.svg` | 「键盘布局」入口及工具栏快捷项 | 24 vp | 宫格用 `text_primary`，工具栏用 `text_secondary` |
+| `ic_keycap_line.svg` | 「按键设置」入口，单键帽与上滑箭头 | 24 vp | `text_primary` |
 | `ic_candidate_line.svg` | 键盘设置「输入与候选」入口 | 24 vp | `text_primary` |
 | `ic_behavior_line.svg` | 键盘设置「输入行为」入口 | 24 vp | `text_primary` |
 | `ic_voice_line.svg` | 键盘设置「语音输入」入口 | 24 vp | `text_primary` |

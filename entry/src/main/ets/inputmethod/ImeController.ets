@@ -21,8 +21,10 @@ import {
   getStatus,
   inflateRawFile,
   processKey,
+  processLetterGroup as nativeProcessLetterGroup,
   selectCandidate as nativeSelectCandidate,
   setChinese as nativeSetChinese,
+  setCompositionGroups as nativeSetCompositionGroups,
   setCompositionRaw as nativeSetCompositionRaw,
   setPrivateInput,
   ConfigureOptions as NativeConfigureOptions,
@@ -101,7 +103,7 @@ import { ModelManager } from './ModelManager';
 import { findScheme, ImeScheme, normalizeSchemeId, schemeName } from './SchemeCatalog';
 import { SettingsStore } from './SettingsStore';
 import { configDirectory, migrateLegacyStorage, resolveStorageRoot } from './SharedStorage';
-import { withBooleanSetting, withCommentOrder, withNumberSetting } from './SettingsMutations';
+import { withBooleanSetting, withCommentOrder, withKeyboardLayout, withNumberSetting } from './SettingsMutations';
 import { validateVoiceApiKeyConnection, VoiceAsr } from './VoiceAsr';
 import { hasMicrophonePermission } from './VoicePermission';
 import { VoiceSettingsStore } from './VoiceSettingsStore';
@@ -191,16 +193,20 @@ function mergeOutcome(first: NativeKeyOutcome, second: NativeKeyOutcome): Native
   };
 }
 
-function toSnapshotView(data: NativeSnapshotData): SnapshotView {
+function toCandidateViews(source: CandidateView[]): CandidateView[] {
   const candidates: CandidateView[] = [];
-  for (let index = 0; index < data.candidates.length; index++) {
-    const item = data.candidates[index];
+  for (let index = 0; index < source.length; index++) {
+    const item = source[index];
     candidates.push({
       display: item.display,
       commit: item.commit,
       annotation: item.annotation
     });
   }
+  return candidates;
+}
+
+function toSnapshotView(data: NativeSnapshotData): SnapshotView {
   return {
     chinese: data.chinese,
     mode: data.mode,
@@ -211,7 +217,9 @@ function toSnapshotView(data: NativeSnapshotData): SnapshotView {
     selectedCandidate: data.selectedCandidate,
     sentenceDecodePending: data.sentenceDecodePending,
     compositionCursor: data.raw.length,
-    candidates: candidates
+    compositionGroups: data.compositionGroups === undefined ? [] : data.compositionGroups.slice(),
+    candidates: toCandidateViews(data.candidates),
+    allCandidates: toCandidateViews(data.allCandidates)
   };
 }
 
@@ -828,11 +836,49 @@ export class ImeController {
     this.applyEditorState('', view, true, this.compositionCursor);
   }
 
+  private replaceCompositionGroups(groups: string[], cursor: number): void {
+    if (!this.ready || this.handle <= 0) {
+      return;
+    }
+    if (groups.length === 0) {
+      try {
+        nativeCancel(this.handle);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'cancel composition failed: %{public}s', errorText(error as Error));
+      }
+      this.compositionCursor = 0;
+      const emptyView = this.readSnapshotView();
+      this.applyEditorState('', emptyView, true);
+      return;
+    }
+    this.compositionCursor = Math.max(0, Math.min(cursor, groups.length));
+    try {
+      nativeSetCompositionGroups(this.handle, groups);
+      this.ensureSentenceDecoded();
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'set composition groups failed: %{public}s', errorText(error as Error));
+      return;
+    }
+    const view = this.readSnapshotView();
+    this.applyEditorState('', view, true, this.compositionCursor);
+  }
+
+  private groupedCompositionActive(): boolean {
+    return this.snapshot.compositionGroups.length === this.snapshot.raw.length &&
+      this.snapshot.compositionGroups.some((group: string) => group.length > 1);
+  }
+
   private insertCompositionText(text: string): void {
     if (this.snapshot.raw.length === 0 || text.length === 0) {
       return;
     }
     const cursor = Math.max(this.compositionMinCursor(), Math.min(this.compositionCursor, this.snapshot.raw.length));
+    if (this.groupedCompositionActive()) {
+      const groups = this.snapshot.compositionGroups.slice();
+      groups.splice(cursor, 0, text);
+      this.replaceCompositionGroups(groups, cursor + 1);
+      return;
+    }
     const next = this.snapshot.raw.slice(0, cursor) + text + this.snapshot.raw.slice(cursor);
     this.replaceCompositionRaw(next, cursor + text.length);
   }
@@ -847,8 +893,66 @@ export class ImeController {
     if (cursor <= minimum) {
       return;
     }
+    if (this.groupedCompositionActive()) {
+      const groups = this.snapshot.compositionGroups.slice();
+      groups.splice(cursor - 1, 1);
+      this.replaceCompositionGroups(groups, cursor - 1);
+      return;
+    }
     const next = raw.slice(0, cursor - 1) + raw.slice(cursor);
     this.replaceCompositionRaw(next, cursor - 1);
+  }
+
+  pressLetterGroup(letters: string): void {
+    if (!this.ready || this.handle <= 0 || letters.length === 0 || this.inputClient === null) {
+      return;
+    }
+    if (this.localTarget !== null && this.localLiteralMode) {
+      this.insertTextDirect(letters.length === 1 ? letters : letters.charAt(0));
+      return;
+    }
+    if (letters.length === 1) {
+      this.pressLetter(letters, false);
+      return;
+    }
+    if (this.snapshot.raw.length > 0 && this.compositionCursor < this.snapshot.raw.length) {
+      if (this.groupedCompositionActive()) {
+        const cursor = Math.max(0, Math.min(this.compositionCursor, this.snapshot.raw.length));
+        const groups = this.snapshot.compositionGroups.slice();
+        groups.splice(cursor, 0, letters);
+        this.replaceCompositionGroups(groups, cursor + 1);
+        return;
+      }
+      return;
+    }
+    let outcome: NativeKeyOutcome;
+    try {
+      outcome = this.runNativeLetterGroup(letters);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'process letter group failed: %{public}s', errorText(error as Error));
+      return;
+    }
+    const view = this.readSnapshotView();
+    if (outcome.handled) {
+      this.applyEditorState(outcome.commit, view, true);
+      if (outcome.commit.length > 0 || outcome.openAddWord) {
+        this.refreshStatus();
+      }
+    }
+  }
+
+  private runNativeLetterGroup(letters: string): NativeKeyOutcome {
+    let combined = emptyOutcome();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const result = nativeProcessLetterGroup(this.handle, letters);
+      combined = mergeOutcome(combined, result);
+      if (!result.awaitSentenceDecode) {
+        break;
+      }
+      decodeSentence(this.handle);
+    }
+    this.ensureSentenceDecoded();
+    return combined;
   }
 
   moveCursor(delta: number): void {
@@ -1458,6 +1562,25 @@ export class ImeController {
     }
   }
 
+  selectCandidateAbsolute(index: number): void {
+    this.selectCandidateByNativeIndex(index);
+  }
+
+  private selectCandidateByNativeIndex(nativeIndex: number): void {
+    if (!this.ready || this.handle <= 0 || this.inputClient === null) {
+      return;
+    }
+    try {
+      const outcome = nativeSelectCandidate(this.handle, nativeIndex);
+      this.ensureSentenceDecoded();
+      const view = this.readSnapshotView();
+      this.applyEditorState(outcome.commit, view, true);
+      this.refreshStatus();
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'selectCandidate failed: %{public}s', errorText(error as Error));
+    }
+  }
+
   insertSymbol(text: string): void {
     if (!this.ready || this.handle <= 0 || this.inputClient === null || text.length === 0) {
       return;
@@ -1570,7 +1693,9 @@ export class ImeController {
       return;
     }
     if (view !== this.panelView) {
-      if (view === 'model' || view === 'learning' || view === 'settingsComments') {
+      if (view === 'settingsLayout') {
+        this.panelReturnView = this.panelView;
+      } else if (view === 'model' || view === 'learning' || view === 'settingsComments') {
         this.panelReturnView = this.isManagementView() ? 'settings' : this.panelView;
       } else {
         this.panelReturnView = '';
@@ -1771,6 +1896,10 @@ export class ImeController {
 
   backPanelView(): boolean {
     if (this.isSettingsGroupView(this.panelView)) {
+      if (this.panelView === 'settingsLayout' && this.panelReturnView.length > 0) {
+        this.setPanelView(this.panelReturnView);
+        return true;
+      }
       if (this.panelView === 'settingsComments' && this.panelReturnView.length > 0) {
         const returnView = this.panelReturnView === 'keyboard' ||
           this.panelReturnView === 'candidate' || this.panelReturnView === 'settings'
@@ -1834,7 +1963,8 @@ export class ImeController {
 
   private isSettingsGroupView(view: string): boolean {
     return view === 'settingsScheme' || view === 'settingsCandidate' ||
-      view === 'settingsBehavior' || view === 'settingsKeys' || view === 'settingsVoice' ||
+      view === 'settingsBehavior' || view === 'settingsKeys' || view === 'settingsLayout' ||
+      view === 'settingsVoice' ||
       view === 'settingsSentence' || view === 'settingsComments' || view === 'settingsToolbar';
   }
 
@@ -1877,6 +2007,10 @@ export class ImeController {
       return;
     }
     this.applySettings(next);
+  }
+
+  setKeyboardLayout(value: number): void {
+    this.applySettings(withKeyboardLayout(this.settings, value));
   }
 
   switchScheme(id: string): boolean {
@@ -3541,7 +3675,9 @@ export class ImeController {
       selectedCandidate: view.selectedCandidate,
       sentenceDecodePending: view.sentenceDecodePending,
       compositionCursor: this.compositionCursor,
-      candidates: view.candidates
+      compositionGroups: view.compositionGroups.slice(),
+      candidates: view.candidates,
+      allCandidates: view.allCandidates
     };
     this.snapshot = published;
     AppStorage.setOrCreate(STORAGE_SNAPSHOT, published);

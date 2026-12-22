@@ -1,5 +1,6 @@
 #include "Dictionary.h"
 #include "Engine.h"
+#include "GroupedCode.h"
 #include "LexiconDirectory.h"
 #include "LexiconImport.h"
 #include "LexiconSerialize.h"
@@ -10,6 +11,7 @@
 #include "UppercaseText.h"
 #include "ime_bridge.h"
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -141,6 +143,305 @@ void testCompositionEditingAndSelectionSymbols(const std::filesystem::path& dire
     require(engine.setCompositionRaw(u"wo"), "set composition raw for cancel");
     require(engine.setCompositionRaw(u""), "empty raw cancels composition");
     require(engine.snapshot().raw.empty(), "composition cleared");
+}
+
+void testGroupedOrdinaryInput(const std::filesystem::path& directory) {
+    const auto path = writeFixture(directory, buildImportedLexicon(parseLexiconRows(
+        u"甲\tqe\t100\n乙\tqe\t90\n丙\tqr\t80\n丁\twe\t70\n戊\twr\t60\n", false)), u"grouped.tcd");
+    auto dictionary = Dictionary::Open(path);
+    Config config;
+    config.defaultChinese = true;
+    config.maxCodeLength = 4;
+    config.pageSize = 10;
+    SentencePathQueries none;
+    const std::u16string groupedKeys[] = {
+        u"abc", u"def", u"ghi", u"jkl", u"mno", u"pqrs", u"tuv", u"wxyz",
+        u"qw", u"er", u"ty", u"ui", u"op", u"as", u"df", u"gh", u"jk",
+        u"zx", u"cv", u"bn", u"we", u"rt", u"io", u"sd", u"fg", u"xc"
+    };
+    for (const auto& group : groupedKeys) {
+        Engine groupEngine(dictionary, config);
+        groupEngine.pressLetterGroup(group, none);
+        const auto groupSnapshot = groupEngine.snapshot();
+        require(groupSnapshot.raw.size() == 1, "grouped key writes one logical code");
+        require(groupSnapshot.compositionGroups.size() == 1 &&
+            groupSnapshot.compositionGroups[0] == group,
+            "grouped key preserves keyboard order");
+    }
+    Engine engine(dictionary, config);
+    engine.pressLetterGroup(u"qw", none);
+    engine.pressLetterGroup(u"er", none);
+    auto snapshot = engine.snapshot();
+    require(snapshot.candidates.size() == 5, "grouped candidates merged");
+    require(snapshot.candidates[0].commit == u"甲", "grouped original first rank");
+    require(snapshot.candidates[1].commit == u"丙", "grouped later original first rank");
+    require(snapshot.candidates[2].commit == u"丁", "grouped second expanded code");
+    require(snapshot.candidates[3].commit == u"戊", "grouped final expanded code");
+    require(snapshot.compositionGroups.size() == 2, "grouped composition groups");
+    require(snapshot.compositionGroups[0] == u"qw" && snapshot.compositionGroups[1] == u"er",
+        "grouped composition group values");
+    Lexicon baseLexicon(dictionary);
+    auto editedLexicon = baseLexicon.changed(UserChange{ChangeKind::Top, u"qr", u"乙"});
+    const auto edited = editedLexicon->findGrouped(snapshot.raw);
+    require(!edited.candidates.empty(), "grouped user overlay candidates");
+    const auto editedCandidate = std::find_if(
+        edited.candidates.begin(), edited.candidates.end(),
+        [](const auto& candidate) {
+            return candidate.packedValue == u"乙" && candidate.actualCode == u"qr";
+        });
+    require(editedCandidate != edited.candidates.end(),
+        "grouped user overlay keeps candidate and actual code");
+    auto committed = engine.selectCandidate(0);
+    require(committed.has_value() && committed->commit == u"甲", "grouped candidate selection");
+
+    Config mixedConfig;
+    mixedConfig.defaultChinese = true;
+    mixedConfig.maxCodeLength = 2;
+    mixedConfig.pageSize = 10;
+    mixedConfig.mixedInput = true;
+    Engine mixedEngine(dictionary, mixedConfig);
+    mixedEngine.pressLetterGroup(u"qw", none);
+    mixedEngine.pressLetterGroup(u"er", none);
+    const auto mixedSnapshot = mixedEngine.snapshot();
+    require(mixedSnapshot.surface == u"[qw][er]", "grouped mixed surface is display-safe");
+    require(mixedSnapshot.surface.find(static_cast<char16_t>(0xe000)) == std::u16string::npos,
+        "grouped mixed surface hides private tokens");
+}
+
+void testTemporaryPinyinGroupedInput(const std::filesystem::path& directory) {
+    auto imported = buildImportedLexicon(parseLexiconRows(
+        u"甲\tmain\t100\n", false));
+    imported.pinyin = mergeCodedLexiconRows(parseLexiconRows(
+        u"对\tui\t100\n乙\twe\t90\n乌\tu\t80\n衣\ti\t70\n我\tw\t60\n鹅\te\t50\n", false).coded);
+    const auto path = writeFixture(directory, imported, u"grouped-pinyin.tcd");
+    auto dictionary = Dictionary::Open(path);
+    Config config;
+    config.defaultChinese = true;
+    config.maxCodeLength = 4;
+    config.pageSize = 10;
+    config.reverseLookup = true;
+    SentencePathQueries none;
+    Engine engine(dictionary, config);
+
+    tap(engine, 192, none);
+    require(engine.snapshot().mode == Mode::Pinyin, "temporary pinyin entered");
+    engine.pressLetterGroup(u"ui", none);
+    auto snapshot = engine.snapshot();
+    require(snapshot.raw.size() == 2, "pinyin group occupies one logical position after prefix");
+    require(snapshot.compositionGroups.size() == 2 &&
+        snapshot.compositionGroups[0] == u"\u00b7" && snapshot.compositionGroups[1] == u"ui",
+        "pinyin group preserves keyboard label");
+    require(std::any_of(snapshot.allCandidates.begin(), snapshot.allCandidates.end(),
+        [](const auto& candidate) { return candidate.commit == u"乌"; }),
+        "pinyin group queries pinyin section");
+    engine.pressLetterGroup(u"ui", none);
+    snapshot = engine.snapshot();
+    const auto target = std::find_if(snapshot.allCandidates.begin(), snapshot.allCandidates.end(),
+        [](const auto& candidate) { return candidate.commit == u"对"; });
+    require(target != snapshot.allCandidates.end(), "pinyin grouped path finds two-letter code");
+    const auto selected = engine.selectCandidate(
+        static_cast<std::uint32_t>(target - snapshot.allCandidates.begin()));
+    require(selected.has_value() && selected->commit == u"对", "pinyin grouped candidate commits");
+
+    tap(engine, 192, none);
+    engine.pressLetterGroup(u"we", none);
+    snapshot = engine.snapshot();
+    require(std::any_of(snapshot.allCandidates.begin(), snapshot.allCandidates.end(),
+        [](const auto& candidate) { return candidate.commit == u"我"; }),
+        "pinyin group includes first branch");
+    require(std::any_of(snapshot.allCandidates.begin(), snapshot.allCandidates.end(),
+        [](const auto& candidate) { return candidate.commit == u"鹅"; }),
+        "pinyin group includes second branch");
+    require(engine.setCompositionGroups({u"\u00b7", u"we"}),
+        "pinyin grouped composition edit");
+    snapshot = engine.snapshot();
+    require(snapshot.mode == Mode::Pinyin && snapshot.raw.size() == 2,
+        "pinyin grouped composition edit preserves mode");
+    require(engine.setCompositionGroups({u"\u00b7"}),
+        "empty pinyin grouped composition clears");
+    require(engine.snapshot().mode == Mode::Idle, "empty pinyin groups leave temporary pinyin");
+}
+
+void testNineKeyCandidateSnapshot(const std::filesystem::path& directory) {
+    // One ABC key expands to three branches. C duplicates A at every rank.
+    ParsedLexiconRows rows;
+    std::vector<std::u16string> expected;
+    for (int rank = 0; rank < 300; ++rank) {
+        const auto a = std::u16string(1, static_cast<char16_t>(0x4e00 + 2 * rank));
+        const auto b = std::u16string(1, static_cast<char16_t>(0x4e01 + 2 * rank));
+        rows.coded.push_back({u"a", a, 300 - rank});
+        rows.coded.push_back({u"b", b, 300 - rank});
+        rows.coded.push_back({u"c", a, 300 - rank});
+        expected.push_back(a);
+        expected.push_back(b);
+    }
+    auto imported = buildImportedLexicon(rows);
+    imported.pinyin = mergeCodedLexiconRows(rows.coded);
+    auto dictionary = Dictionary::Open(writeFixture(directory, imported, u"nine-key-snapshot.tcd"));
+    const Lexicon lexicon(dictionary);
+    const std::u16string key(1, groupedCodeTokenFor(u"abc"));
+    for (const auto section : {Section::Pinyin, Section::Main}) {
+        const auto merged = lexicon.findGrouped(section, key);
+        require(merged.count == expected.size(), "nine-key merged count");
+        for (std::size_t i = 0; i < merged.count; ++i) {
+            const auto& item = merged.candidates[i];
+            require(item.actualCode == (i % 2 ? u"b" : u"a") && item.originalRank == i / 2 + 1,
+                "nine-key duplicate keeps first code and rank");
+        }
+    }
+    Config config;
+    config.defaultChinese = true;
+    config.reverseLookup = true;
+    config.pageSize = 7;
+    SentencePathQueries none;
+    for (bool pinyin : {true, false}) {
+        Engine engine(dictionary, config);
+        if (pinyin) tap(engine, 192, none);
+        engine.pressLetterGroup(u"abc", none);
+        engine.setPage(999);
+        const auto start = std::chrono::steady_clock::now();
+        const auto view = engine.snapshot();
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        std::cout << "ABC snapshot " << (pinyin ? "pinyin" : "ordinary") << ": "
+                  << std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count() << " us" << std::endl;
+        require(view.total == expected.size() && view.allCandidates.size() == expected.size(),
+            "nine-key full list deduplicated without truncation");
+        for (std::size_t i = 0; i < expected.size(); ++i)
+            require(view.allCandidates[i].commit == expected[i], "nine-key rank and branch order");
+        require(view.page == 85 && view.candidates.size() == 5, "nine-key last page clamped");
+        for (std::size_t i = 0; i < view.candidates.size(); ++i) {
+            const auto& full = view.allCandidates[595 + i];
+            const auto& page = view.candidates[i];
+            require(page.display == full.display && page.commit == full.commit && page.annotation == full.annotation,
+                "nine-key page matches full list");
+        }
+        // A generous hang guard, not a device latency target.
+        require(elapsed < std::chrono::seconds(1), "nine-key snapshot stalled");
+        const auto selected = engine.selectCandidate(599);
+        require(selected && selected->commit == expected.back(), "nine-key last absolute selection");
+    }
+}
+
+void testGroupedSentenceInput(const std::filesystem::path& directory) {
+    const auto path = writeFixture(directory, prepareSentenceLexicon({
+        {u"qe", {u"甲"}},
+        {u"qr", {u"乙"}},
+        {u"we", {u"丙"}},
+        {u"wr", {u"丁"}}
+    }), u"grouped-sentence.tcd");
+    auto dictionary = Dictionary::Open(path);
+    auto lexicon = std::make_shared<SentenceLexicon>(dictionary);
+    const auto groupedKey = std::u16string(1, groupedCodeTokenFor(u"qw")) +
+        std::u16string(1, groupedCodeTokenFor(u"er"));
+    const auto directCandidates = lexicon->candidateView(groupedKey);
+    std::cout << "grouped lexicon count " << directCandidates->size() << "\n";
+    SentenceDecoder decoder(lexicon);
+    Engine engine(dictionary);
+    engine.enableSentenceInput(true, 1);
+    SentencePathQueries queries;
+    queries.complete = [&](auto raw, auto prefix, auto excluded, bool grouped,
+                           const SentenceLockedPrefix* locked) {
+        return decoder.hasCompleteCandidate(raw, prefix, excluded, grouped, locked);
+    };
+    queries.properPrefix = [&](auto raw) {
+        return decoder.isProperCodePrefix(raw);
+    };
+    queries.competingBoundaryEnd = [&](auto raw, int start, int end, int minimumLength) {
+        return decoder.competingBoundaryEnd(raw, start, end, minimumLength);
+    };
+    engine.pressLetterGroup(u"qw", queries);
+    engine.pressLetterGroup(u"er", queries);
+    const auto ticket = engine.sentenceRequest();
+    require(ticket.has_value(), "grouped sentence request");
+    require(engine.applySentenceResult(*ticket, decoder.decode(
+        ticket->raw, 20, false, ticket->requiredPrefix, ticket->lockedPrefix)),
+        "grouped sentence decode applied");
+    const auto snapshot = engine.snapshot();
+    std::cout << "grouped sentence count " << snapshot.candidates.size() << " raw size " << snapshot.raw.size() << " ticket raw size " << ticket->raw.size() << "\n";
+    require(snapshot.candidates.size() >= 2, "grouped sentence candidates present");
+    const auto visible = snapshot.surface;
+    require(visible.find(u"[qw]") != std::u16string_view::npos, "grouped sentence display");
+
+    SentenceLearningEvent event;
+    event.id = "grouped-learning";
+    event.time = 1;
+    event.mode = u"grouped-test";
+    event.code = u"qe";
+    event.text = u"甲";
+    event.levels = 1;
+    decoder.setLearning(SentenceLearningSnapshot::build({event}), u"grouped-test");
+    const auto learned = decoder.decode(
+        ticket->raw, 20, false, ticket->requiredPrefix, ticket->lockedPrefix);
+    require(learned.learningAffected, "grouped learning uses expanded candidate code");
+    const auto learnedCandidate = std::find_if(
+        learned.candidates.begin(), learned.candidates.end(),
+        [](const auto& candidate) { return candidate.text == u"甲"; });
+    require(learnedCandidate != learned.candidates.end() && learnedCandidate->boundary,
+        "grouped learned candidate boundary");
+    require(learnedCandidate->boundary->actualCode == u"qe",
+        "grouped boundary keeps expanded actual code");
+}
+
+void testGroupedSentenceSearch(const std::filesystem::path& directory) {
+    const auto file = writeFixture(directory, prepareSentenceLexicon({
+        {u"qet", {u"甲", u"乙", u"丙", u"丁"}},
+        {u"wet", {u"戊", u"己", u"庚", u"辛"}}
+    }), u"grouped-search.tcd");
+    auto lexicon = std::make_shared<SentenceLexicon>(Dictionary::Open(file));
+    SentenceDecoder decoder(lexicon);
+    const std::u16string exact = u"qetqetqetqet";
+    const auto original = decoder.decode(exact, 20, true);
+    require(original.confidencePool().size() == 256, "exact sentence uses full beam");
+    const auto grouped = exact + groupedCodeTokenFor(u"qw") + u"et";
+    decoder.decode(exact + groupedCodeTokenFor(u"qw"), 20, true);
+    const auto result = decoder.decode(grouped, 20, true);
+    require(result.candidates.size() == 20 && result.confidencePool().size() == 64,
+        "grouped search bounded independently of menu");
+    require(result.earlyCommitEvidence.confidenceTruncated, "grouped pruning reported to auto commit");
+    const auto full = decoder.decodeFull(grouped, 20, true);
+    require(full.confidencePool().size() == 64 && full.candidates.size() == result.candidates.size(),
+        "full and incremental grouped search use same beam");
+    for (std::size_t i = 0; i < full.candidates.size(); ++i)
+        require(full.candidates[i].text == result.candidates[i].text, "grouped incremental order");
+    const auto restored = decoder.decode(exact, 20, true);
+    require(restored.confidencePool().size() == original.confidencePool().size() &&
+        !restored.earlyCommitEvidence.confidenceTruncated, "removing last group restores exact beam");
+
+    SentenceLearningEvent event;
+    event.id = "two-edges";
+    event.time = 1;
+    event.mode = u"grouped-test";
+    // Use the same expanded boundary code that a real correction records.
+    const auto first = std::u16string(1, groupedCodeTokenFor(u"qw")) + u"et";
+    const auto choices = lexicon->candidateView(first);
+    const auto chosen = std::find_if(choices->begin(), choices->end(),
+        [](const auto& item) { return item.text == u"戊"; });
+    require(chosen != choices->end() && !chosen->actualCode.empty() && chosen->actualCode.front() == u'w', "expanded learning branch");
+    event.code = chosen->actualCode + u"qet";
+    event.text = u"戊甲";
+    event.levels = 1;
+    decoder.setLearning(SentenceLearningSnapshot::build({event}), event.mode);
+    const auto partial = decoder.decode(first);
+    require(partial.learningAffected, "incomplete learned code keeps its prefix hint");
+    const auto learned = decoder.decode(first + u"qet");
+    require(std::any_of(learned.candidates.begin(), learned.candidates.end(), [](const auto& candidate) {
+        return candidate.text == u"戊甲" && candidate.learningScore > 0;
+    }), "multi-edge learning preserves expanded code order");
+}
+
+void testGroupedLearningDiffUsesExpandedCode() {
+    const std::u16string groupedRaw = std::u16string(1, groupedCodeTokenFor(u"qw")) +
+        std::u16string(1, groupedCodeTokenFor(u"er"));
+    const std::vector<SentenceLearningBoundary> before = {
+        {2, 1, u"qe"}
+    };
+    const std::vector<SentenceLearningBoundary> selected = {
+        {2, 1, u"qr"}
+    };
+    const auto events = sentenceLearningDiff(
+        groupedRaw, u"甲", u"乙", before, selected, 0);
+    require(events.size() == 1, "grouped learning diff event");
+    require(events[0].code == u"qr", "grouped learning diff uses selected actual code");
 }
 
 void testSentenceSessionAndStaleGeneration(const std::filesystem::path& directory) {
@@ -297,8 +598,45 @@ void testBridgeUserStorePersistence(const std::filesystem::path& directory) {
         reopened, 4, 1, true, false, true, true, true, false, true, true),
         "bridge configure shortcut");
     auto compact = tigerime::snapshot(reopened);
-    require(compact.candidates.size() <= 1, "page size applied");
+    require(compact.candidates.size() == 1, "external keyboard page size applied");
+    require(compact.allCandidates.size() == 2, "soft keyboard candidates ignore page size");
+    sendBridgeKey(reopened, 187);
+    const auto secondPage = tigerime::snapshot(reopened);
+    require(secondPage.page == 1, "external keyboard page advanced");
+    require(secondPage.candidates.size() == 1 && secondPage.candidates[0].commit == u"我",
+        "external keyboard shows paged candidate");
+    require(secondPage.allCandidates.size() == 2 && secondPage.allCandidates[0].commit == u"握",
+        "complete candidate order remains absolute");
+    const auto absolute = tigerime::selectCandidate(reopened, 0);
+    require(absolute.handled && absolute.commit == u"握",
+        "soft keyboard absolute candidate selection ignores current page");
     tigerime::destroySession(reopened);
+}
+
+void testBridgeGroupedInput(const std::filesystem::path& directory) {
+    const auto root = directory / "bridge-grouped";
+    std::filesystem::create_directories(root);
+    const auto dictionaryPath = writeFixture(
+        root,
+        buildImportedLexicon(parseLexiconRows(
+            u"甲\tqe\t100\n乙\tqr\t90\n丙\twe\t80\n", false)),
+        u"tiger.tcd");
+    auto handle = tigerime::createSession(
+        dictionaryPath.string(), {}, {}, (root / "user.tsv").string(),
+        (root / "learning.tsv").string());
+    tigerime::processLetterGroup(handle, u"qw");
+    tigerime::processLetterGroup(handle, u"er");
+    auto grouped = tigerime::snapshot(handle);
+    require(grouped.raw.size() == 2, "bridge grouped raw occupies logical positions");
+    require(grouped.compositionGroups.size() == 2 &&
+        grouped.compositionGroups[0] == u"qw" && grouped.compositionGroups[1] == u"er",
+        "bridge grouped composition metadata");
+    require(grouped.surface == u"[qw][er]", "bridge grouped surface");
+    require(grouped.candidates.size() == 3, "bridge grouped candidates");
+    require(tigerime::setCompositionGroups(handle, {u"qw", u"er"}), "bridge set grouped composition");
+    const auto selected = tigerime::selectCandidate(handle, 0);
+    require(selected.handled && selected.commit == u"甲", "bridge grouped candidate selection");
+    tigerime::destroySession(handle);
 }
 
 void testBridgeSentenceLearningAndPrivacy(const std::filesystem::path& directory) {
@@ -448,9 +786,16 @@ int main() {
         testUppercaseAndTimerParsing();
         testDictionaryRoundTripAndTyping(temp);
         testCompositionEditingAndSelectionSymbols(temp);
+        testGroupedOrdinaryInput(temp);
+        testTemporaryPinyinGroupedInput(temp);
+        testNineKeyCandidateSnapshot(temp);
+        testGroupedSentenceInput(temp);
+        testGroupedSentenceSearch(temp);
+        testGroupedLearningDiffUsesExpandedCode();
         testSentenceSessionAndStaleGeneration(temp);
         testDirectoryImport(temp);
         testBridgeUserStorePersistence(temp);
+        testBridgeGroupedInput(temp);
         testBridgeSentenceLearningAndPrivacy(temp);
         testBridgeRawCopy(temp);
         testBridgeRawInflate(temp);

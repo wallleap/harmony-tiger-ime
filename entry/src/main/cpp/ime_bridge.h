@@ -43,7 +43,9 @@ struct SnapshotData {
     std::uint32_t total = 0;
     int selectedCandidate = -1;
     bool sentenceDecodePending = false;
+    std::vector<std::u16string> compositionGroups;
     std::vector<CandidateData> candidates;
+    std::vector<CandidateData> allCandidates;
 };
 
 struct SessionStatus {
@@ -65,9 +67,11 @@ std::intptr_t createSession(
 void destroySession(std::intptr_t handle);
 
 KeyOutcome processKey(std::intptr_t handle, const KeyInput& input);
+KeyOutcome processLetterGroup(std::intptr_t handle, const std::u16string& letters);
 KeyOutcome selectCandidate(std::intptr_t handle, std::uint32_t index);
 KeyOutcome setChinese(std::intptr_t handle, bool chinese);
 bool setCompositionRaw(std::intptr_t handle, const std::u16string& raw);
+bool setCompositionGroups(std::intptr_t handle, const std::vector<std::u16string>& groups);
 bool decodeSentence(std::intptr_t handle);
 SnapshotData snapshot(std::intptr_t handle);
 void cancel(std::intptr_t handle);

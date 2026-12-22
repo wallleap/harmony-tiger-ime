@@ -129,17 +129,23 @@ const ACTION_PREVIEW_HEIGHT = 44;
 const FUNCTION_KEY_FONT_SIZE = 16;
 const SYMBOL_KEY_FONT_SIZE = 18;
 const BOTTOM_EDGE_KEY_WIDTH = 52.89;
+// 九键与数字页共用五列。扣除四道键间距后，中间三列各占一份。
+const KEYPAD_SIDE_WEIGHT = 0.8;
+const KEYPAD_TOTAL_WEIGHT = 3 + 2 * KEYPAD_SIDE_WEIGHT;
+const KEYPAD_SIDE_WIDTH = `calc((100% - ${4 * KEY_COLUMN_GAP}vp) * ${KEYPAD_SIDE_WEIGHT / KEYPAD_TOTAL_WEIGHT})`;
 const CHINESE_COMMA_LABEL_OFFSET = 5.2;
 const CHINESE_PERIOD_LABEL_OFFSET = 4.8;
 const SYMBOL_CHINESE_COMMA_LABEL_OFFSET = 5.2;
 const SYMBOL_CHINESE_PERIOD_LABEL_OFFSET = 4.8;
+const NINE_KEY_QUICK_SYMBOLS: string[] = ['@', '#', '_', '-', '.', '/', '%'];
 const SYMBOL_RECOMMENDATIONS: string[] = ['、', ',', '...', '~', '.', '《', '。'];
 const SYMBOL_ROW_ONE: string[] = ['-', '/', ':', ';', '(', ')', '—', '“', '”'];
 const SYMBOL_ROW_TWO: string[] = ['@', '...', '~', '、', '?', '!', '.'];
+const NINE_SIDE_SYMBOLS: string[] = ['，', '。', '？', '！', '；', '：', '……'];
 const NUMBER_SIDE_SYMBOLS: string[] = [
   '+', '-', '=', '/', '*', '÷', '×', '≤', '≥', '≠', '＜', '＞', '±', '≈', '%', '#', '_', ':'
 ];
-const NUMBER_SIDE_KEY_HEIGHT = 38;
+const KEYPAD_SIDE_KEY_HEIGHT = 38;
 const SYMBOL_PANEL_CATEGORY_WIDTH = 52.89;
 const SYMBOL_PANEL_CATEGORY_HEIGHT = 38;
 const SYMBOL_PANEL_ITEM_HEIGHT = 44;
@@ -229,7 +235,8 @@ const KEYBOARD_SHORTCUTS: KeyboardShortcut[] = [
   { id: 'learning', label: '学习管理', icon: $r('app.media.ic_learning_line') },
   { id: 'skin', label: '皮肤', icon: $r('app.media.ic_skin_line') },
   { id: 'traditional', label: '繁体输入', icon: $r('app.media.ic_traditional_line') },
-  { id: 'feedback', label: '音效振动', icon: $r('app.media.ic_feedback_line') }
+  { id: 'feedback', label: '音效振动', icon: $r('app.media.ic_feedback_line') },
+  { id: 'keyboardLayout', label: '键盘布局', icon: $r('app.media.ic_keyboard_line') }
 ];
 
 interface SettingsEntry {
@@ -255,14 +262,15 @@ const COMMENT_GROUP_NORMAL = 'normal';
 const COMMENT_GROUP_TEMPORARY = 'temporary';
 
 const SETTINGS_ENTRIES: SettingsEntry[] = [
-  { id: 'settingsScheme', label: '输入方案', icon: $r('app.media.ic_keyboard_line') },
+  { id: 'settingsScheme', label: '输入方案', icon: $r('app.media.ic_method_line') },
+  { id: 'settingsLayout', label: '键盘布局', icon: $r('app.media.ic_keyboard_line') },
   { id: 'emoji', label: '表情', icon: $r('app.media.ic_emoji_line') },
   { id: 'clipboard', label: '剪贴板', icon: $r('app.media.ic_clipboard_line') },
   { id: 'phrases', label: '常用语', icon: $r('app.media.ic_phrase_add_line') },
   { id: 'settingsComments', label: '候选注释', icon: $r('app.media.ic_annotation_line') },
   { id: 'settingsCandidate', label: '输入与候选', icon: $r('app.media.ic_candidate_line') },
   { id: 'settingsBehavior', label: '输入行为', icon: $r('app.media.ic_behavior_line') },
-  { id: 'settingsKeys', label: '按键设置', icon: $r('app.media.ic_keyboard_line') },
+  { id: 'settingsKeys', label: '按键设置', icon: $r('app.media.ic_keycap_line') },
   { id: 'settingsVoice', label: '语音输入', icon: $r('app.media.ic_voice_line') },
   { id: 'settingsSentence', label: '整句输入', icon: $r('app.media.ic_sentence_line') },
   { id: 'model', label: '模型管理', icon: $r('app.media.ic_model_line') },
@@ -444,7 +452,7 @@ struct KeyCap {
   onRepeatStart: () => void = () => {};
   onRepeat: () => void = () => {};
   onRepeatEnd: () => void = () => {};
-  onLongPressStart: () => void = () => {};
+  onLongPressStart: (windowX: number, windowY: number) => void = () => {};
   onLongPressMove: (windowX: number, windowY: number) => void = () => {};
   onLongPressEnd: (windowX: number, windowY: number) => void = () => {};
   onLongPressCancel: () => void = () => {};
@@ -533,7 +541,7 @@ struct KeyCap {
           return;
         }
         this.repeatTriggered = true;
-        this.onLongPressStart();
+        this.onLongPressStart(this.lastWindowX, this.lastWindowY);
       }, 350);
       return;
     }
@@ -1227,6 +1235,7 @@ struct ImePanel {
   @State symbolPanelCanPageUp: boolean = false;
   @State symbolPanelCanPageDown: boolean = false;
   @State symbolPanelCategoryIndex: number = 0;
+  @State nineKeyQuickSymbolsVisible: boolean = false;
   @State symbolRecommendationsVisible: boolean = false;
   @State clipboardPanelVisible: boolean = false;
   @State candidatesExpanded: boolean = false;
@@ -1295,6 +1304,11 @@ struct ImePanel {
   @State voiceHotwordsSaving: boolean = false;
   @State voiceWavePhase: number = 0;
   @State voiceGestureAction: string = VOICE_ACTION_NONE;
+  @State letterSelectionVisible: boolean = false;
+  @State letterSelectionGroup: string = '';
+  @State letterSelectionIndex: number = 0;
+  private letterSelectionStartX: number = 0;
+  private letterSelectionStartY: number = 0;
   @Provide('keyboardGestureBubble') gestureBubble: KeyGestureBubble | null = null;
   @Provide('keyboardDarkMode') darkSkin: boolean = false;
   private readonly candidateScroller: Scroller = new Scroller();
@@ -1755,6 +1769,10 @@ struct ImePanel {
   }
 
   onBackPress(): boolean {
+    if (this.nineKeyQuickSymbolsVisible) {
+      this.nineKeyQuickSymbolsVisible = false;
+      return true;
+    }
     if (this.voiceContinuous) {
       this.finishVoiceAction(VOICE_ACTION_NONE);
       return true;
@@ -1798,6 +1816,7 @@ struct ImePanel {
   }
 
   onInputSessionChanged(): void {
+    this.nineKeyQuickSymbolsVisible = false;
     this.cancelVoiceKeyFeedback();
     this.voiceKeyEditing = false;
     this.voiceKeyReturnToKeyboard = false;
@@ -1819,6 +1838,7 @@ struct ImePanel {
   }
 
   onPanelViewChanged(): void {
+    this.nineKeyQuickSymbolsVisible = false;
     const leavingToolbarCustomization = this.previousPanelView === 'settingsToolbar' &&
       this.panelView !== 'settingsToolbar';
     const returningToSettings = this.panelView === 'settings' &&
@@ -1879,6 +1899,7 @@ struct ImePanel {
   }
 
   onCandidateSnapshotChanged(): void {
+    this.nineKeyQuickSymbolsVisible = false;
     this.refreshPhraseCandidates();
     if (this.snapshot.raw.length > 0 || this.hasCandidateContent()) {
       this.clearActiveClipboardCandidate();
@@ -1929,7 +1950,7 @@ struct ImePanel {
   private isSettingsDetailView(view: string): boolean {
     return view === 'model' || view === 'learning' || view === 'settingsScheme' ||
       view === 'settingsCandidate' || view === 'settingsBehavior' ||
-      view === 'settingsKeys' || view === 'settingsVoice' || view === 'settingsSentence' ||
+      view === 'settingsKeys' || view === 'settingsLayout' || view === 'settingsVoice' || view === 'settingsSentence' ||
       view === 'settingsComments' || view === 'settingsToolbar';
   }
 
@@ -1961,6 +1982,20 @@ struct ImePanel {
     const rawCursor = Math.max(0, Math.min(this.snapshot.compositionCursor, this.snapshot.raw.length));
     if (text.length === 0 || rawCursor <= 0) {
       return 0;
+    }
+    if (this.snapshot.compositionGroups.length === this.snapshot.raw.length &&
+      this.snapshot.compositionGroups.length > 0) {
+      let position = 0;
+      let logical = 0;
+      while (logical < rawCursor && logical < this.snapshot.compositionGroups.length) {
+        while (position < text.length && text.charAt(position) === ' ') {
+          position++;
+        }
+        const group = this.snapshot.compositionGroups[logical];
+        position += group.length > 1 ? group.length + 2 : group.length;
+        logical++;
+      }
+      return Math.min(position, text.length);
     }
     if (text === this.snapshot.raw) {
       return Math.min(rawCursor, text.length);
@@ -2047,11 +2082,35 @@ struct ImePanel {
   }
 
   private hasCandidateContent(): boolean {
-    return this.snapshot.candidates.length > 0 || this.phraseCandidates.length > 0;
+    return this.snapshot.allCandidates.length > 0 || this.phraseCandidates.length > 0;
   }
 
   private hasInputCandidates(): boolean {
-    return this.snapshot.candidates.length > 0;
+    return this.snapshot.allCandidates.length > 0;
+  }
+
+  private candidateItems(floating: boolean): CandidateView[] {
+    return floating ? this.snapshot.candidates : this.snapshot.allCandidates;
+  }
+
+  private candidateSelected(index: number): boolean {
+    return this.snapshot.selectedCandidate === index;
+  }
+
+  private candidateNumber(index: number): number {
+    return index + 1;
+  }
+
+  private chooseCandidateAt(index: number, absolute: boolean): void {
+    const controller = this.controller();
+    if (controller === null) {
+      return;
+    }
+    if (absolute) {
+      controller.selectCandidateAbsolute(index);
+    } else {
+      controller.selectCandidate(index);
+    }
   }
 
   private candidateCompositionHeight(): number {
@@ -2460,6 +2519,9 @@ struct ImePanel {
       case 'feedback':
         this.showToast('音效振动功能开发中');
         break;
+      case 'keyboardLayout':
+        this.openPanel('settingsLayout');
+        break;
     }
   }
 
@@ -2777,6 +2839,9 @@ struct ImePanel {
   }
 
   private handleCandidateTouch(event: TouchEvent): void {
+    if (!this.isCandidateWindowActive()) {
+      return;
+    }
     const point = event.changedTouches[0];
     if (event.type === TouchType.Down && point !== undefined) {
       this.candidatePageGestureHandled = false;
@@ -2861,6 +2926,9 @@ struct ImePanel {
     }
     if (this.panelView === 'settingsBehavior') {
       return '输入行为';
+    }
+    if (this.panelView === 'settingsLayout') {
+      return '键盘布局';
     }
     if (this.panelView === 'settingsKeys') {
       return '按键设置';
@@ -3043,6 +3111,152 @@ struct ImePanel {
     if (controller !== null) {
       controller.pressLetter(letter, this.softShift);
     }
+  }
+
+  private activeKeyboardLayout(): number {
+    if (!this.snapshot.chinese || this.softShift || this.shiftLocked) {
+      return 26;
+    }
+    return this.settings.keyboardLayout;
+  }
+
+  private groupedDigit(group: string, row: number): string {
+    if (this.activeKeyboardLayout() === 14) {
+      if (row === 0) {
+        return DIGITS[this.fourteenRowZero().indexOf(group)];
+      }
+      if (row === 1) {
+        const index = this.fourteenRowOne().indexOf(group);
+        return index >= 0 ? DIGITS[(index + 5) % 10] : '';
+      }
+      return '';
+    }
+    if (this.activeKeyboardLayout() === 18) {
+      if (row === 0) {
+        const index = this.eighteenRowZero().indexOf(group);
+        return index >= 0 && index < 7 ? DIGITS[index] : '';
+      }
+      if (row === 1) {
+        const index = this.eighteenRowOne().indexOf(group);
+        return index >= 0 && index < 3 ? DIGITS[index + 7] : '';
+      }
+      return '';
+    }
+    if (this.activeKeyboardLayout() === 9) {
+      const letters = ['abc', 'def', 'ghi', 'jkl', 'mno', 'pqrs', 'tuv', 'wxyz'];
+      const index = letters.indexOf(group);
+      return index >= 0 ? DIGITS[index + 1] : '';
+    }
+    return '';
+  }
+
+  private groupedFirstLetter(group: string): string {
+    return group.length > 0 ? group.charAt(0) : '';
+  }
+
+  private groupedFontSize(group: string): number {
+    if (group.length >= 4) {
+      return 14;
+    }
+    return group.length >= 2 ? 16 : 18;
+  }
+
+  private groupedLetterSelectionEnabled(group: string): boolean {
+    return group.length > 1;
+  }
+
+  private fourteenRowZero(): string[] {
+    return ['qw', 'er', 'ty', 'ui', 'op'];
+  }
+
+  private fourteenRowOne(): string[] {
+    return ['as', 'df', 'gh', 'jk', 'l'];
+  }
+
+  private fourteenRowTwo(): string[] {
+    return ['zx', 'cv', 'bn', 'm'];
+  }
+
+  private eighteenRowZero(): string[] {
+    return ['q', 'we', 'rt', 'y', 'u', 'io', 'p'];
+  }
+
+  private eighteenRowOne(): string[] {
+    return ['a', 'sd', 'fg', 'h', 'jk', 'l'];
+  }
+
+  private eighteenRowTwo(): string[] {
+    return ['z', 'xc', 'v', 'bn', 'm'];
+  }
+
+  private nineRowGroups(row: number): string[] {
+    if (row === 0) {
+      return ['abc', 'def'];
+    }
+    if (row === 1) {
+      return ['ghi', 'jkl', 'mno'];
+    }
+    return ['pqrs', 'tuv', 'wxyz'];
+  }
+
+  private pressLetterGroup(group: string): void {
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.pressLetterGroup(group);
+    }
+  }
+
+  private beginLetterSelection(group: string, windowX: number, windowY: number): void {
+    this.letterSelectionStartX = windowX;
+    this.letterSelectionStartY = windowY;
+    this.letterSelectionGroup = group;
+    this.letterSelectionVisible = true;
+    this.letterSelectionIndex = 0;
+  }
+
+  private updateLetterSelection(windowX: number, stepWidth: number): void {
+    if (!Number.isFinite(this.letterSelectionStartX)) {
+      this.letterSelectionStartX = windowX;
+      return;
+    }
+    const width = stepWidth <= 0 ? Math.max(24, Number(this.keyboardArea?.width ?? 336) /
+      Math.max(3, this.letterSelectionGroup.length * 4)) : stepWidth;
+    const count = Math.max(1, this.letterSelectionGroup.length);
+    const offset = Math.round((windowX - this.letterSelectionStartX) / width);
+    this.letterSelectionIndex = Math.max(0, Math.min(count - 1, offset));
+  }
+
+  private letterSelectionOverlayX(): number {
+    const area = this.keyboardArea;
+    if (area === null) {
+      return 40;
+    }
+    const width = this.letterSelectionGroup.length * 32 + 16;
+    const localX = this.letterSelectionStartX - Number(area.globalPosition.x) - width / 2;
+    return Math.max(0, Math.min(Number(area.width) - width, localX));
+  }
+
+  private letterSelectionOverlayY(): number {
+    const area = this.keyboardArea;
+    if (area === null) {
+      return 0;
+    }
+    const localY = this.letterSelectionStartY - Number(area.globalPosition.y) - 56;
+    return Math.max(0, Math.min(Number(area.height) - 48, localY));
+  }
+
+  private finishLetterSelection(group: string): void {
+    if (this.letterSelectionVisible && this.letterSelectionGroup === group) {
+      const index = Math.max(0, Math.min(group.length - 1, this.letterSelectionIndex));
+      this.pressLetterGroup(group.charAt(index));
+    }
+    this.letterSelectionVisible = false;
+    this.letterSelectionGroup = '';
+  }
+
+  private cancelLetterSelection(): void {
+    this.letterSelectionVisible = false;
+    this.letterSelectionGroup = '';
   }
 
   private letterSwipeUpSymbol(letter: string): string {
@@ -3941,7 +4155,7 @@ struct ImePanel {
       this.privateInput || this.snapshot.raw.length > 0 || this.snapshot.candidates.length > 0 ||
       this.clipboardPanelVisible || this.clipboardMenuVisible || this.phraseManageVisible ||
       this.phraseEditorVisible || this.phraseEditorField.length > 0 || this.emojiPanelVisible ||
-      this.symbolPanelMode || (this.symbolMode && this.symbolRecommendationsVisible) ||
+      this.symbolPanelMode || this.nineKeyQuickSymbolsVisible || (this.symbolMode && this.symbolRecommendationsVisible) ||
       this.voiceState !== 'idle' || this.voiceKeyEditing || this.voiceKeyGuideVisible ||
       this.voiceHotwordsEditing || this.isManagementView() || this.isCandidateWindowActive()) {
       return false;
@@ -4461,7 +4675,9 @@ struct ImePanel {
   @Builder
   VoiceKeyEntryView() {
     Column() {
-      if (this.voiceKeyFeedbackKind.length > 0) {
+      if (this.nineKeyQuickSymbolsVisible) {
+        this.SymbolRecommendationBar(true)
+      } else if (this.voiceKeyFeedbackKind.length > 0) {
         this.VoiceKeyFeedbackBar()
       } else {
         Row({ space: 12 }) {
@@ -4630,7 +4846,9 @@ struct ImePanel {
   @Builder
   VoiceHotwordsEntryView() {
     Column() {
-      if (this.snapshot.raw.length > 0 || this.snapshot.candidates.length > 0) {
+      if (this.nineKeyQuickSymbolsVisible) {
+        this.SymbolRecommendationBar(true)
+      } else if (this.snapshot.raw.length > 0 || this.snapshot.candidates.length > 0) {
         this.CandidateBar()
       } else {
         this.VoiceHotwordsCaptureBar()
@@ -4782,7 +5000,9 @@ struct ImePanel {
         if (this.candidatesExpanded && this.hasCandidateContent()) {
           this.ExpandedCandidatePanel()
         } else if (this.phraseEditorField.length > 0) {
-          if (this.phraseEditorField === 'text' &&
+          if (this.nineKeyQuickSymbolsVisible) {
+            this.SymbolRecommendationBar(true)
+          } else if (this.phraseEditorField === 'text' &&
             (this.snapshot.raw.length > 0 || this.snapshot.candidates.length > 0)) {
             this.CandidateBar()
           } else {
@@ -4807,10 +5027,12 @@ struct ImePanel {
           this.EmojiPanel()
         } else {
           if (!this.symbolPanelMode) {
-            if (this.privateInput) {
+            if (this.nineKeyQuickSymbolsVisible) {
+              this.SymbolRecommendationBar(true)
+            } else if (this.privateInput) {
               this.CandidateBar()
             } else if (this.symbolMode && this.symbolRecommendationsVisible) {
-              this.SymbolRecommendationBar()
+              this.SymbolRecommendationBar(false)
             } else if (this.snapshot.raw.length > 0 || this.hasCandidateContent() ||
               this.hasClipboardCandidate()) {
               this.CandidateBar()
@@ -4843,6 +5065,30 @@ struct ImePanel {
 
       if (this.gestureBubble !== null && this.keyboardArea !== null) {
         KeyboardGestureBubble({ bubble: this.gestureBubble, keyboardArea: this.keyboardArea })
+      }
+
+      if (this.letterSelectionVisible && this.letterSelectionGroup.length > 1) {
+        Row() {
+          ForEach(this.letterSelectionGroup.split(''), (letter: string, index: number) => {
+            Text(letter.toUpperCase())
+              .fontSize(18)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.letterSelectionIndex === index
+                ? $r('app.color.text_inverse') : $r('app.color.text_primary'))
+              .textAlign(TextAlign.Center)
+              .width(32)
+              .height(36)
+              .backgroundColor(this.letterSelectionIndex === index
+                ? $r('app.color.brand_primary') : Color.Transparent)
+              .borderRadius(8)
+          }, (letter: string, index: number) => `${index}-${letter}`)
+        }
+        .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+        .backgroundColor($r('app.color.bg_surface_elevated'))
+        .borderRadius(14)
+        .shadow({ radius: 16, color: $r('app.color.keyboard_key_shadow'), offsetX: 0, offsetY: 4 })
+        .position({ x: this.letterSelectionOverlayX(), y: this.letterSelectionOverlayY() })
+        .zIndex(30)
       }
     }
     .width('100%')
@@ -5085,9 +5331,9 @@ struct ImePanel {
   }
 
   @Builder
-  SymbolRecommendationBar() {
+  SymbolRecommendationBar(nineKey: boolean) {
     Row() {
-      ForEach(SYMBOL_RECOMMENDATIONS, (symbol: string) => {
+      ForEach(nineKey ? NINE_KEY_QUICK_SYMBOLS : SYMBOL_RECOMMENDATIONS, (symbol: string) => {
         Row() {
           Text(symbol)
             .fontSize(18)
@@ -5108,6 +5354,9 @@ struct ImePanel {
         })
         .accessibilityText(`推荐符号 ${symbol}`)
         .onClick(() => {
+          if (nineKey) {
+            this.nineKeyQuickSymbolsVisible = false;
+          }
           this.pressSymbol(symbol);
         })
       }, (symbol: string) => symbol)
@@ -5126,11 +5375,15 @@ struct ImePanel {
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
       .accessibilityText('关闭推荐符号')
       .onClick(() => {
-        this.symbolRecommendationsVisible = false;
+        if (nineKey) {
+          this.nineKeyQuickSymbolsVisible = false;
+        } else {
+          this.symbolRecommendationsVisible = false;
+        }
       })
     }
     .width('100%')
-    .height(SYMBOL_RECOMMENDATION_HEIGHT)
+    .height(nineKey ? KEYBOARD_BAR_HEIGHT : SYMBOL_RECOMMENDATION_HEIGHT)
     .padding({ left: 4 })
   }
 
@@ -6186,12 +6439,12 @@ struct ImePanel {
   }
 
   @Builder
-  CandidateHighlight(index: number) {
+  CandidateHighlight(selected: boolean) {
     Row()
       .width('100%')
       .height(CANDIDATE_HIGHLIGHT_HEIGHT)
       .borderRadius(8)
-      .backgroundColor(this.snapshot.selectedCandidate === index
+      .backgroundColor(selected
         ? $r('app.color.keyboard_candidate_selected')
         : Color.Transparent)
   }
@@ -6321,23 +6574,23 @@ struct ImePanel {
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
               .accessibilityText(`常用语 ${item.text}`)
               .onClick(() => {
-                if (!this.candidatePageGestureHandled) {
+                if (!floating || !this.candidatePageGestureHandled) {
                   this.choosePhraseCandidate(item);
                 }
               })
             }, (item: PhraseItemView, index: number) => `phrase-${item.id}-${item.text}-${item.code}-${index}`)
-            ForEach(this.snapshot.candidates, (item: CandidateView, index: number) => {
+            ForEach(this.candidateItems(floating), (item: CandidateView, index: number) => {
               Row({ space: 4 }) {
-                Text(`${index + 1}`)
+                Text(`${this.candidateNumber(index)}`)
                   .fontSize('10vp')
                   .lineHeight(14)
-                  .fontColor(this.snapshot.selectedCandidate === index
+                  .fontColor(this.candidateSelected(index)
                     ? $r('app.color.text_inverse')
                     : $r('app.color.text_secondary'))
                 Text(item.display)
                   .fontSize('16vp')
                   .lineHeight(22)
-                  .fontColor(this.snapshot.selectedCandidate === index
+                  .fontColor(this.candidateSelected(index)
                     ? $r('app.color.text_inverse')
                     : $r('app.color.text_primary'))
                   .maxLines(1)
@@ -6345,7 +6598,7 @@ struct ImePanel {
                   Text(this.candidateAnnotation(item))
                     .fontSize('10vp')
                     .lineHeight(14)
-                    .fontColor(this.snapshot.selectedCandidate === index
+                    .fontColor(this.candidateSelected(index)
                       ? $r('app.color.text_inverse')
                       : $r('app.color.text_secondary'))
                     .maxLines(1)
@@ -6355,13 +6608,15 @@ struct ImePanel {
               }
               .height(CANDIDATE_ITEM_HEIGHT)
               .padding({ left: 8, right: 8 })
-              .background(this.CandidateHighlight(index), { align: Alignment.Center })
+              .background(this.CandidateHighlight(this.candidateSelected(index)),
+                { align: Alignment.Center })
               .borderRadius(8)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-              .accessibilityText(`${index + 1} ${item.display}${this.candidateAnnotation(item)}`)
+              .accessibilityText(
+                `${this.candidateNumber(index)} ${item.display}${this.candidateAnnotation(item)}`)
               .onClick(() => {
-                if (!this.candidatePageGestureHandled) {
-                  this.chooseCandidate(index);
+                if (!floating || !this.candidatePageGestureHandled) {
+                  this.chooseCandidateAt(index, !floating);
                 }
               })
             }, (item: CandidateView, index: number) =>
@@ -6661,7 +6916,7 @@ struct ImePanel {
               this.choosePhraseCandidate(item);
             })
           }, (item: PhraseItemView, index: number) => `phrase-${item.id}-${item.text}-${item.code}-${index}`)
-          ForEach(this.snapshot.candidates, (item: CandidateView, index: number) => {
+          ForEach(this.snapshot.allCandidates, (item: CandidateView, index: number) => {
             CandidateItemRow({
               index: index,
               display: item.display,
@@ -6670,7 +6925,7 @@ struct ImePanel {
               inKeyboard: true,
               onTap: () => {
                 this.candidatesExpanded = false;
-                this.chooseCandidate(index);
+                this.chooseCandidateAt(index, true);
               }
             })
           }, (item: CandidateView, index: number) =>
@@ -6684,34 +6939,6 @@ struct ImePanel {
       .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
 
-      if (!this.isSentenceMode() && (this.canGoPrevious() || this.canGoNext())) {
-        Row({ space: 5 }) {
-          KeyCap({
-            label: '上一页',
-            cursorSwipeEnabled: false,
-            fontSize: FUNCTION_KEY_FONT_SIZE,
-            muted: true,
-            isEnabled: this.canGoPrevious(),
-            onTap: () => this.pageExpandedCandidates(-1)
-          }).layoutWeight(1)
-          Text(this.pageLabel())
-            .fontSize('12vp')
-            .fontColor($r('app.color.text_secondary'))
-            .width(54)
-            .textAlign(TextAlign.Center)
-          KeyCap({
-            label: '下一页',
-            cursorSwipeEnabled: false,
-            fontSize: FUNCTION_KEY_FONT_SIZE,
-            muted: true,
-            isEnabled: this.canGoNext(),
-            onTap: () => this.pageExpandedCandidates(1)
-          }).layoutWeight(1)
-        }
-        .width('100%')
-        .height(44)
-        .padding({ left: 8, right: 8, top: 4, bottom: 5 })
-      }
     }
     .width('100%')
     .height('100%')
@@ -6751,24 +6978,306 @@ struct ImePanel {
   }
 
   @Builder
-  LetterKeyboard() {
+  GroupedLetterKey(group: string, row: number) {
+    KeyCap({
+      label: group.toUpperCase(),
+      fontSize: this.groupedFontSize(group),
+      swipeUpEnabled: this.settings.keySwipeUpEnabled,
+      swipeDownEnabled: this.settings.keySwipeDownEnabled &&
+        this.letterSwipeDownHint(this.groupedFirstLetter(group)).length > 0,
+      swipeUpHint: this.settings.keySwipeUpEnabled
+        ? (this.groupedDigit(group, row).length > 0
+          ? this.groupedDigit(group, row)
+          : this.letterSwipeUpSymbol(this.groupedFirstLetter(group))) : '',
+      swipeDownHint: this.settings.keySwipeDownEnabled
+        ? this.letterSwipeDownHint(this.groupedFirstLetter(group)) : '',
+      swipeUpPreview: this.settings.keySwipeUpEnabled
+        ? (this.groupedDigit(group, row).length > 0
+          ? this.groupedDigit(group, row)
+          : this.letterSwipeUpPreview(this.groupedFirstLetter(group))) : '',
+      swipeDownPreview: this.settings.keySwipeDownEnabled
+        ? this.letterSwipeDownHint(this.groupedFirstLetter(group)) : '',
+      longPressActionEnabled: this.groupedLetterSelectionEnabled(group),
+      cursorSwipeEnabled: true,
+      onCursorMove: (direction: number) => {
+        this.controller()?.moveCursor(direction);
+      },
+      onSwipeUp: () => {
+        const controller = this.controller();
+        if (controller === null) {
+          return;
+        }
+        if (this.groupedDigit(group, row).length > 0) {
+          controller.pressDigit(this.groupedDigit(group, row));
+        } else {
+          this.runLetterSwipeUp(this.groupedFirstLetter(group));
+        }
+      },
+      onSwipeDown: () => {
+        this.runLetterSwipeDown(this.groupedFirstLetter(group));
+      },
+      onLongPressStart: (windowX: number, windowY: number) => {
+        this.beginLetterSelection(group, windowX, windowY);
+      },
+      onLongPressMove: (windowX: number, windowY: number) => {
+        const step = Math.max(24, Number(this.keyboardArea?.width ?? 336) / 16);
+        this.updateLetterSelection(windowX, step);
+      },
+      onLongPressEnd: (windowX: number, windowY: number) => {
+        this.finishLetterSelection(group);
+      },
+      onLongPressCancel: () => {
+        this.cancelLetterSelection();
+      },
+      onTap: () => {
+        this.pressLetterGroup(group);
+      }
+    }).layoutWeight(1)
+  }
+
+  @Builder
+  LayoutBackspaceKey(weight: number) {
+    KeyCap({
+      label: '退格，上滑清空光标前后内容，下滑撤销删除',
+      icon: $r('app.media.ic_backspace_line'),
+      muted: true,
+      swipeUpEnabled: true,
+      swipeDownEnabled: true,
+      swipeUpPreview: this.settings.keySwipeUpEnabled ? '上滑清空' : '',
+      swipeDownPreview: this.settings.keySwipeDownEnabled ? '下滑撤销' : '',
+      swipeUpHint: this.settings.keySwipeUpEnabled ? '清空' : '',
+      swipeDownHint: this.settings.keySwipeDownEnabled ? '撤销' : '',
+      swipeUpPreviewDanger: true,
+      swipeUpPreviewIcon: $r('app.media.ic_backspace_line'),
+      swipeDownPreviewIcon: $r('app.media.ic_undo_line'),
+      repeatEnabled: true,
+      onTap: () => {
+        this.controller()?.backspace();
+      },
+      onSwipeUp: () => {
+        this.controller()?.clearFromCursor();
+      },
+      onSwipeDown: () => {
+        this.controller()?.undoClear();
+      },
+      onRepeatStart: () => {
+        this.controller()?.beginDeleteRun();
+      },
+      onRepeat: () => {
+        this.controller()?.backspace();
+      },
+      onRepeatEnd: () => {
+        this.controller()?.endDeleteRun();
+      }
+    }).layoutWeight(weight)
+  }
+
+  @Builder
+  FourteenRows() {
     Column({ space: LETTER_ROW_GAP }) {
       Row({ space: KEY_COLUMN_GAP }) {
-        ForEach(LETTER_TOP, (letter: string) => {
-          this.LetterKey(letter)
-        }, (letter: string) => letter)
+        ForEach(this.fourteenRowZero(), (group: string) => {
+          this.GroupedLetterKey(group, 0)
+        }, (group: string) => `14r0-${group}`)
       }
       .width('100%')
       .layoutWeight(1)
-
       Row({ space: KEY_COLUMN_GAP }) {
-        ForEach(LETTER_MIDDLE, (letter: string) => {
-          this.LetterKey(letter)
-        }, (letter: string) => letter)
+        ForEach(this.fourteenRowOne(), (group: string) => {
+          this.GroupedLetterKey(group, 1)
+        }, (group: string) => `14r1-${group}`)
       }
       .width('100%')
-      .padding({ left: '5%', right: '5%' })
       .layoutWeight(1)
+      Row({ space: KEY_COLUMN_GAP }) {
+        ForEach(this.fourteenRowTwo(), (group: string) => {
+          this.GroupedLetterKey(group, 2)
+        }, (group: string) => `14r2-${group}`)
+        this.LayoutBackspaceKey(1)
+      }
+      .width('100%')
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .layoutWeight(3)
+  }
+
+  @Builder
+  EighteenRows() {
+    Column({ space: LETTER_ROW_GAP }) {
+      Row({ space: KEY_COLUMN_GAP }) {
+        ForEach(this.eighteenRowZero(), (group: string) => {
+          this.GroupedLetterKey(group, 0)
+        }, (group: string) => `18r0-${group}`)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      Row({ space: KEY_COLUMN_GAP }) {
+        ForEach(this.eighteenRowOne(), (group: string) => {
+          this.GroupedLetterKey(group, 1)
+        }, (group: string) => `18r1-${group}`)
+      }
+      .width('100%')
+      .padding({ left: '4%', right: '4%' })
+      .layoutWeight(1)
+      Row({ space: KEY_COLUMN_GAP }) {
+        KeyCap({
+          label: this.shiftLocked ? '大写锁定已开启' : (this.softShift ? '上档已开启' : '上档'),
+          icon: this.shiftLocked ? $r('app.media.ic_shift_active_line') : $r('app.media.ic_shift_line'),
+          active: this.softShift,
+          muted: true,
+          onTap: () => {
+            this.controller()?.toggleSoftShift();
+          }
+        }).layoutWeight(1.2)
+        ForEach(this.eighteenRowTwo(), (group: string) => {
+          this.GroupedLetterKey(group, 2)
+        }, (group: string) => `18r2-${group}`)
+        this.LayoutBackspaceKey(1)
+      }
+      .width('100%')
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .layoutWeight(3)
+  }
+
+  @Builder
+  KeypadSymbolColumn(symbols: string[], nineKey: boolean) {
+    Scroll() {
+      Column() {
+        ForEach(symbols, (symbol: string, index: number) => {
+          Column() {
+            KeyCap({
+              label: symbol,
+              labelOffsetX: symbol === '，' ? CHINESE_COMMA_LABEL_OFFSET :
+                (symbol === '。' ? CHINESE_PERIOD_LABEL_OFFSET : 0),
+              fontSize: SYMBOL_KEY_FONT_SIZE,
+              sharedSurface: true,
+              onTap: () => {
+                if (nineKey && symbol !== '……') {
+                  this.controller()?.pressPunctuation(symbol);
+                } else {
+                  this.pressSymbol(symbol);
+                }
+              }
+            })
+              .width('100%')
+              .height(KEYPAD_SIDE_KEY_HEIGHT)
+            if (index < symbols.length - 1) {
+              Divider()
+                .width('84%')
+                .strokeWidth(0.5)
+                .color($r('app.color.divider_strong'))
+            }
+          }
+          .width('100%')
+        }, (symbol: string) => symbol)
+      }
+      .width('100%')
+      .backgroundColor($r('app.color.bg_control'))
+    }
+    .width(KEYPAD_SIDE_WIDTH)
+    .height('100%')
+    .backgroundColor($r('app.color.bg_control'))
+    .borderRadius(KEY_RADIUS)
+    .clip(true)
+    .shadow({
+      radius: this.getUIContext().vp2px(1.5),
+      color: $r('app.color.keyboard_key_shadow'),
+      offsetX: 0,
+      offsetY: this.getUIContext().vp2px(1.25)
+    })
+    .scrollable(ScrollDirection.Vertical)
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.None)
+    .accessibilityText(nineKey ? '九键常用标点' : '数字键盘符号')
+  }
+
+  @Builder
+  NineRows() {
+    Row({ space: KEY_COLUMN_GAP }) {
+      this.KeypadSymbolColumn(NINE_SIDE_SYMBOLS, true)
+      Column({ space: LETTER_ROW_GAP }) {
+        Row({ space: KEY_COLUMN_GAP }) {
+          KeyCap({
+            label: '@#',
+            fontSize: 15,
+            swipeUpEnabled: this.settings.keySwipeUpEnabled,
+            swipeUpHint: this.settings.keySwipeUpEnabled ? '1' : '',
+            swipeUpPreview: '1',
+            onTap: () => {
+              this.clearActiveClipboardCandidate();
+              this.nineKeyQuickSymbolsVisible = true;
+            },
+            onSwipeUp: () => {
+              this.controller()?.pressDigit('1');
+            }
+          }).layoutWeight(1)
+          this.GroupedLetterKey('abc', 0)
+          this.GroupedLetterKey('def', 0)
+          this.LayoutBackspaceKey(KEYPAD_SIDE_WEIGHT)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        Row({ space: KEY_COLUMN_GAP }) {
+          this.GroupedLetterKey('ghi', 1)
+          this.GroupedLetterKey('jkl', 1)
+          this.GroupedLetterKey('mno', 1)
+          KeyCap({
+            label: '重输',
+            fontSize: 12,
+            muted: true,
+            onTap: () => {
+              this.controller()?.cancelComposition();
+            }
+          }).layoutWeight(KEYPAD_SIDE_WEIGHT)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        Row({ space: KEY_COLUMN_GAP }) {
+          this.GroupedLetterKey('pqrs', 2)
+          this.GroupedLetterKey('tuv', 2)
+          this.GroupedLetterKey('wxyz', 2)
+          KeyCap({
+            label: '拼音',
+            fontSize: 12,
+            muted: true,
+            onTap: () => {
+              this.controller()?.pressPunctuation('`');
+            }
+          }).layoutWeight(KEYPAD_SIDE_WEIGHT)
+        }
+        .width('100%')
+        .layoutWeight(1)
+      }
+      .layoutWeight(1)
+      .height('100%')
+    }
+    .width('100%')
+    .layoutWeight(3)
+  }
+
+  @Builder
+  LetterKeyboard() {
+    Column({ space: LETTER_ROW_GAP }) {
+      if (this.activeKeyboardLayout() === 26) {
+        Row({ space: KEY_COLUMN_GAP }) {
+          ForEach(LETTER_TOP, (letter: string) => {
+            this.LetterKey(letter)
+          }, (letter: string) => letter)
+        }
+        .width('100%')
+        .layoutWeight(1)
+
+        Row({ space: KEY_COLUMN_GAP }) {
+          ForEach(LETTER_MIDDLE, (letter: string) => {
+            this.LetterKey(letter)
+          }, (letter: string) => letter)
+        }
+        .width('100%')
+        .padding({ left: '5%', right: '5%' })
+        .layoutWeight(1)
 
       Row({ space: KEY_COLUMN_GAP }) {
         KeyCap({
@@ -6840,6 +7349,13 @@ struct ImePanel {
       }
       .width('100%')
       .layoutWeight(1)
+      } else if (this.activeKeyboardLayout() === 14) {
+        this.FourteenRows()
+      } else if (this.activeKeyboardLayout() === 18) {
+        this.EighteenRows()
+      } else if (this.activeKeyboardLayout() === 9) {
+        this.NineRows()
+      }
 
       Row({ space: KEY_COLUMN_GAP }) {
         KeyCap({
@@ -6847,9 +7363,13 @@ struct ImePanel {
           fontSize: FUNCTION_KEY_FONT_SIZE,
           muted: true,
           onTap: () => {
-            this.enterSymbolKeyboard();
+            if (this.activeKeyboardLayout() === 9) {
+              this.enterSymbolPanel();
+            } else {
+              this.enterSymbolKeyboard();
+            }
           }
-        }).width(BOTTOM_EDGE_KEY_WIDTH)
+        }).width(this.activeKeyboardLayout() === 9 ? KEYPAD_SIDE_WIDTH : BOTTOM_EDGE_KEY_WIDTH)
         KeyCap({
           label: '123',
           fontSize: FUNCTION_KEY_FONT_SIZE,
@@ -6858,29 +7378,31 @@ struct ImePanel {
             this.enterNumberKeyboard();
           }
         }).layoutWeight(1.2)
-        KeyCap({
-          label: this.snapshot.chinese ? '，' : ',',
-          labelOffsetX: this.snapshot.chinese ? CHINESE_COMMA_LABEL_OFFSET : 0,
-          secondaryLabel: '!',
-          swipeUpEnabled: true,
-          swipeUpPreview: this.snapshot.chinese ? '！' : '!',
-          longPressPreviewEnabled: true,
-          onTap: () => {
-            this.pressComma();
-          },
-          onSwipeUp: () => {
-            const controller = this.controller();
-            if (controller !== null) {
-              controller.pressPunctuation('！');
+        if (this.activeKeyboardLayout() !== 9) {
+          KeyCap({
+            label: this.snapshot.chinese ? '，' : ',',
+            labelOffsetX: this.snapshot.chinese ? CHINESE_COMMA_LABEL_OFFSET : 0,
+            secondaryLabel: '!',
+            swipeUpEnabled: true,
+            swipeUpPreview: this.snapshot.chinese ? '！' : '!',
+            longPressPreviewEnabled: true,
+            onTap: () => {
+              this.pressComma();
+            },
+            onSwipeUp: () => {
+              const controller = this.controller();
+              if (controller !== null) {
+                controller.pressPunctuation('！');
+              }
             }
-          }
-        }).layoutWeight(1)
+          }).layoutWeight(1)
+        }
         KeyCap({
           label: '空格',
           icon: $r('app.media.ic_space_line'),
           longPressActionEnabled: true,
           swipeUpEnabled: this.hasInputCandidates(),
-          onLongPressStart: () => this.beginVoiceGesture(),
+          onLongPressStart: (_windowX: number, _windowY: number) => this.beginVoiceGesture(),
           onLongPressMove: (x: number, y: number) => this.updateVoiceGesture(x, y),
           onLongPressEnd: (x: number, y: number) => this.finishVoiceGesture(x, y),
           onLongPressCancel: () => this.cancelVoiceGesture(),
@@ -6893,24 +7415,26 @@ struct ImePanel {
           onSwipeUp: () => {
             this.runSpaceSwipeUp();
           }
-        }).layoutWeight(3)
-        KeyCap({
-          label: this.snapshot.chinese ? '。' : '.',
-          labelOffsetX: this.snapshot.chinese ? CHINESE_PERIOD_LABEL_OFFSET : 0,
-          secondaryLabel: '?',
-          swipeUpEnabled: true,
-          swipeUpPreview: this.snapshot.chinese ? '？' : '?',
-          longPressPreviewEnabled: true,
-          onTap: () => {
-            this.pressPeriod();
-          },
-          onSwipeUp: () => {
-            const controller = this.controller();
-            if (controller !== null) {
-              controller.pressPunctuation('？');
+        }).layoutWeight(this.activeKeyboardLayout() === 9 ? 5 : 3)
+        if (this.activeKeyboardLayout() !== 9) {
+          KeyCap({
+            label: this.snapshot.chinese ? '。' : '.',
+            labelOffsetX: this.snapshot.chinese ? CHINESE_PERIOD_LABEL_OFFSET : 0,
+            secondaryLabel: '?',
+            swipeUpEnabled: true,
+            swipeUpPreview: this.snapshot.chinese ? '？' : '?',
+            longPressPreviewEnabled: true,
+            onTap: () => {
+              this.pressPeriod();
+            },
+            onSwipeUp: () => {
+              const controller = this.controller();
+              if (controller !== null) {
+                controller.pressPunctuation('？');
+              }
             }
-          }
-        }).layoutWeight(1)
+          }).layoutWeight(1)
+        }
         KeyCap({
           label: this.snapshot.chinese ? '切换中英文，当前中文' : '切换中英文，当前英文',
           languageToggle: true,
@@ -6945,7 +7469,7 @@ struct ImePanel {
             this.runEnterSwipeUp(this.phraseEditorField === 'text' ||
               (this.phraseEditorField.length === 0 && this.enterActionLabel.length > 0));
           }
-        }).width(BOTTOM_EDGE_KEY_WIDTH)
+        }).width(this.activeKeyboardLayout() === 9 ? KEYPAD_SIDE_WIDTH : BOTTOM_EDGE_KEY_WIDTH)
       }
       .width('100%')
       .layoutWeight(1)
@@ -6958,6 +7482,12 @@ struct ImePanel {
     })
     .backgroundImage(this.keyboardBackground())
     .backgroundImageSize({ width: '100%', height: '100%' })
+    .onTouch((event: TouchEvent) => {
+      // 按下键盘时先恢复原栏，「@#」在抬手时打开快捷符号栏。
+      if (event.type === TouchType.Down && this.nineKeyQuickSymbolsVisible) {
+        this.nineKeyQuickSymbolsVisible = false;
+      }
+    })
   }
 
   @Builder
@@ -7307,7 +7837,7 @@ struct ImePanel {
           icon: $r('app.media.ic_space_line'),
           longPressActionEnabled: true,
           swipeUpEnabled: this.hasInputCandidates(),
-          onLongPressStart: () => this.beginVoiceGesture(),
+          onLongPressStart: (_windowX: number, _windowY: number) => this.beginVoiceGesture(),
           onLongPressMove: (x: number, y: number) => this.updateVoiceGesture(x, y),
           onLongPressEnd: (x: number, y: number) => this.finishVoiceGesture(x, y),
           onLongPressCancel: () => this.cancelVoiceGesture(),
@@ -7366,51 +7896,7 @@ struct ImePanel {
   NumberKeyboard() {
     Column({ space: SYMBOL_ROW_GAP }) {
       Row({ space: KEY_COLUMN_GAP }) {
-        Scroll() {
-          Column() {
-            ForEach(NUMBER_SIDE_SYMBOLS, (symbol: string, index: number) => {
-              Column() {
-                KeyCap({
-                  label: symbol,
-                  fontSize: SYMBOL_KEY_FONT_SIZE,
-                  sharedSurface: true,
-                  onTap: () => {
-                    const controller = this.controller();
-                    if (controller !== null) {
-                      controller.insertSymbol(symbol);
-                    }
-                  }
-                })
-                  .width('100%')
-                  .height(NUMBER_SIDE_KEY_HEIGHT)
-                if (index < NUMBER_SIDE_SYMBOLS.length - 1) {
-                  Divider()
-                    .width('84%')
-                    .strokeWidth(0.5)
-                    .color($r('app.color.divider_strong'))
-                }
-              }
-              .width('100%')
-            }, (symbol: string) => symbol)
-          }
-          .width('100%')
-          .backgroundColor($r('app.color.bg_control'))
-        }
-        .width(BOTTOM_EDGE_KEY_WIDTH)
-        .height('100%')
-        .backgroundColor($r('app.color.bg_control'))
-        .borderRadius(KEY_RADIUS)
-        .clip(true)
-        .shadow({
-          radius: this.getUIContext().vp2px(1.5),
-          color: $r('app.color.keyboard_key_shadow'),
-          offsetX: 0,
-          offsetY: this.getUIContext().vp2px(1.25)
-        })
-        .scrollable(ScrollDirection.Vertical)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.None)
-        .accessibilityText('数字键盘符号')
+        this.KeypadSymbolColumn(NUMBER_SIDE_SYMBOLS, false)
 
         Column({ space: KEY_COLUMN_GAP }) {
           Row({ space: KEY_COLUMN_GAP }) {
@@ -7473,7 +7959,7 @@ struct ImePanel {
                   controller.endDeleteRun();
                 }
               }
-            }).width(BOTTOM_EDGE_KEY_WIDTH)
+            }).layoutWeight(KEYPAD_SIDE_WEIGHT)
           }
           .width('100%')
           .layoutWeight(1)
@@ -7495,7 +7981,7 @@ struct ImePanel {
               onTap: () => {
                 this.pressSymbol('@');
               }
-            }).width(BOTTOM_EDGE_KEY_WIDTH)
+            }).layoutWeight(KEYPAD_SIDE_WEIGHT)
           }
           .width('100%')
           .layoutWeight(1)
@@ -7517,7 +8003,7 @@ struct ImePanel {
               onTap: () => {
                 this.pressSymbol('.');
               }
-            }).width(BOTTOM_EDGE_KEY_WIDTH)
+            }).layoutWeight(KEYPAD_SIDE_WEIGHT)
           }
           .width('100%')
           .layoutWeight(1)
@@ -7536,7 +8022,7 @@ struct ImePanel {
           onTap: () => {
             this.enterSymbolPanel();
           }
-        }).width(BOTTOM_EDGE_KEY_WIDTH)
+        }).width(KEYPAD_SIDE_WIDTH)
         KeyCap({
           label: '返回',
           muted: true,
@@ -7557,7 +8043,7 @@ struct ImePanel {
           icon: $r('app.media.ic_space_line'),
           longPressActionEnabled: true,
           swipeUpEnabled: this.hasInputCandidates(),
-          onLongPressStart: () => this.beginVoiceGesture(),
+          onLongPressStart: (_windowX: number, _windowY: number) => this.beginVoiceGesture(),
           onLongPressMove: (x: number, y: number) => this.updateVoiceGesture(x, y),
           onLongPressEnd: (x: number, y: number) => this.finishVoiceGesture(x, y),
           onLongPressCancel: () => this.cancelVoiceGesture(),
@@ -7587,7 +8073,7 @@ struct ImePanel {
           onSwipeUp: () => {
             this.runEnterSwipeUp(this.enterActionLabel.length > 0);
           }
-        }).width(BOTTOM_EDGE_KEY_WIDTH)
+        }).width(KEYPAD_SIDE_WIDTH)
       }
       .width('100%')
       .layoutWeight(1)
@@ -7838,6 +8324,8 @@ struct ImePanel {
         this.SettingsCandidateView()
       } else if (this.panelView === 'settingsBehavior') {
         this.SettingsBehaviorView()
+      } else if (this.panelView === 'settingsLayout') {
+        this.KeyboardLayoutPickerView()
       } else if (this.panelView === 'settingsKeys') {
         this.SettingsKeysView()
       } else if (this.panelView === 'settingsVoice') {
@@ -8042,7 +8530,8 @@ struct ImePanel {
               }, (entry: SettingsEntry) => entry.id)
               if (row.length < SETTINGS_GRID_COLUMNS) {
                 Row()
-                  .layoutWeight(1)
+                  .layoutWeight(SETTINGS_GRID_COLUMNS - row.length)
+                  .margin({ left: (SETTINGS_GRID_COLUMNS - row.length - 1) * SETTINGS_GRID_GAP })
                   .height(SETTINGS_ENTRY_HEIGHT)
               }
             }
@@ -8220,11 +8709,11 @@ struct ImePanel {
 
           Row({ space: 8 }) {
             Column({ space: 4 }) {
-              Text('每页候选数')
+              Text('外接键盘每页候选数')
                 .fontSize(16)
                 .lineHeight(24)
                 .fontColor($r('app.color.text_primary'))
-              Text('范围 1–10')
+              Text('仅用于外接键盘候选窗，范围 1–10')
                 .fontSize(12)
                 .lineHeight(18)
                 .fontColor($r('app.color.text_secondary'))
@@ -8248,7 +8737,7 @@ struct ImePanel {
               .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
               .enabled(this.canAdjustNumber(this.settings.pageSize, -1, 1, 10))
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-              .accessibilityText('减少每页候选数')
+              .accessibilityText('减少外接键盘每页候选数')
               .onClick(() => {
                 this.updateNumber('pageSize', this.settings.pageSize, -1, 1, 10);
               })
@@ -8274,7 +8763,7 @@ struct ImePanel {
               .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
               .enabled(this.canAdjustNumber(this.settings.pageSize, 1, 1, 10))
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-              .accessibilityText('增加每页候选数')
+              .accessibilityText('增加外接键盘每页候选数')
               .onClick(() => {
                 this.updateNumber('pageSize', this.settings.pageSize, 1, 1, 10);
               })
@@ -8383,6 +8872,64 @@ struct ImePanel {
     .layoutWeight(1)
     .scrollable(ScrollDirection.Vertical)
     .scrollBar(BarState.Auto)
+    .align(Alignment.Top)
+  }
+
+  @Builder
+  KeyboardLayoutTile(layout: number, label: string, icon: Resource) {
+    Column({ space: 4 }) {
+      KeyboardIcon({
+        icon: icon,
+        tint: this.settings.keyboardLayout === layout ? $r('app.color.brand_primary') : $r('app.color.text_secondary'),
+        iconSize: 44
+      })
+      Text(label)
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.settings.keyboardLayout === layout ? $r('app.color.brand_primary') : $r('app.color.text_primary'))
+        .maxLines(1)
+    }
+    .justifyContent(FlexAlign.Center)
+    .layoutWeight(1)
+    .height(86)
+    .backgroundColor(this.settings.keyboardLayout === layout ? $r('app.color.brand_soft') : $r('app.color.bg_surface'))
+    .borderRadius(12)
+    .border({
+      width: 1,
+      color: this.settings.keyboardLayout === layout ? $r('app.color.brand_primary') : Color.Transparent
+    })
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+    .accessibilityText(this.settings.keyboardLayout === layout ? `${label}，已选中` : label)
+    .onClick(() => {
+      this.controller()?.setKeyboardLayout(layout);
+      this.goBack();
+    })
+  }
+
+  @Builder
+  KeyboardLayoutPickerView() {
+    Scroll() {
+      Column({ space: 12 }) {
+        Row({ space: 8 }) {
+          this.KeyboardLayoutTile(26, '全键盘', $r('app.media.ic_layout_26'))
+          this.KeyboardLayoutTile(9, '9 键', $r('app.media.ic_layout_9'))
+          this.KeyboardLayoutTile(14, '14 键', $r('app.media.ic_layout_14'))
+          this.KeyboardLayoutTile(18, '18 键', $r('app.media.ic_layout_18'))
+        }
+        .width('100%')
+        Text('点按合并键自动匹配，长按滑动可选择单个字母')
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+          .padding({ left: 16, right: 16 })
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: 440 })
+      .padding({ left: 16, right: 16, top: 8, bottom: 16 })
+    }
+    .width('100%')
+    .layoutWeight(1)
     .align(Alignment.Top)
   }
 

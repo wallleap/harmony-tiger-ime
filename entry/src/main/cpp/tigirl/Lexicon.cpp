@@ -2,6 +2,7 @@
 #include "Text.h"
 #include <algorithm>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace tiger {
 namespace {
@@ -19,24 +20,32 @@ bool Lexicon::equivalent(const Lexicon& other) const {
         return a.first==b.first && (a.second==b.second || *a.second==*b.second);
     });
 }
-std::uint32_t Lexicon::lowerBound(std::u16string_view code) const {
-    std::uint32_t low = 0, high = dictionary_->count(Section::Main);
+std::uint32_t Lexicon::lowerBound(Section section, std::u16string_view code) const {
+    std::uint32_t low = 0, high = dictionary_->count(section);
     while (low < high) {
         const auto mid = low + (high-low)/2;
-        if (dictionary_->at(Section::Main, mid).key < code) low = mid+1; else high = mid;
+        if (dictionary_->at(section, mid).key < code) low = mid+1; else high = mid;
     }
     return low;
 }
-bool Lexicon::hasLonger(std::u16string_view code, bool includeEmpty) const {
-    for (auto i = lowerBound(code); i < dictionary_->count(Section::Main); ++i) {
-        const auto entry = dictionary_->at(Section::Main, i);
+std::uint32_t Lexicon::lowerBound(std::u16string_view code) const {
+    return lowerBound(Section::Main, code);
+}
+bool Lexicon::hasLonger(Section section, std::u16string_view code, bool includeEmpty) const {
+    for (auto i = lowerBound(section, code); i < dictionary_->count(section); ++i) {
+        const auto entry = dictionary_->at(section, i);
         if (!starts(entry.key, code)) break;
         if (entry.key.size() <= code.size()) continue;
-        auto edited = edits_.find(entry.key);
-        if (edited != edits_.end()) {
-            if (includeEmpty || !edited->second->empty()) return true;
-        } else if (entry.count || (includeEmpty && (entry.flags & 8))) return true;
+        if (section == Section::Main) {
+            auto edited = edits_.find(entry.key);
+            if (edited != edits_.end()) {
+                if (includeEmpty || !edited->second->empty()) return true;
+            } else if (entry.count || (includeEmpty && (entry.flags & 8))) return true;
+        } else if (entry.count) {
+            return true;
+        }
     }
+    if (section != Section::Main) return false;
     for (auto it = edits_.lower_bound(code); it != edits_.end() && starts(it->first,code); ++it)
         if (it->first.size() > code.size() && (includeEmpty || !it->second->empty())) return true;
     return false;
@@ -45,25 +54,104 @@ Lexicon::Match Lexicon::find(Section section, std::u16string_view key) const {
     Match match;
     match.entry = dictionary_->find(section,key);
     match.count = match.entry.count; match.flags = match.entry.flags;
-    if (section != Section::Main || edits_.empty()) return match;
+    if (section != Section::Main) {
+        match.flags = hasLonger(section,key,false) ? 2u : 0u;
+        if (match.count == 1 && !(match.flags & 2)) match.flags |= 1;
+        return match;
+    }
+    if (edits_.empty()) return match;
     auto edited = edits_.find(key);
     if (edited != edits_.end()) {
         match.edited = edited->second.get();
         match.count = static_cast<std::uint32_t>(match.edited->size());
     }
-    match.flags = hasLonger(key,false) ? 2u : 0u;
+    match.flags = hasLonger(Section::Main,key,false) ? 2u : 0u;
     if (match.count == 1 && !(match.flags & 2)) match.flags |= 1;
     if (!key.empty() && match.count == 1) {
         const auto head = key.front();
         const bool quick = (head==u';' && (quick_&1)) || (head==u'/' && (quick_&2)) ||
             (head==u'[' && (quick_&4)) || (head==u'z' && (quick_&8));
-        if (quick && !hasLonger(key,true)) match.flags |= 4;
+        if (quick && !hasLonger(Section::Main,key,true)) match.flags |= 4;
     }
     return match;
 }
 std::u16string_view Lexicon::value(const Match& match, std::uint32_t index) const {
     if (index >= match.count) return {};
     return match.edited ? std::u16string_view((*match.edited)[index]) : dictionary_->value(match.entry,index);
+}
+Lexicon::GroupedMatch Lexicon::findGrouped(std::u16string_view key) const {
+    return findGrouped(Section::Main, key);
+}
+Lexicon::GroupedMatch Lexicon::findGrouped(Section section, std::u16string_view key) const {
+    GroupedMatch result;
+    if (!groupedCodePresent(key)) {
+        const auto exact=find(section,key);
+        result.count=exact.count;result.flags=exact.flags;
+        result.candidates.reserve(exact.count);
+        for(std::uint32_t i=0;i<exact.count;++i) {
+            result.candidates.push_back({std::u16string(key),std::u16string(value(exact,i)),i+1});
+        }
+        return result;
+    }
+    struct Found {
+        std::u16string code;
+        std::u16string value;
+        std::uint32_t rank=0;
+    };
+    std::vector<Found> found;
+    const auto appendExact=[&](const Match& match,std::u16string_view code) {
+        for(std::uint32_t i=0;i<match.count;++i) {
+            found.push_back({std::u16string(code),std::u16string(value(match,i)),i+1});
+        }
+    };
+    auto expand=[&](auto&& self,std::size_t position,std::u16string& prefix)->void {
+        if(position==key.size()) {
+            const auto match=find(section,prefix);
+            appendExact(match,prefix);
+            result.flags|=match.flags&(2u|4u);
+            return;
+        }
+        const auto token=key[position];
+        std::u16string letters;
+        if(groupedCodeToken(token))letters=groupedCodeLetters(token);
+        else if(token>=u'a'&&token<=u'z')letters=std::u16string(1,token);
+        else return;
+        for(auto letter:letters) {
+            prefix.push_back(letter);
+            const auto current=find(section,prefix);
+            const bool exact=position+1==key.size();
+            bool valid=exact&&(current.count||current.prefix());
+            if(!exact)valid=current.count!=0||current.prefix();
+            if(valid) {
+                if(exact) {
+                    appendExact(current,prefix);
+                    result.flags|=current.flags&(2u|4u);
+                } else {
+                    self(self,position+1,prefix);
+                }
+            }
+            prefix.pop_back();
+        }
+    };
+    std::u16string prefix;
+    expand(expand,0,prefix);
+    std::stable_sort(found.begin(),found.end(),[](const auto& a,const auto& b) {
+        if(a.rank!=b.rank)return a.rank<b.rank;
+        return a.code<b.code;
+    });
+    // Traverse in rank/code order so the first occurrence owns the actual
+    // code used by selection and user dictionary edits. Never iterate the set.
+    std::unordered_set<std::u16string> seen;
+    seen.reserve(found.size());
+    result.candidates.reserve(found.size());
+    for (auto& item : found) {
+        if (seen.insert(item.value).second) {
+            result.candidates.push_back({std::move(item.code), std::move(item.value), item.rank});
+        }
+    }
+    result.count = static_cast<std::uint32_t>(result.candidates.size());
+    if(result.count==1 && !(result.flags&2))result.flags|=1;
+    return result;
 }
 std::uint32_t Lexicon::quickSymbols() const { return quick_; }
 void Lexicon::rebuildQuickSymbols(std::u16string_view addedKey) {

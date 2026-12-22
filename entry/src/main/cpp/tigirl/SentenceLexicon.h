@@ -14,6 +14,7 @@ struct SentenceLexiconCandidate {
     std::u16string_view text;
     std::uint32_t rank=0;
     double logRank=0;
+    std::u16string actualCode;
     std::vector<std::u16string> textElements;
     bool optimalSingleCharacterCode=false;
     bool primarySingleCharacterCode=false;

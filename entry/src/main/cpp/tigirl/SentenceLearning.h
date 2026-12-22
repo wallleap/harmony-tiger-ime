@@ -69,7 +69,7 @@ struct SentenceLearningEvent {
     int rawStart=0,rawEnd=0,textStart=0,textEnd=0;
     int levels=1; // One actual correction, a bounded 1..3-level ranking increment.
 };
-struct SentenceLearningBoundary {int raw=0,text=0;};
+struct SentenceLearningBoundary {int raw=0,text=0;std::u16string actualCode;};
 // Compare only intervals delimited by raw boundaries shared by BOTH paths.
 // No substring-to-code guesses and no learning of unchanged sentence prefixes.
 inline std::vector<SentenceLearningEvent> sentenceLearningDiff(
@@ -78,14 +78,17 @@ inline std::vector<SentenceLearningEvent> sentenceLearningDiff(
     int floorRaw) {
     std::vector<SentenceLearningEvent> result;
     if(before==selected || a.empty() || b.empty())return result;
-    std::map<int,int> left,right;
-    left[0]=right[0]=0;
+    struct Point {int text=0;std::u16string actualCode;};
+    std::map<int,Point> left,right;
+    left[0]=right[0]=Point{};
     auto fill=[&](auto& map,const auto& values,std::u16string_view text) {
-        int oldRaw=0,oldText=0;
+        int oldRaw=0,oldText=0;std::size_t oldActual=0;
         for(auto p:values) {
             if(p.raw<=oldRaw || p.text<=oldText || p.raw>static_cast<int>(raw.size()) || p.text>static_cast<int>(text.size()))return false;
+            if(p.actualCode.size()<oldActual ||
+               std::u16string_view(p.actualCode).substr(0,oldActual)!=std::u16string_view(map[oldRaw].actualCode))return false;
             if(!learningCharacters(text.substr(oldText,p.text-oldText)))return false;
-            map[p.raw]=p.text;oldRaw=p.raw;oldText=p.text;
+            map[p.raw]=Point{p.text,p.actualCode};oldRaw=p.raw;oldText=p.text;oldActual=p.actualCode.size();
         }
         return oldRaw==static_cast<int>(raw.size()) && oldText==static_cast<int>(text.size());
     };
@@ -94,15 +97,21 @@ inline std::vector<SentenceLearningEvent> sentenceLearningDiff(
     for(const auto& edge:left) {
         int end=edge.first;
         if(!end || !right.count(end))continue;
-        auto first=right[previous],last=right[end];
-        auto chosen=selected.substr(first,last-first);
-        auto old=before.substr(left[previous],edge.second-left[previous]);
+        const auto& first=right[previous];const auto& last=right[end];
+        auto chosen=selected.substr(first.text,last.text-first.text);
+        const auto& oldFirst=left[previous];const auto& oldLast=left[end];
+        auto old=before.substr(oldFirst.text,oldLast.text-oldFirst.text);
         if(previous>=floorRaw && chosen!=old && learningStaticText(chosen)) {
             SentenceLearningEvent event;event.id=learningId();event.time=learningNow();
-            event.code=raw.substr(previous,end-previous);
+            if(last.actualCode.size()>=first.actualCode.size() &&
+               std::u16string_view(last.actualCode).substr(0,first.actualCode.size())==first.actualCode) {
+                event.code=last.actualCode.substr(first.actualCode.size());
+            } else {
+                event.code=raw.substr(previous,end-previous);
+            }
             for(auto& c:event.code)if(c>=u'A' && c<=u'Z')c+=u'a'-u'A';
-            event.text=chosen;event.context=learningContext(selected.substr(0,first));
-            event.rawStart=previous;event.rawEnd=end;event.textStart=first;event.textEnd=last;
+            event.text=chosen;event.context=learningContext(selected.substr(0,first.text));
+            event.rawStart=previous;event.rawEnd=end;event.textStart=first.text;event.textEnd=last.text;
             result.push_back(std::move(event));
         }
         previous=end;
@@ -136,6 +145,11 @@ class SentenceLearningSnapshot {
     std::map<std::u16string,std::shared_ptr<const ModeScores>,std::less<>> byCode_;
 public:
     bool empty()const{return byCode_.empty();}
+    // Both score() and prefixScore() are zero if no stored code starts here.
+    bool mayMatchCode(std::u16string_view code) const {
+        const auto it = byCode_.lower_bound(code);
+        return it != byCode_.end() && std::u16string_view(it->first).substr(0, code.size()) == code;
+    }
     static constexpr int maximumCorrectionLevel=10;
     static int correctionLevel(double weight) {
         return std::clamp(static_cast<int>(std::floor(weight+1e-12)),0,maximumCorrectionLevel);

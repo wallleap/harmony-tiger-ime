@@ -1,4 +1,5 @@
 #include "SentenceSession.h"
+#include "GroupedCode.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -147,7 +148,7 @@ std::optional<std::u16string> SentenceSession::appendAutomatic(char16_t code,boo
     const SentencePathQueries& queries) {
     if(raw_.size()-committedRaw_>=128)return {};
     const auto normalized=static_cast<char16_t>(code==0x0130?code:unicode::toLower(code));
-    const bool letter=normalized>=u'a' && normalized<=u'z';
+    const bool letter=inputCodeToken(normalized);
     const bool confirm=tabPending_ && letter;
     if(confirm)captureLearning(selected_);tabPending_=false;
     if(confirm && current() && selected_<static_cast<int>(result_->candidates.size())) {
@@ -266,8 +267,19 @@ void SentenceSession::captureLearning(int index) {
     }
     auto boundaries=[](const SentenceCandidate& candidate) {
         std::vector<SentenceLearningBoundary> result;
-        for(auto b=candidate.boundary;b;b=b->previous)result.push_back({b->rawLength,b->textLength});
-        std::reverse(result.begin(),result.end());return result;
+        std::vector<std::u16string> actualEdges;
+        for(auto b=candidate.boundary;b;b=b->previous) {
+            result.push_back({b->rawLength,b->textLength,{}});
+            actualEdges.push_back(b->actualCode);
+        }
+        std::reverse(result.begin(),result.end());
+        std::reverse(actualEdges.begin(),actualEdges.end());
+        std::u16string actualCode;
+        for(std::size_t index=0;index<result.size();++index) {
+            actualCode+=actualEdges[index];
+            result[index].actualCode=actualCode;
+        }
+        return result;
     };
     int floor=std::max(committedRaw_,activeLock()?static_cast<int>(activeLock()->rawCode.size()):0);
     const auto beforeBoundaries=boundaries(*before),chosenBoundaries=boundaries(chosen);

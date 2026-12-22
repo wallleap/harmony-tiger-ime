@@ -65,8 +65,12 @@ struct Snapshot {
     std::u16string raw;
     int page = 0;
     std::uint32_t total = 0;
+    // Current page used by the external-keyboard candidate presentation.
     std::vector<Candidate> candidates;
+    // Complete list used by the on-screen keyboard, independent of pageSize.
+    std::vector<Candidate> allCandidates;
     std::u16string surface;
+    std::vector<std::u16string> compositionGroups;
     int selectedCandidate = -1;
     std::size_t displayPrefixLength=0; // Resolved mixed-input prefix stays unmasked.
     const std::u16string& compositionText() const { return surface.empty()?raw:surface; }
@@ -91,6 +95,9 @@ public:
     // may preview keys without writing files or changing another context.
     std::vector<UserChange> takeUserChanges();
     KeyResult process(const KeyEvent& event,const SentencePathQueries& queries={});
+    // Input one complete soft-keyboard group (for example qw or pqrs). The
+    // group occupies exactly one logical code position.
+    KeyResult pressLetterGroup(std::u16string_view letters,const SentencePathQueries& queries={});
     void enableSentenceInput(bool enabled,std::uint64_t resourceRevision,bool automatic=false,int retainedRaw=0);
     KeyResult autoCommitSentence(const SentencePathQueries& queries={});
     std::optional<SentenceDecodeTicket> sentenceRequest() const;
@@ -107,6 +114,7 @@ public:
     KeyResult setChinese(bool chinese);
     void cancel();
     bool setCompositionRaw(std::u16string raw);
+    bool setCompositionGroups(const std::vector<std::u16string>& groups);
     void focusChanged();
     void configure(Config config);
     bool chinese() const noexcept { return mode_ != Mode::English; }
@@ -129,8 +137,11 @@ private:
     KeyResult selectRaw(int index);
     int sentenceCandidateIndex(std::uint32_t index) const;
     KeyResult toggle();
-    void refreshPage();
+    Lexicon::GroupedMatch refreshPage();
+    Candidate makeCandidate(std::u16string_view packed) const;
     Lexicon::Match entry() const;
+    Lexicon::GroupedMatch pinyinEntry() const;
+    Lexicon::GroupedMatch ordinaryEntry() const;
     std::u16string selected(int index) const;
     std::u16string resolve(std::u16string_view code) const;
     std::u16string annotation(std::u16string_view packed) const;

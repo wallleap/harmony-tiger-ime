@@ -135,6 +135,43 @@ bool Engine::setCompositionRaw(std::u16string raw) {
     refreshPage();
     return true;
 }
+bool Engine::setCompositionGroups(const std::vector<std::u16string>& groups) {
+    if(groups.empty()) {
+        cancel();
+        return true;
+    }
+    const bool pinyin=groups.front()==u"\u00b7";
+    if(pinyin&&groups.size()==1) {
+        cancel();
+        return true;
+    }
+    std::u16string raw;
+    raw.reserve(groups.size()+static_cast<std::size_t>(pinyin));
+    if(pinyin)raw.push_back(u'\u00b7');
+    for(std::size_t index=pinyin?1u:0u;index<groups.size();++index) {
+        auto source=groups[index];
+        std::u16string letters;
+        for(auto c:source) {
+            if(c>=u'A'&&c<=u'Z')c+=u'a'-u'A';
+            if(c<u'a'||c>u'z')return false;
+            letters.push_back(c);
+        }
+        if(letters.empty()||letters.size()>4)return false;
+        std::sort(letters.begin(),letters.end());
+        letters.erase(std::unique(letters.begin(),letters.end()),letters.end());
+        const auto token=letters.size()==1?letters.front():groupedCodeTokenFor(letters);
+        if(!token)return false;
+        raw.push_back(token);
+    }
+    if(pinyin) {
+        raw_=std::move(raw);
+        mode_=Mode::Pinyin;
+        pageRaw_.clear();
+        refreshPage();
+        return true;
+    }
+    return setCompositionRaw(std::move(raw));
+}
 void Engine::focusChanged() {
     // Focus is not an edit: keep selection, locks and the decoder generation.
     // Only held-key state (whose key-up may go to another window) is reset.
@@ -155,8 +192,8 @@ void Engine::rebuildMixed() {
     const auto completed=mixedRaw_.empty()?0:((mixedRaw_.size()-1)/config_.maxCodeLength)*config_.maxCodeLength;
     for(auto i=mixedPreferred_.lower_bound(completed);i!=mixedPreferred_.end();) i=mixedPreferred_.erase(i);
     mixedResult_=mixedDecoder_.decode(mixedRaw_,config_.maxCodeLength,lexiconRevision_,[&](std::u16string_view code) {
-        auto found=lexicon_->find(Section::Main,lower(code));
-        return found.count?convert(output(lexicon_->value(found,0))):std::u16string{};
+        auto found=lexicon_->findGrouped(lower(code));
+        return found.count?convert(output(found.candidates[0].packedValue)):std::u16string{};
     },mixedPreferred_);
     raw_=mixedResult_.active; pageRaw_.clear(); page_=0;
 }
@@ -173,21 +210,36 @@ Lexicon::Match Engine::entry() const {
     return lexicon_->find(mode_ == Mode::Pinyin ? Section::Pinyin : Section::Main,
         lower(mode_ == Mode::Pinyin ? std::u16string_view(raw_).substr(1) : raw_));
 }
-void Engine::refreshPage() {
+Lexicon::GroupedMatch Engine::ordinaryEntry() const {
+    if (mode_ != Mode::Composing) return {};
+    return lexicon_->findGrouped(raw_);
+}
+Lexicon::GroupedMatch Engine::pinyinEntry() const {
+    if (mode_ != Mode::Pinyin) return {};
+    return lexicon_->findGrouped(Section::Pinyin,
+        raw_.size()>1?std::u16string_view(raw_).substr(1):std::u16string_view{});
+}
+Lexicon::GroupedMatch Engine::refreshPage() {
     if (pageRaw_ != raw_ || pageMode_ != mode_) {
         pageRaw_ = raw_; pageMode_ = mode_; page_ = 0;
     }
-    const auto candidates = entry();
+    auto candidates = mode_ == Mode::Pinyin ? pinyinEntry() : ordinaryEntry();
     const auto last = candidates.count ? (candidates.count - 1) / static_cast<unsigned>(config_.pageSize) : 0;
     page_ = std::clamp(page_, 0, static_cast<int>(last));
+    return candidates;
 }
 std::u16string Engine::selected(int index) const {
     if (index < 0 || index >= config_.pageSize) return {};
-    const auto candidates = entry();
+    const auto candidates = mode_==Mode::Pinyin?pinyinEntry():ordinaryEntry();
     const auto n = static_cast<std::uint32_t>(page_ * config_.pageSize + index);
-    return convert(output(lexicon_->value(candidates, n)));
+    if(n>=candidates.count)return {};
+    return convert(output(candidates.candidates[n].packedValue));
 }
 std::u16string Engine::resolve(std::u16string_view code) const {
+    if(groupedCodePresent(code)) {
+        auto found=lexicon_->findGrouped(code);
+        return found.count?convert(output(found.candidates[0].packedValue)):std::u16string(code);
+    }
     auto found = lexicon_->find(Section::Main, lower(code));
     return found.count ? convert(output(lexicon_->value(found, 0))) : std::u16string(code);
 }
@@ -215,7 +267,7 @@ std::optional<KeyResult> Engine::selectCandidate(std::uint32_t index) {
         if (candidate < 0) return {};
         return select(candidate);
     }
-    if (index >= entry().count) return {};
+    if (index >= (mode_==Mode::Pinyin?pinyinEntry().count:ordinaryEntry().count)) return {};
     const auto size = static_cast<std::uint32_t>(config_.pageSize);
     setPage(static_cast<int>(index / size));
     return select(static_cast<int>(index % size));
@@ -242,6 +294,61 @@ KeyResult Engine::process(const KeyEvent& key,const SentencePathQueries& queries
     auto result = dispatch(key,queries);
     postprocess(key, result);
     return result;
+}
+KeyResult Engine::pressLetterGroup(std::u16string_view source,const SentencePathQueries& queries) {
+    std::u16string letters;
+    for(auto c:source) {
+        if(c>=u'A'&&c<=u'Z')c+=u'a'-u'A';
+        if(c<u'a'||c>u'z')return {true,false,{}};
+        letters.push_back(c);
+    }
+    if(letters.empty()||letters.size()>4)return {true,false,{}};
+    std::sort(letters.begin(),letters.end());
+    letters.erase(std::unique(letters.begin(),letters.end()),letters.end());
+    const auto token=letters.size()==1?letters.front():groupedCodeTokenFor(letters);
+    if(!token)return {true,false,{}};
+    if(mode_==Mode::Sentence) {
+        auto commit=sentence_.appendAutomatic(token,sentenceAutomatic_,sentenceRetainedRaw_,queries);
+        syncSentenceRaw();
+        KeyResult result{true,false,commit?std::move(*commit):std::u16string{}};
+        result.learning=sentence_.takeLearning();
+        return result;
+    }
+    if(mode_==Mode::Pinyin) {raw_+=token;return {true,false,{}};}
+    if(mode_==Mode::English||mode_==Mode::Uppercase)return {true,false,{}};
+    if(mode_==Mode::Idle) {
+        raw_=std::u16string(1,token);
+        if(sentenceEnabled_) {sentence_.start(raw_,sentenceResources_);mode_=Mode::Sentence;return {true,false,{}};}
+        mode_=Mode::Composing;
+        if(config_.mixedInput) {mixedRaw_=raw_;rebuildMixed();return {true,false,{}};}
+        if(config_.maxCodeLength==1&&config_.maxCodeAutoCommit&&ordinaryEntry().unique())return finish(resolve(raw_));
+        return {true,false,{}};
+    }
+    if(mode_!=Mode::Composing)return {true,false,{}};
+    const auto all = refreshPage();
+    const auto available=static_cast<int>(std::min<std::uint32_t>(
+        static_cast<unsigned>(config_.pageSize),all.count-static_cast<unsigned>(page_*config_.pageSize)));
+    auto first=selected(0);
+    if(!mixedRaw_.empty()) {
+        if(raw_.size()==static_cast<std::size_t>(config_.maxCodeLength)&&available)
+            mixedPreferred_[mixedRaw_.size()-raw_.size()]=first;
+        mixedRaw_+=token;rebuildMixed();
+        return {true,false,{}};
+    }
+    const auto extended=raw_+token;
+    const auto found=lexicon_->findGrouped(extended);
+    if(lexicon_->quickSymbols()&&found.autoSymbol())return finish(resolve(extended));
+    if(raw_.size()<static_cast<std::size_t>(config_.maxCodeLength-1)) {raw_+=token;return {true,false,{}};}
+    if(config_.maxCodeAutoCommit&&found.unique())return finish(resolve(extended));
+    if(raw_.size()==static_cast<std::size_t>(config_.maxCodeLength-1)||found.count||found.prefix()) {
+        raw_+=token;return {true,false,{}};
+    }
+    // A grouped key may still carry valid candidates even when the next group
+    // has no valid branch. Do not commit the visible first candidate as a side
+    // effect of that failed extension.
+    if((groupedCodePresent(extended)||groupedCodeToken(token))&&(available||found.count))return {true,false,{}};
+    if(config_.clearOnNoCode||available) {raw_=token;return {true,false,first};}
+    raw_+=token;return {true,false,{}};
 }
 KeyResult Engine::dispatch(KeyEvent key,const SentencePathQueries& queries) {
     if(!key.down && modifier(key.vk) && !key.shift && !key.ctrl && !key.alt && !key.win)
@@ -307,12 +414,11 @@ KeyResult Engine::dispatch(KeyEvent key,const SentencePathQueries& queries) {
     if (mode_ == Mode::Composing && key.vk >= '1' && key.vk <= '9' && !key.win &&
         ((key.ctrl && !key.alt) || (key.alt && !key.ctrl && !key.shift))) {
         if (oneShotActionKey_ == key.vk) return {true, false, {}};
-        refreshPage();
-        const auto all = entry();
+        const auto all = refreshPage();
         const auto index = static_cast<unsigned>(page_ * config_.pageSize + key.vk - '1');
         if (key.vk - '1' < config_.pageSize && index < all.count) {
             UserChange change{key.alt ? ChangeKind::Advance : (key.shift ? ChangeKind::Delete : ChangeKind::Top),
-                raw_, std::u16string(lexicon_->value(all, index))};
+                all.candidates[index].actualCode, all.candidates[index].packedValue};
             bool changed = false;
             auto updated = lexicon_->changed(change, &changed);
             if (changed) { setLexicon(std::move(updated)); userChanges_.push_back(std::move(change)); }
@@ -333,7 +439,7 @@ KeyResult Engine::dispatch(KeyEvent key,const SentencePathQueries& queries) {
     }
     if (key.vk == Caps && composing()) {
         std::u16string commit;
-        if (mode_ == Mode::Pinyin) { refreshPage(); auto all = entry(); commit = all.count ? convert(output(lexicon_->value(all, 0))) : raw_; }
+        if (mode_ == Mode::Pinyin) { const auto all = refreshPage(); commit = all.count ? convert(output(all.candidates[0].packedValue)) : raw_; }
         else if(mode_==Mode::Sentence)commit=sentence_.liveRaw();
         else commit = mixedResult_.prefix+resolve(raw_);
         cancel(); mode_ = Mode::Idle;
@@ -488,7 +594,7 @@ KeyResult Engine::sentence(const KeyEvent& key,const SentencePathQueries& querie
 KeyResult Engine::composition(const KeyEvent& key) {
     const int vk = key.vk;
     const bool pinyin = mode_ == Mode::Pinyin;
-    const auto all = entry();
+    const auto all = pinyin ? pinyinEntry() : ordinaryEntry();
     const auto available = static_cast<int>(std::min<std::uint32_t>(
         static_cast<unsigned>(config_.pageSize), all.count - static_cast<unsigned>(page_ * config_.pageSize)));
     auto first = selected(0);
@@ -528,7 +634,7 @@ KeyResult Engine::composition(const KeyEvent& key) {
         return {true, false, {}};
     }
     if (vk == Escape) return finish();
-    if (vk == Return) return finish(config_.enterClear ? std::u16string{} : mixedRaw_.empty()?raw_:mixedRaw_);
+    if (vk == Return) return finish(config_.enterClear ? std::u16string{} : groupedCodeDisplay(mixedRaw_.empty()?raw_:mixedRaw_));
     if (vk == Tab) return config_.tabClear ? finish() : KeyResult{};
     if (vk == Quote) return finishMixed((available || !mixedRaw_.empty()) ? first + quote(key.shift) : std::u16string{});
     if (!symbol(vk, false, config_.englishPunctuation).empty()) {
@@ -641,32 +747,47 @@ Candidate Engine::candidateAt(std::uint32_t index) const {
         const auto text = sentence_.candidateText(candidate);
         return {convert(text),convert(text),annotation(text)};
     }
-    const auto all = entry();
+    const auto all = mode_==Mode::Pinyin ? pinyinEntry() : ordinaryEntry();
     if (index >= all.count) return {};
-    const auto packed = lexicon_->value(all, index);
+    return makeCandidate(all.candidates[index].packedValue);
+}
+
+Candidate Engine::makeCandidate(std::u16string_view packed) const {
     return {packed.find(u'\x1e') == std::u16string_view::npos ? convert(packed) : std::u16string(display(packed)),
         convert(output(packed)), annotation(packed)};
 }
 void Engine::setPage(int page) { refreshPage(); page_ = page; refreshPage(); }
 Snapshot Engine::snapshot() {
-    refreshPage();
+    // Reuse the lookup that clamps the page. candidateAt() would expand every
+    // grouped spelling again for each item in the soft keyboard's full list.
+    const auto all = refreshPage();
     Snapshot result;
     result.chinese = chinese(); result.mode = mode_; result.raw = raw_; result.page = page_;
-    if(!mixedRaw_.empty()) { result.raw=mixedRaw_; result.surface=mixedResult_.surface; result.displayPrefixLength=mixedResult_.prefix.size(); }
+    if(!mixedRaw_.empty()) {
+        result.raw=mixedRaw_;
+        result.surface=groupedCodeDisplay(mixedResult_.surface);
+        result.displayPrefixLength=groupedCodeDisplay(mixedResult_.prefix).size();
+    }
     if(mode_==Mode::Sentence) {
-        result.raw=sentence_.liveRaw();result.surface=sentence_.displayCode();
+        result.raw=sentence_.liveRaw();result.surface=groupedCodeDisplay(sentence_.displayCode());
         for(int i=0;i<static_cast<int>(sentence_.result().candidates.size());++i)
             if(!sentence_.candidateText(i).empty())++result.total;
         for(std::uint32_t i=0;i<std::min(result.total,static_cast<std::uint32_t>(config_.pageSize));++i)result.candidates.push_back(candidateAt(i));
+        for(std::uint32_t i=0;i<result.total;++i)result.allCandidates.push_back(candidateAt(i));
         result.selectedCandidate=sentence_.selectedIndex()<static_cast<int>(result.candidates.size())?sentence_.selectedIndex():-1;
+        result.compositionGroups=groupedCodeLetters(result.raw);
         return result;
     }
-    const auto all = entry(); result.total = all.count;
-    for (int i = 0; i < config_.pageSize; ++i) {
-        const auto n = static_cast<std::uint32_t>(page_ * config_.pageSize + i);
-        if (n >= all.count) break;
-        result.candidates.push_back(candidateAt(n));
+    result.compositionGroups=groupedCodeLetters(result.raw);
+    if(result.surface.empty()&&groupedCodePresent(result.raw))result.surface=groupedCodeDisplay(result.raw);
+    result.total = all.count;
+    result.allCandidates.reserve(all.count);
+    for (const auto& item : all.candidates) {
+        result.allCandidates.push_back(makeCandidate(item.packedValue));
     }
+    const auto start = static_cast<std::size_t>(page_) * config_.pageSize;
+    const auto end = std::min(start + config_.pageSize, result.allCandidates.size());
+    result.candidates.assign(result.allCandidates.begin() + start, result.allCandidates.begin() + end);
     return result;
 }
 void Engine::appendHistory(std::u16string_view text) {

@@ -1,4 +1,5 @@
 #include "SentenceLexicon.h"
+#include "GroupedCode.h"
 #include "AddWord.h"
 #include "Grapheme.h"
 #include "OrdinalCase.h"
@@ -85,16 +86,63 @@ std::vector<SentenceLexiconCandidate> SentenceLexicon::candidates(std::u16string
 std::shared_ptr<const std::vector<SentenceLexiconCandidate>> SentenceLexicon::candidateView(std::u16string_view code) const {
     const auto key=ordinalCaseKey(code);
     {std::lock_guard<std::mutex> lock(metadataMutex_);auto found=metadata_.find(key);if(found!=metadata_.end())return found->second.values;}
-    const auto entry=dictionary_->find(Section::Main,key);
     struct Storage {std::shared_ptr<const Dictionary> owner;std::vector<SentenceLexiconCandidate> values;};
     auto storage=std::make_shared<Storage>();storage->owner=dictionary_;
     auto result=std::shared_ptr<std::vector<SentenceLexiconCandidate>>(storage,&storage->values);
-    result->reserve(std::min<std::uint32_t>(entry.count,128));
     std::size_t bytes=sizeof(CachedCandidates)+128+key.size()*sizeof(char16_t)*2;
-    for(std::uint32_t i=0;i<entry.count;++i){const auto text=dictionary_->value(entry,i);if(!allowed(key,text))continue;
-        result->push_back({text,i+1,std::log(i+1.0),wordTextElements(text),
-            dictionary_->value(dictionary_->find(Section::ConstructCode,text),0)==key,
-            dictionary_->value(dictionary_->find(Section::FullCode,text),0)==key});
+    struct Exact {std::u16string code;std::uint32_t count=0;};
+    std::vector<Exact> exacts;
+    if(!groupedCodePresent(key))exacts.push_back({std::u16string(key),dictionary_->find(Section::Main,key).count});
+    else {
+        auto expand=[&](auto&& self,std::size_t position,std::u16string& prefix)->void {
+            if(position==key.size()) {
+                const auto entry=dictionary_->find(Section::Main,ordinalCaseKey(prefix));
+                if(entry.count)exacts.push_back({prefix,entry.count});
+                return;
+            }
+            const auto token=key[position];
+            auto letters=groupedCodeToken(token)?groupedCodeLetters(token):std::u16string(1,token);
+            for(auto letter:letters) {
+                prefix.push_back(letter);
+                const auto normalizedPrefix=ordinalCaseKey(prefix);
+                const auto entry=dictionary_->find(Section::Main,normalizedPrefix);
+                bool longer=false;
+                if(dictionary_->count(Section::Main)) {
+                    std::uint32_t low=0,high=dictionary_->count(Section::Main);
+                    while(low<high){const auto mid=low+(high-low)/2;if(dictionary_->at(Section::Main,mid).key<normalizedPrefix)low=mid+1;else high=mid;}
+                    if(low<dictionary_->count(Section::Main)&&dictionary_->at(Section::Main,low).key.substr(0,normalizedPrefix.size())==normalizedPrefix)longer=true;
+                }
+                if(entry.count||longer)self(self,position+1,prefix);
+                prefix.pop_back();
+            }
+        };
+        std::u16string prefix;expand(expand,0,prefix);
+    }
+    std::sort(exacts.begin(),exacts.end(),[](const auto& a,const auto& b){return a.code<b.code;});
+    exacts.erase(std::unique(exacts.begin(),exacts.end(),[](const auto& a,const auto& b){return a.code==b.code;}),exacts.end());
+    struct Collected {std::u16string actualCode;std::u16string_view text;std::uint32_t rank=0;};
+    std::vector<Collected> collected;
+    for(const auto& exact:exacts) {
+        const auto normalizedCode=ordinalCaseKey(exact.code);
+        const auto entry=dictionary_->find(Section::Main,normalizedCode);
+        for(std::uint32_t i=0;i<entry.count;++i) {
+            const auto text=dictionary_->value(entry,i);
+            if(allowed(normalizedCode,text))collected.push_back({exact.code,text,i+1});
+        }
+    }
+    std::stable_sort(collected.begin(),collected.end(),[](const auto& a,const auto& b) {
+        if(a.rank!=b.rank)return a.rank<b.rank;
+        if(a.text!=b.text)return a.text<b.text;
+        return a.actualCode<b.actualCode;
+    });
+    result->reserve(collected.size());
+    for(const auto& item:collected) {
+        const bool duplicate=std::any_of(result->begin(),result->end(),[&](const auto& existing){return existing.text==item.text;});
+        if(duplicate)continue;
+        const auto actualKey=ordinalCaseKey(item.actualCode);
+        result->push_back({item.text,item.rank,std::log(item.rank+1.0),item.actualCode,wordTextElements(item.text),
+            dictionary_->value(dictionary_->find(Section::ConstructCode,item.text),0)==actualKey,
+            dictionary_->value(dictionary_->find(Section::FullCode,item.text),0)==actualKey});
         const auto& elements=result->back().textElements;
         bytes+=elements.capacity()*sizeof(std::u16string);
         for(const auto& element:elements)bytes+=(element.capacity()+1)*sizeof(char16_t);
@@ -128,6 +176,26 @@ bool SentenceLexicon::isProperCodePrefix(std::u16string_view code) const {
 }
 bool SentenceLexicon::properPrefixUncached(std::u16string_view code) const {
     if(code.empty())return false;const auto key=ordinalCaseKey(code);
+    if(groupedCodePresent(key)) {
+        std::vector<std::u16string> current{u""},next;
+        for(auto token:key) {
+            next.clear();
+            const auto letters=groupedCodeToken(token)?groupedCodeLetters(token):std::u16string(1,token);
+            for(const auto& prefix:current)for(auto letter:letters) {
+                auto candidate=prefix;candidate.push_back(letter);
+                const auto normalizedCandidate=ordinalCaseKey(candidate);
+                std::uint32_t low=0,high=dictionary_->count(Section::Main);
+                while(low<high){const auto mid=low+(high-low)/2;if(dictionary_->at(Section::Main,mid).key<normalizedCandidate)low=mid+1;else high=mid;}
+                if(low<dictionary_->count(Section::Main)&&dictionary_->at(Section::Main,low).key.substr(0,normalizedCandidate.size())==normalizedCandidate)
+                    next.push_back(std::move(candidate));
+            }
+            current=std::move(next);
+            if(current.empty())return false;
+        }
+        for(const auto& exact:current)
+            if(properPrefixUncached(exact))return true;
+        return false;
+    }
     std::uint32_t low=0,high=dictionary_->count(Section::Main);
     while(low<high){const auto mid=low+(high-low)/2;if(dictionary_->at(Section::Main,mid).key<=key)low=mid+1;else high=mid;}
     for(auto i=low;i<dictionary_->count(Section::Main);++i){const auto entry=dictionary_->at(Section::Main,i);

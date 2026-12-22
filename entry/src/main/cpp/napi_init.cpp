@@ -255,17 +255,30 @@ napi_value makeSnapshot(napi_env env, const SnapshotData& data) {
     setInt(env, object, "selectedCandidate", data.selectedCandidate);
     setBool(env, object, "sentenceDecodePending", data.sentenceDecodePending);
 
-    napi_value candidates = nullptr;
-    napi_create_array_with_length(env, data.candidates.size(), &candidates);
-    for (std::uint32_t i = 0; i < data.candidates.size(); ++i) {
-        napi_value item = nullptr;
-        napi_create_object(env, &item);
-        setString(env, item, "display", data.candidates[i].display);
-        setString(env, item, "commit", data.candidates[i].commit);
-        setString(env, item, "annotation", data.candidates[i].annotation);
-        napi_set_element(env, candidates, i, item);
+    napi_value groups = nullptr;
+    napi_create_array_with_length(env, data.compositionGroups.size(), &groups);
+    for (std::uint32_t i = 0; i < data.compositionGroups.size(); ++i) {
+        napi_set_element(env, groups, i, utf16String(env, data.compositionGroups[i]));
     }
+    napi_set_named_property(env, object, "compositionGroups", groups);
+
+    auto makeCandidates = [&](const std::vector<CandidateData>& source) {
+        napi_value candidates = nullptr;
+        napi_create_array_with_length(env, source.size(), &candidates);
+        for (std::uint32_t i = 0; i < source.size(); ++i) {
+            napi_value item = nullptr;
+            napi_create_object(env, &item);
+            setString(env, item, "display", source[i].display);
+            setString(env, item, "commit", source[i].commit);
+            setString(env, item, "annotation", source[i].annotation);
+            napi_set_element(env, candidates, i, item);
+        }
+        return candidates;
+    };
+    napi_value candidates = makeCandidates(data.candidates);
     napi_set_named_property(env, object, "candidates", candidates);
+    napi_value allCandidates = makeCandidates(data.allCandidates);
+    napi_set_named_property(env, object, "allCandidates", allCandidates);
     return object;
 }
 
@@ -335,6 +348,15 @@ napi_value ProcessKey(napi_env env, napi_callback_info info) {
     });
 }
 
+napi_value ProcessLetterGroup(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        const auto outcome = processLetterGroup(
+            handleValue(env, args[0]), string16FromValue(env, args[1], "letters"));
+        return makeOutcome(env, outcome);
+    });
+}
+
 napi_value SelectCandidate(napi_env env, napi_callback_info info) {
     return guard(env, [&]() {
         const auto args = getArgs(env, info, 2);
@@ -359,6 +381,36 @@ napi_value SetCompositionRaw(napi_env env, napi_callback_info info) {
         napi_get_boolean(env,
             setCompositionRaw(handleValue(env, args[0]), string16FromValue(env, args[1], "raw")),
             &result);
+        return result;
+    });
+}
+
+napi_value SetCompositionGroups(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        napi_valuetype type = napi_undefined;
+        if (napi_typeof(env, args[1], &type) != napi_ok || type != napi_object) {
+            throw std::runtime_error("groups must be an array");
+        }
+        bool array = false;
+        if (napi_is_array(env, args[1], &array) != napi_ok || !array) {
+            throw std::runtime_error("groups must be an array");
+        }
+        std::uint32_t count = 0;
+        if (napi_get_array_length(env, args[1], &count) != napi_ok) {
+            throw std::runtime_error("cannot read group count");
+        }
+        std::vector<std::u16string> groups;
+        groups.reserve(count);
+        for (std::uint32_t index = 0; index < count; ++index) {
+            napi_value item = nullptr;
+            if (napi_get_element(env, args[1], index, &item) != napi_ok) {
+                throw std::runtime_error("cannot read group");
+            }
+            groups.push_back(string16FromValue(env, item, "group"));
+        }
+        napi_value result = nullptr;
+        napi_get_boolean(env, setCompositionGroups(handleValue(env, args[0]), groups), &result);
         return result;
     });
 }
@@ -558,9 +610,11 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "createEngine", nullptr, CreateEngine, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "destroyEngine", nullptr, DestroyEngine, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "processKey", nullptr, ProcessKey, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "processLetterGroup", nullptr, ProcessLetterGroup, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "selectCandidate", nullptr, SelectCandidate, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setChinese", nullptr, SetChinese, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setCompositionRaw", nullptr, SetCompositionRaw, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setCompositionGroups", nullptr, SetCompositionGroups, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "decodeSentence", nullptr, DecodeSentence, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getSnapshot", nullptr, GetSnapshot, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "cancel", nullptr, Cancel, nullptr, nullptr, nullptr, napi_default, nullptr },

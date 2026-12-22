@@ -1,4 +1,5 @@
 #include "SentenceDecoder.h"
+#include "GroupedCode.h"
 #include "SentenceCharacterRanks.h"
 #include "Grapheme.h"
 #include "Unicode.h"
@@ -11,6 +12,11 @@
 namespace tiger {
 namespace {
 constexpr std::u16string_view bos=u"\x02",eos=u"\x03";
+// A grouped key can fan out to several valid spellings per segment. Bound
+// the search frontier, independently of the menu size and exact-key policy.
+int searchWidth(std::u16string_view raw, int configured) {
+    return groupedCodePresent(raw) ? std::min(configured, 64) : configured;
+}
 constexpr double supplementEarlyScale=.05,supplementEarlyCap=.75;
 constexpr std::uint64_t textHashSeed=14695981039346656037ull,textHashPrime=1099511628211ull;
 inline std::uint64_t appendTextHash(std::uint64_t hash,std::u16string_view text) {for(char16_t c:text){hash^=c;hash*=textHashPrime;}return hash;}
@@ -147,6 +153,7 @@ struct Bucket {
     }
 };
 bool digit(char16_t c){return unicode::isDecimalDigit(c);}
+bool sentenceCodeLetter(char16_t c){return unicode::isLetter(c)!=0 || groupedCodeToken(c);}
 int suffix(std::u16string_view raw,int end,int& rank) {
     rank=0;if(end==static_cast<int>(raw.size()))return end;
     char16_t c=raw[end];
@@ -170,6 +177,17 @@ std::u16string segmented(std::u16string_view raw,std::shared_ptr<const SentenceP
     for(int end:ends){if(start)result+=u' ';result+=raw.substr(start,end-start);start=end;}
     return result;
 }
+std::u16string actualLearningEdge(std::u16string_view raw,int position,int consumed,int codeLength,
+    std::u16string_view actualCode) {
+    const auto logicalCode=raw.substr(static_cast<std::size_t>(position),static_cast<std::size_t>(codeLength));
+    if(!groupedCodePresent(logicalCode))return std::u16string(raw.substr(
+        static_cast<std::size_t>(position),static_cast<std::size_t>(consumed-position)));
+    std::u16string result(actualCode);
+    const auto selectorStart=position+codeLength;
+    if(selectorStart<consumed)result.append(raw.substr(
+        static_cast<std::size_t>(selectorStart),static_cast<std::size_t>(consumed-selectorStart)));
+    return result;
+}
 }
 struct SentenceDecoder::Lattice {
     struct ScoreEntry {std::array<std::uint64_t,3> key{};double score=0;};
@@ -182,10 +200,11 @@ struct SentenceDecoder::Lattice {
         double learningReward=0;
         int learningRawStart=0,learningTextStart=0;
         std::uint64_t textHash=textHashSeed;
+        std::u16string actualCode;
     };
     std::vector<Boundary> boundaries;
     std::unordered_map<int,std::shared_ptr<const SentencePathBoundary>> publishedBoundaries;
-    int addBoundary(Boundary value) {boundaries.push_back(value);return static_cast<int>(boundaries.size()-1);}
+    int addBoundary(Boundary value) {boundaries.push_back(std::move(value));return static_cast<int>(boundaries.size()-1);}
     std::shared_ptr<const SentencePathBoundary> publishBoundary(int index) {
         if(index<0)return {};if(index>=static_cast<int>(boundaries.size()))throw std::out_of_range("Sentence boundary index");
         if(auto found=publishedBoundaries.find(index);found!=publishedBoundaries.end())return found->second;
@@ -194,13 +213,19 @@ struct SentenceDecoder::Lattice {
         auto previous=current>=0?publishedBoundaries.at(current):std::shared_ptr<const SentencePathBoundary>{};
         for(auto it=pending.rbegin();it!=pending.rend();++it){const auto& b=boundaries[*it];
             previous=std::make_shared<SentencePathBoundary>(SentencePathBoundary{previous,b.textLength,b.rawLength,b.learningScore,b.codeScore,
-                b.protectsRareCharacter,b.codeLength,b.learningReward,b.learningRawStart,b.learningTextStart,b.textHash});publishedBoundaries.emplace(*it,previous);}
+                b.protectsRareCharacter,b.codeLength,b.learningReward,b.learningRawStart,b.learningTextStart,b.textHash,
+                b.actualCode});publishedBoundaries.emplace(*it,previous);}
         return publishedBoundaries.at(index);
     }
     std::u16string materialize(int boundary,std::u16string_view tail={}) const {
-        std::vector<std::u16string_view> parts;parts.reserve(32);std::size_t size=tail.size();
-        for(int current=boundary;current>=0;current=boundaries[current].previous){parts.push_back(boundaries[current].edge);size+=boundaries[current].edge.size();}
-        std::u16string result;result.reserve(size);for(auto it=parts.rbegin();it!=parts.rend();++it)result.append(*it);result.append(tail);return result;
+        const auto length = boundary < 0 ? 0 : boundaries[boundary].textLength;
+        std::u16string result(length + tail.size(), u'\0');
+        for (int i = boundary; i >= 0; i = boundaries[i].previous) {
+            const auto& b = boundaries[i];
+            b.edge.copy(result.data() + (b.textLength - b.edge.size()), b.edge.size());
+        }
+        if (!tail.empty()) tail.copy(result.data() + length, tail.size());
+        return result;
     }
     bool equalText(const State& a,const State& b) const {
         if(a.textLength!=b.textLength || a.textHash!=b.textHash)return false;if(a.boundary==b.boundary)return true;
@@ -208,9 +233,21 @@ struct SentenceDecoder::Lattice {
             while(node>=0){const auto& edge=lattice->boundaries[node].edge;if(!offset)offset=edge.size();if(offset){value=edge[--offset];if(!offset)node=lattice->boundaries[node].previous;return true;}node=lattice->boundaries[node].previous;}return false;}};
         Cursor left{this,a.boundary},right{this,b.boundary};char16_t x=0,y=0;while(left.next(x)){if(!right.next(y) || x!=y)return false;}return !right.next(y);
     }
-    bool lessText(const State& a,const State& b) const {return materialize(a.boundary)<materialize(b.boundary);}
-    bool lessState(const State& a,const State& b,bool scoreFirst) const {
-        if(scoreFirst && a.score!=b.score)return a.score>b.score;if(a.rank!=b.rank)return a.rank<b.rank;if(a.score!=b.score)return a.score>b.score;return lessText(a,b);
+    const int beamWidth;
+    void limitBucket(Bucket& bucket, bool scoreFirst) const {
+        // Only materialize tied paths, at most once per boundary during sorting.
+        std::unordered_map<int, std::u16string> texts;
+        const auto text = [&](int id) -> const std::u16string& {
+            auto [it, inserted] = texts.try_emplace(id);
+            if (inserted) it->second = materialize(id);
+            return it->second;
+        };
+        bucket.limit(beamWidth, [&](const State& a, const State& b) {
+            if (scoreFirst && a.score != b.score) return a.score > b.score;
+            if (a.rank != b.rank) return a.rank < b.rank;
+            if (a.score != b.score) return a.score > b.score;
+            return text(a.boundary) < text(b.boundary);
+        });
     }
     // Direct-mapped, exact-key cache: bounded independently of sentence length.
     // Long graphemes bypass it. Owned by the lattice, never shared or global.
@@ -230,7 +267,7 @@ struct SentenceDecoder::Lattice {
     // cached copy per historical position. Shared completed pool is immutable.
     std::map<int,std::shared_ptr<const std::vector<SentenceCandidate>>> evaluated;
     std::map<const SentencePathBoundary*,std::u16string> segments;
-    explicit Lattice(int length):states(length+1){states[0].add(State{},[](const State&,const State&){return true;});}
+    Lattice(int length, int width):beamWidth(width),states(length+1){states[0].add(State{},[](const State&,const State&){return true;});}
 };
 struct SentenceDecoder::Cache {
     std::u16string raw,required;
@@ -277,13 +314,15 @@ SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit
     struct Reset {const std::atomic<bool>*& value;~Reset(){value=nullptr;}} reset{cancellation_};
     checkCancelled();
     auto raw=normalizeRawCode(input);
-    if(raw.empty() || !std::any_of(raw.begin(),raw.end(),[](char16_t c){return unicode::isLetter(c)!=0;})){cache_.reset();return {};}
+    if(raw.empty() || !std::any_of(raw.begin(),raw.end(),[](char16_t c){return sentenceCodeLetter(c);})){cache_.reset();return {};}
     if(raw.size()>static_cast<std::size_t>(std::numeric_limits<int>::max()-1))throw std::length_error("Sentence raw length");
     const int length=static_cast<int>(raw.size());
     const auto lockedRaw=lockedPrefix?normalizeRawCode(lockedPrefix->rawCode):std::u16string{};
     const int start=static_cast<int>(lockedRaw.size());
     if(lockedPrefix && (lockedRaw.empty() || raw.substr(0,lockedRaw.size())!=lockedRaw)){cache_.reset();return {};}
-    if(cache_ && cache_->locked!=lockedPrefix)cache_.reset();
+    const int width = searchWidth(raw, options_.beamWidth);
+    // A narrowed frontier cannot be widened again by reusing the pruned states.
+    if (cache_ && (cache_->locked != lockedPrefix || cache_->lattice->beamWidth != width)) cache_.reset();
     if(cache_ && cache_->raw==raw && cache_->limit==limit && cache_->evidence==evidence && cache_->required==required) {
         auto result=cache_->result;result.expandedStates=0;return result;
     }
@@ -294,7 +333,7 @@ SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit
     auto selector=[](char16_t c){return digit(c) || c==u';' || c==u'\'';};
     auto selectorTail=[&](std::u16string_view value){int n=0;for(auto i=value.rbegin();i!=value.rend() && selector(*i);++i)++n;return n;};
     auto fresh=[&] {
-        next->lattice=std::make_unique<Lattice>(length);auto& lattice=*next->lattice;
+        next->lattice=std::make_unique<Lattice>(length, width);auto& lattice=*next->lattice;
         if(historyModel_)lattice.states[0].values[0].history=historyModel_->beginHistory();
         if(lockedPrefix) {
             lattice.states[0]=Bucket{};State seed;if(historyModel_)seed.history=historyModel_->beginHistory();seed.textLength=static_cast<int>(lockedPrefix->text.size());seed.textHash=appendTextHash(textHashSeed,lockedPrefix->text);
@@ -305,7 +344,7 @@ SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit
                 const int lockedTextEnd=std::clamp((*i)->textLength,lockedTextStart,static_cast<int>(lockedPrefix->text.size()));
                 auto edge=std::u16string_view(lockedPrefix->text).substr(lockedTextStart,lockedTextEnd-lockedTextStart);lockedHash=appendTextHash(lockedHash,edge);
                 seed.boundary=lattice.addBoundary(Lattice::Boundary{seed.boundary,lockedTextEnd,(*i)->rawLength,edge,0,(*i)->codeScore,
-                    (*i)->protectsRareCharacter,(*i)->codeLength,0,0,0,lockedHash});lockedTextStart=lockedTextEnd;
+                    (*i)->protectsRareCharacter,(*i)->codeLength,0,0,0,lockedHash,(*i)->actualCode});lockedTextStart=lockedTextEnd;
             }
             seed.codeScore=lockedPrefix->boundary?lockedPrefix->boundary->codeScore:0;
             std::size_t offset=0;
@@ -340,7 +379,7 @@ SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit
             if(next->lattice->learningAffected)next->lattice.reset();
         }else if(safeWhole && length<oldLength && previous->raw.compare(0,length,raw)==0 &&
                  static_cast<std::int64_t>(length)>=static_cast<std::int64_t>(previous->lattice->states.first)+maxCode &&
-                 std::all_of(previous->raw.begin()+length,previous->raw.end(),[](char16_t c){return c>=u'a' && c<=u'z';}) &&
+                 std::all_of(previous->raw.begin()+length,previous->raw.end(),[](char16_t c){return inputCodeToken(c);}) &&
                  !selector(raw.back())) {
             next->lattice=std::move(previous->lattice);next->lattice->states.resize(length+1);
             next->lattice->evaluated.clear();next->lattice->segments.clear();
@@ -384,7 +423,7 @@ int SentenceDecoder::competingBoundaryEnd(std::u16string_view input,int committe
 bool SentenceDecoder::hasCompleteCandidate(std::u16string_view input,std::u16string_view required,
     std::optional<std::u16string_view> excluded,bool groupEligibleOnly,const SentenceLockedPrefix* lockedPrefix) const {
     auto raw=normalizeRawCode(input);
-    if(raw.empty() || !std::any_of(raw.begin(),raw.end(),[](char16_t c){return unicode::isLetter(c)!=0;}))return false;
+    if(raw.empty() || !std::any_of(raw.begin(),raw.end(),[](char16_t c){return sentenceCodeLetter(c);}))return false;
     if(raw.size()>static_cast<std::size_t>(std::numeric_limits<int>::max()-1))throw std::length_error("Sentence raw length");
     bool firstOnly=groupEligibleOnly && !std::any_of(raw.begin(),raw.end(),[](char16_t c){return digit(c) || c==u';' || c==u'\'';});
     int length=static_cast<int>(raw.size());std::vector<std::set<std::pair<int,int>>> states(length+1);
@@ -560,9 +599,9 @@ SentenceDecodeResult SentenceDecoder::decodeFull(std::u16string_view input,int c
     std::lock_guard<std::mutex> lock(decodeMutex_);
     auto raw=normalizeRawCode(input);
     // char.IsLetter operates on UTF-16 code units, not supplementary scalars.
-    if(raw.empty() || !std::any_of(raw.begin(),raw.end(),[](char16_t c){return unicode::isLetter(c)!=0;}))return {};
+    if(raw.empty() || !std::any_of(raw.begin(),raw.end(),[](char16_t c){return sentenceCodeLetter(c);}))return {};
     if(raw.size()>static_cast<std::size_t>(std::numeric_limits<int>::max()-1))throw std::length_error("Sentence raw length");
-    Lattice lattice(static_cast<int>(raw.size()));
+    Lattice lattice(static_cast<int>(raw.size()), searchWidth(raw, options_.beamWidth));
     if(historyModel_)lattice.states[0].values[0].history=historyModel_->beginHistory();
     int expanded=expand(raw,lattice,0);
     return emit(raw,lattice,candidateLimit,expanded,includeEarlyCommitEvidence,requiredTextPrefix);
@@ -571,7 +610,7 @@ int SentenceDecoder::expand(std::u16string_view raw,Lattice& lattice,int from,in
     auto& states=lattice.states;int length=static_cast<int>(raw.size()),expanded=0;
     for(int position=from;position<length;++position) {
         checkCancelled();auto& bucket=states[position];const bool scoreFirst=(options_.autoSelectMinCodeLength>0) || lattice.learningAffected;
-        bucket.limit(options_.beamWidth,[&](const State& a,const State& b){return lattice.lessState(a,b,scoreFirst);});
+        lattice.limitBucket(bucket, scoreFirst);
         if(bucket.values.empty())continue;
         for(int codeLength:lexicon_->codeLengths()) {
             if(codeLength>length-position)continue;int end=position+codeLength;
@@ -584,6 +623,7 @@ int SentenceDecoder::expand(std::u16string_view raw,Lattice& lattice,int from,in
                     !(c.rank==1 || whole || ((options_.autoSelectMinCodeLength>0) && codeLength>=options_.autoSelectMinCodeLength && c.textElements.size()==1)))continue;
                 if((expanded&255)==0)checkCancelled();
                 State next=item;double supplementAdded=0;
+                auto actualEdge=actualLearningEdge(raw,position,consumed,codeLength,c.actualCode);
                 std::size_t targetOffset=0;
                 for(const auto& element:c.textElements) {
                     const auto target=c.text.substr(targetOffset,element.size());
@@ -610,38 +650,49 @@ int SentenceDecoder::expand(std::u16string_view raw,Lattice& lattice,int from,in
                 next.learningPotential=0;
                 double chosenLearningReward=0;int chosenLearningRawStart=0,chosenLearningTextStart=0;
                 if(learning_ && !learning_->empty()) {
-                    const auto nextText=lattice.materialize(item.boundary,c.text);
+                    std::u16string nextText;
                     // Consider only suffixes with real raw/text boundaries. A DP
                     // maximum prevents overlapping learnt fragments being counted twice.
-                    int start=item.boundary;
-                    for(;;) {
-                        const auto* startBoundary=start>=0?&lattice.boundaries[start]:nullptr;
-                        int rawStart=startBoundary?startBoundary->rawLength:0,textStart=startBoundary?startBoundary->textLength:0;
-                        auto fragment=std::u16string_view(nextText).substr(textStart);
-                        if(learningCharacters(fragment)>16)break;
-                        const auto context=learningContext(std::u16string_view(nextText).substr(0,textStart));
-                        auto reward=learning_->score(learningMode_,raw.substr(rawStart,consumed-rawStart),fragment,context);
-                        double potential=learning_->prefixScore(learningMode_,raw.substr(rawStart,consumed-rawStart),fragment,
-                            context);
-                        if(potential>0){lattice.learningAffected=true;next.learningPotential=std::max(next.learningPotential,potential);}
-                        if(reward>0) {
-                            lattice.learningAffected=true;
-                            const double candidateLearning=(startBoundary?startBoundary->learningScore:0)+reward;
-                            const double candidateBonus=directEdge?0:std::max(item.learningEarlyCommitBonus,learningEarlyContribution(learning_->confidenceScore(learningMode_,raw.substr(rawStart,consumed-rawStart),fragment,context)));
-                            if(candidateLearning>next.learningScore ||
-                               (candidateLearning==next.learningScore && candidateBonus>next.learningEarlyCommitBonus)) {
-                                next.learningScore=candidateLearning;next.learningEarlyCommitBonus=candidateBonus;
-                                chosenLearningReward=reward;chosenLearningRawStart=rawStart;chosenLearningTextStart=textStart;
+                    // Extend the actual code backwards one edge at a time.
+                    // Rewalking the full boundary chain per suffix is quadratic.
+                    auto learningCode = actualEdge;
+                    for (int start = item.boundary; ; ) {
+                        const auto* startBoundary = start >= 0 ? &lattice.boundaries[start] : nullptr;
+                        const int rawStart = startBoundary ? startBoundary->rawLength : 0;
+                        const int textStart = startBoundary ? startBoundary->textLength : 0;
+                        // 16 Unicode scalars occupy at most 32 UTF-16 code units.
+                        if (next.textLength - textStart > 32 || learningCode.size() > 128) break;
+                        if (learning_->mayMatchCode(learningCode)) {
+                            if (nextText.empty()) nextText = lattice.materialize(item.boundary, c.text);
+                            auto fragment=std::u16string_view(nextText).substr(textStart);
+                            if(learningCharacters(fragment)>16)break;
+                            const auto context=learningContext(std::u16string_view(nextText).substr(0,textStart));
+                            auto reward=learning_->score(learningMode_,learningCode,fragment,context);
+                            double potential=learning_->prefixScore(learningMode_,learningCode,fragment,context);
+                            if(potential>0){lattice.learningAffected=true;next.learningPotential=std::max(next.learningPotential,potential);}
+                            if(reward>0) {
+                                lattice.learningAffected=true;
+                                const double candidateLearning=(startBoundary?startBoundary->learningScore:0)+reward;
+                                const double candidateBonus=directEdge?0:std::max(item.learningEarlyCommitBonus,
+                                    learningEarlyContribution(learning_->confidenceScore(
+                                        learningMode_,learningCode,fragment,context)));
+                                if(candidateLearning>next.learningScore ||
+                                   (candidateLearning==next.learningScore && candidateBonus>next.learningEarlyCommitBonus)) {
+                                    next.learningScore=candidateLearning;next.learningEarlyCommitBonus=candidateBonus;
+                                    chosenLearningReward=reward;chosenLearningRawStart=rawStart;chosenLearningTextStart=textStart;
+                                }
                             }
                         }
-                        if(start<0)break;start=startBoundary->previous;
+                        if (start < 0) break;
+                        learningCode.insert(0, startBoundary->actualCode);
+                        start = startBoundary->previous;
                     }
                     next.score+=next.learningScore-item.learningScore;
                 }
                 next.boundary=lattice.addBoundary(Lattice::Boundary{item.boundary,next.textLength,consumed,c.text,next.learningScore,next.codeScore,
                     options_.canonicalIsolationFactor<1 && c.textElements.size()==1 &&
                         (c.primarySingleCharacterCode || selected>0),codeLength,chosenLearningReward,
-                    chosenLearningRawStart,chosenLearningTextStart,next.textHash});
+                    chosenLearningRawStart,chosenLearningTextStart,next.textHash,std::move(actualEdge)});
                 states[consumed].truncated|=bucket.truncated;
                 states[consumed].add(std::move(next),[&](const State& a,const State& b){return lattice.equalText(a,b);});++expanded;
             }
@@ -687,7 +738,7 @@ SentenceDecodeResult SentenceDecoder::emit(std::u16string_view raw,Lattice& latt
     auto& states=lattice.states;int length=static_cast<int>(raw.size());
     SentenceDecodeResult result;result.rawCode=raw;result.expandedStates=expanded;
     auto& completed=states[length];const bool completedScoreFirst=(options_.autoSelectMinCodeLength>0) || lattice.learningAffected;
-    completed.limit(options_.beamWidth,[&](const State& a,const State& b){return lattice.lessState(a,b,completedScoreFirst);});
+    lattice.limitBucket(completed, completedScoreFirst);
     bool scoreFirst=false;
     auto evaluate=[&](const State& state) {
         auto text=lattice.materialize(state.boundary);auto history=state.history;const double eosScore=step(lattice,history,state.previous2,state.previous1,eos);
@@ -803,9 +854,9 @@ SentenceDecodeResult SentenceDecoder::emit(std::u16string_view raw,Lattice& latt
         int maxCode=1;for(int n:lexicon_->codeLengths())maxCode=std::max(maxCode,n);
         for(int tailLength=1;tailLength<=std::min(maxCode-1,length-1);++tailLength) {
             int consumed=length-tailLength;auto tail=std::u16string_view(raw).substr(consumed);
-            if(!std::all_of(tail.begin(),tail.end(),[](char16_t c){return unicode::isLetter(c)!=0;}) ||
+            if(!std::all_of(tail.begin(),tail.end(),[](char16_t c){return sentenceCodeLetter(c);}) ||
                 !lexicon_->isProperCodePrefix(tail) || (tailLength>=2 && !lexicon_->candidateView(tail)->empty()))continue;
-            auto& partial=states[consumed];partial.limit(options_.beamWidth,[&](const State& a,const State& b){return lattice.lessState(a,b,(options_.autoSelectMinCodeLength>0));});
+            auto& partial=states[consumed];lattice.limitBucket(partial, (options_.autoSelectMinCodeLength>0));
             bool added=false;
             auto found=lattice.evaluated.find(consumed);
             if(found==lattice.evaluated.end()) {
