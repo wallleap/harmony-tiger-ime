@@ -639,6 +639,73 @@ void testGroupedSentenceSearch(const std::filesystem::path& directory) {
     }), "multi-edge learning preserves expanded code order");
 }
 
+void testSentenceIncrementalDecode(const std::filesystem::path& directory) {
+    const auto file = writeFixture(directory, prepareSentenceLexicon({
+        {u"qet", {u"甲", u"乙", u"丙", u"丁"}},
+        {u"wet", {u"戊", u"己", u"庚", u"辛"}}
+    }), u"incremental-sentence.tcd");
+    auto lexicon = std::make_shared<SentenceLexicon>(Dictionary::Open(file));
+    SentenceDecoder decoder(lexicon);
+    const auto requireSameDecode = [](const SentenceDecodeResult& actual,
+                                      const SentenceDecodeResult& full,
+                                      const char* label) {
+        require(actual.candidates.size() == full.candidates.size(), label);
+        require(actual.confidencePool().size() == full.confidencePool().size(), label);
+        require(actual.earlyCommitEvidence.proposal == full.earlyCommitEvidence.proposal &&
+            actual.earlyCommitEvidence.proposalShare == full.earlyCommitEvidence.proposalShare,
+            label);
+        for (std::size_t i = 0; i < full.candidates.size(); ++i) {
+            const auto& a = actual.candidates[i];
+            const auto& b = full.candidates[i];
+            require(a.text == b.text && a.segmentedCode == b.segmentedCode &&
+                a.finalScore == b.finalScore, label);
+            require(static_cast<bool>(a.boundary) == static_cast<bool>(b.boundary), label);
+            if (a.boundary && b.boundary) {
+                require(a.boundary->textLength == b.boundary->textLength &&
+                    a.boundary->rawLength == b.boundary->rawLength, label);
+            }
+        }
+        for (std::size_t i = 0; i < full.confidencePool().size(); ++i) {
+            require(actual.confidencePool()[i].text == full.confidencePool()[i].text, label);
+        }
+    };
+
+    const auto initial = decoder.decode(u"qetqet", 20, true);
+    const auto initialStats = decoder.cacheStats();
+    require(initialStats.lastPath == SentenceDecodeCachePath::FullRebuild &&
+        initialStats.lastReason == SentenceDecodeRebuildReason::NoPrevious,
+        "first incremental decode reports a full rebuild");
+
+    const auto appended = decoder.decode(u"qetqetwet", 20, true);
+    const auto appendStats = decoder.cacheStats();
+    require(appendStats.lastPath == SentenceDecodeCachePath::AppendReuse &&
+        appendStats.appendReuse == 1, "appended code reuses the lattice");
+    requireSameDecode(appended, decoder.decodeFull(u"qetqetwet", 20, true),
+        "append reuse matches full decode");
+
+    const auto backed = decoder.decode(u"qetqet", 20, true);
+    const auto backStats = decoder.cacheStats();
+    require(backStats.lastPath == SentenceDecodeCachePath::BackspaceReuse &&
+        backStats.backspaceReuse == 1, "backspace reuses the lattice");
+    requireSameDecode(backed, decoder.decodeFull(u"qetqet", 20, true),
+        "backspace reuse matches full decode");
+
+    const auto middle = decoder.decode(u"qetwet", 20, true);
+    const auto middleStats = decoder.cacheStats();
+    require(middleStats.lastPath == SentenceDecodeCachePath::FullRebuild &&
+        middleStats.lastReason == SentenceDecodeRebuildReason::MiddleEdit &&
+        middleStats.middleEditRebuild == 1, "middle edit records its rebuild reason");
+    requireSameDecode(middle, decoder.decodeFull(u"qetwet", 20, true),
+        "middle edit rebuild matches full decode");
+
+    const auto repeated = decoder.decode(u"qetwet", 20, true);
+    const auto repeatedStats = decoder.cacheStats();
+    require(repeatedStats.lastPath == SentenceDecodeCachePath::ExactHit &&
+        repeatedStats.exactHits == 1 && repeated.expandedStates == 0,
+        "identical decode reuses the published result");
+    (void)initial;
+}
+
 void testGroupedLearningDiffUsesExpandedCode() {
     const std::u16string groupedRaw = std::u16string(1, groupedCodeTokenFor(u"qw")) +
         std::u16string(1, groupedCodeTokenFor(u"er"));
@@ -1380,6 +1447,7 @@ int main() {
         testLayoutPerformanceReplay(temp);
         testGroupedSentenceInput(temp);
         testGroupedSentenceSearch(temp);
+        testSentenceIncrementalDecode(temp);
         testGroupedLearningDiffUsesExpandedCode();
         testSentenceSessionAndStaleGeneration(temp);
         testSentenceTicketLifecycle(temp);

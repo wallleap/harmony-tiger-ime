@@ -72,6 +72,20 @@ struct SentenceDecoderMemory {
     std::size_t positions=0,states=0,stateCapacity=0,stateBytes=0;
     std::size_t boundaryNodes=0,boundaryCapacity=0,boundaryBytes=0,publishedBoundaries=0;
 };
+enum class SentenceDecodeCachePath : unsigned {
+    None,ExactHit,ResultReuse,AppendReuse,BackspaceReuse,FullRebuild
+};
+enum class SentenceDecodeRebuildReason : unsigned {
+    None,NoPrevious,InvalidRaw,LockedPrefix,BeamWidth,LearningAffected,
+    AppendUnsafe,BackspaceUnsafe,MiddleEdit
+};
+struct SentenceDecoderCacheStats {
+    std::uint64_t exactHits=0,resultReuse=0,appendReuse=0,backspaceReuse=0,fullRebuild=0;
+    std::uint64_t noPreviousRebuild=0,invalidRawRebuild=0,lockedRebuild=0,widthRebuild=0,
+        learningRebuild=0,appendUnsafeRebuild=0,backspaceUnsafeRebuild=0,middleEditRebuild=0;
+    SentenceDecodeCachePath lastPath=SentenceDecodeCachePath::None;
+    SentenceDecodeRebuildReason lastReason=SentenceDecodeRebuildReason::None;
+};
 struct SentenceDecodeResult {
     std::u16string rawCode;
     std::vector<SentenceCandidate> candidates;
@@ -132,6 +146,7 @@ public:
     // scores/text/boundaries, or committed raw coordinates. Earlier edits rebuild.
     void retainCommittedHistory(std::u16string_view raw,int committedRaw);
     SentenceDecoderMemory memoryStatus() const;
+    SentenceDecoderCacheStats cacheStats() const;
     void setLearning(std::shared_ptr<const SentenceLearningSnapshot> snapshot,std::u16string mode);
     void applyDirectOrdering(std::vector<SentenceCandidate>& candidates) const;
     bool hasCompleteCandidate(std::u16string_view raw,std::u16string_view requiredTextPrefix={},
@@ -152,6 +167,7 @@ private:
     std::shared_ptr<const SentenceLearningSnapshot> learning_;
     std::u16string learningMode_;
     std::unique_ptr<Cache> cache_;
+    SentenceDecoderCacheStats cacheStats_;
     mutable std::mutex decodeMutex_;
     double transition(Lattice& lattice,std::u16string_view previous2,std::u16string_view previous1,std::u16string_view target) const;
     double step(Lattice&,SentenceLmHistory&,std::u16string_view,std::u16string_view,std::u16string_view) const;

@@ -297,6 +297,9 @@ SentenceDecoderMemory SentenceDecoder::memoryStatus() const {
     result.boundaryCapacity=cache_->lattice->boundaries.capacity();result.boundaryBytes=result.boundaryCapacity*sizeof(Lattice::Boundary);
     result.publishedBoundaries=cache_->lattice->publishedBoundaries.size();return result;
 }
+SentenceDecoderCacheStats SentenceDecoder::cacheStats() const {
+    std::lock_guard<std::mutex> lock(decodeMutex_);return cacheStats_;
+}
 void SentenceDecoder::retainCommittedHistory(std::u16string_view input,int committedRaw) {
     std::lock_guard<std::mutex> lock(decodeMutex_);
     if(!cache_ || !cache_->lattice || committedRaw<=0 || cache_->raw!=normalizeRawCode(input))return;
@@ -328,17 +331,41 @@ SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit
     cancellation_=cancellation.get();
     struct Reset {const std::atomic<bool>*& value;~Reset(){value=nullptr;}} reset{cancellation_};
     checkCancelled();
+    auto& stats=cacheStats_;
+    const auto countFull=[&](SentenceDecodeRebuildReason reason) {
+        ++stats.fullRebuild;
+        stats.lastPath=SentenceDecodeCachePath::FullRebuild;
+        stats.lastReason=reason;
+        switch(reason) {
+        case SentenceDecodeRebuildReason::NoPrevious:++stats.noPreviousRebuild;break;
+        case SentenceDecodeRebuildReason::InvalidRaw:++stats.invalidRawRebuild;break;
+        case SentenceDecodeRebuildReason::LockedPrefix:++stats.lockedRebuild;break;
+        case SentenceDecodeRebuildReason::BeamWidth:++stats.widthRebuild;break;
+        case SentenceDecodeRebuildReason::LearningAffected:++stats.learningRebuild;break;
+        case SentenceDecodeRebuildReason::AppendUnsafe:++stats.appendUnsafeRebuild;break;
+        case SentenceDecodeRebuildReason::BackspaceUnsafe:++stats.backspaceUnsafeRebuild;break;
+        case SentenceDecodeRebuildReason::MiddleEdit:++stats.middleEditRebuild;break;
+        default:break;
+        }
+    };
     auto raw=normalizeRawCode(input);
-    if(raw.empty() || !std::any_of(raw.begin(),raw.end(),[](char16_t c){return sentenceCodeLetter(c);})){cache_.reset();return {};}
+    if(raw.empty() || !std::any_of(raw.begin(),raw.end(),[](char16_t c){return sentenceCodeLetter(c);})){
+        countFull(SentenceDecodeRebuildReason::InvalidRaw);cache_.reset();return {};
+    }
     if(raw.size()>static_cast<std::size_t>(std::numeric_limits<int>::max()-1))throw std::length_error("Sentence raw length");
     const int length=static_cast<int>(raw.size());
     const auto lockedRaw=lockedPrefix?normalizeRawCode(lockedPrefix->rawCode):std::u16string{};
     const int start=static_cast<int>(lockedRaw.size());
-    if(lockedPrefix && (lockedRaw.empty() || raw.substr(0,lockedRaw.size())!=lockedRaw)){cache_.reset();return {};}
+    if(lockedPrefix && (lockedRaw.empty() || raw.substr(0,lockedRaw.size())!=lockedRaw)){
+        countFull(SentenceDecodeRebuildReason::LockedPrefix);cache_.reset();return {};
+    }
     const int width = searchWidth(raw, options_.beamWidth);
     // A narrowed frontier cannot be widened again by reusing the pruned states.
-    if (cache_ && (cache_->locked != lockedPrefix || cache_->lattice->beamWidth != width)) cache_.reset();
+    bool resetLocked=false,resetWidth=false;
+    if(cache_ && cache_->locked != lockedPrefix){resetLocked=true;cache_.reset();}
+    if(cache_ && cache_->lattice->beamWidth != width){resetWidth=true;cache_.reset();}
     if(cache_ && cache_->raw==raw && cache_->limit==limit && cache_->evidence==evidence && cache_->required==required) {
+        ++stats.exactHits;stats.lastPath=SentenceDecodeCachePath::ExactHit;stats.lastReason=SentenceDecodeRebuildReason::None;
         auto result=cache_->result;result.expandedStates=0;
         if(metrics)metrics->expandedStates=0;
         return result;
@@ -381,8 +408,12 @@ SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit
         if(metrics)metrics->expandMicros=static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-expandStart).count());
     };
-    if(previous && previous->raw==raw)next->lattice=std::move(previous->lattice);
-    else if(previous && previous->lattice && !previous->lattice->learningAffected) {
+    bool reused=false;
+    if(previous && previous->raw==raw){
+        next->lattice=std::move(previous->lattice);reused=true;
+        ++stats.resultReuse;stats.lastPath=SentenceDecodeCachePath::ResultReuse;
+        stats.lastReason=SentenceDecodeRebuildReason::None;
+    }else if(previous && previous->lattice && !previous->lattice->learningAffected) {
         const int oldLength=static_cast<int>(previous->raw.size());
         // Whole-input eligibility/reward can include an arbitrarily long numeric
         // selector. Never reuse such a generation as an internal sentence edge.
@@ -400,12 +431,35 @@ SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit
             // Newly reached learning hints can change global beam ordering. An
             // influenced generation is always reconstructed with fresh order.
             if(next->lattice->learningAffected)next->lattice.reset();
+            if(next->lattice){
+                reused=true;++stats.appendReuse;stats.lastPath=SentenceDecodeCachePath::AppendReuse;
+                stats.lastReason=SentenceDecodeRebuildReason::None;
+            }
         }else if(safeWhole && length<oldLength && previous->raw.compare(0,length,raw)==0 &&
                  static_cast<std::int64_t>(length)>=static_cast<std::int64_t>(previous->lattice->states.first)+maxCode &&
                  std::all_of(previous->raw.begin()+length,previous->raw.end(),[](char16_t c){return inputCodeToken(c);}) &&
                  !selector(raw.back())) {
             next->lattice=std::move(previous->lattice);next->lattice->states.resize(length+1);
             next->lattice->evaluated.clear();next->lattice->segments.clear();
+            reused=true;++stats.backspaceReuse;stats.lastPath=SentenceDecodeCachePath::BackspaceReuse;
+            stats.lastReason=SentenceDecodeRebuildReason::None;
+        }
+    }
+    if(!reused){
+        if(!previous){
+            if(resetLocked)countFull(SentenceDecodeRebuildReason::LockedPrefix);
+            else if(resetWidth)countFull(SentenceDecodeRebuildReason::BeamWidth);
+            else countFull(SentenceDecodeRebuildReason::NoPrevious);
+        }else if(previous->raw.size()>raw.size() && previous->raw.compare(0,raw.size(),raw)==0){
+            countFull(SentenceDecodeRebuildReason::BackspaceUnsafe);
+        }else if(previous->raw.size()<raw.size() && raw.compare(0,previous->raw.size(),previous->raw)==0){
+            countFull(previous->lattice && previous->lattice->learningAffected?
+                SentenceDecodeRebuildReason::LearningAffected:
+                SentenceDecodeRebuildReason::AppendUnsafe);
+        }else{
+            countFull(previous->lattice && previous->lattice->learningAffected?
+                SentenceDecodeRebuildReason::LearningAffected:
+                SentenceDecodeRebuildReason::MiddleEdit);
         }
     }
     previous.reset();
