@@ -106,16 +106,37 @@ struct SentenceFivegram::Data {
 struct SentenceFivegram::Cache {
     struct Hash{std::size_t operator()(const std::array<std::uint32_t,6>& key)const{std::size_t h=2166136261u;for(auto n:key){h^=n;h*=16777619u;}return h;}};
     std::mutex mutex;std::unordered_map<std::u16string,Token> tokens;std::unordered_map<std::array<std::uint32_t,6>,double,Hash> scores;std::unordered_map<std::uint64_t,bool> observed;
-    Token token(const Data& data,std::u16string_view text){std::u16string key(text);auto it=tokens.find(key);if(it!=tokens.end())return it->second;auto value=data.token(text);if(tokens.size()>=32768)tokens.clear();tokens.emplace(std::move(key),value);return value;}
+    std::uint64_t tokenHits=0,tokenMisses=0,tokenEvictions=0;
+    std::uint64_t scoreHits=0,scoreMisses=0,scoreEvictions=0;
+    std::uint64_t observedHits=0,observedMisses=0,observedEvictions=0;
+    template<class Map> static void evictBatch(Map& values,std::uint64_t& count,std::size_t limit) {
+        if(values.size()<limit)return;
+        const auto batch=std::max<std::size_t>(1,limit/8);
+        for(std::size_t n=0;n<batch && !values.empty();++n)values.erase(values.begin());
+        ++count;
+    }
+    Token token(const Data& data,std::u16string_view text){
+        std::u16string key(text);auto it=tokens.find(key);
+        if(it!=tokens.end()){++tokenHits;return it->second;}
+        ++tokenMisses;auto value=data.token(text);evictBatch(tokens,tokenEvictions,32768);
+        tokens.emplace(std::move(key),value);return value;
+    }
 };
 SentenceFivegram::SentenceFivegram(std::shared_ptr<const Data> data):data_(std::move(data)),cache_(std::make_unique<Cache>()){}
 SentenceFivegram::~SentenceFivegram()=default;
 std::shared_ptr<const SentenceFivegram> SentenceFivegram::Open(const std::filesystem::path& path){static std::mutex mutex;using Key=std::tuple<std::filesystem::path,std::uintmax_t,std::filesystem::file_time_type>;static std::map<Key,std::weak_ptr<const SentenceFivegram>> models;const Key key{fileCachePath(path),std::filesystem::file_size(path),std::filesystem::last_write_time(path)};std::lock_guard<std::mutex> lock(mutex);for(auto it=models.begin();it!=models.end();)if(it->second.expired())it=models.erase(it);else ++it;if(auto existing=models[key].lock())return existing;auto model=std::shared_ptr<SentenceFivegram>(new SentenceFivegram(std::make_shared<Data>(std::get<0>(key))));auto history=model->beginHistory();model->step(history,u"\x03");models[key]=model;return model;}
 std::shared_ptr<const SentenceLanguageModel> SentenceFivegram::querySession() const{return std::shared_ptr<SentenceFivegram>(new SentenceFivegram(data_));}
 SentenceLmHistory SentenceFivegram::beginHistory() const{return {{{data_->bos,0,0,0}},1};}
-double SentenceFivegram::step(SentenceLmHistory& history,std::u16string_view target) const {if(history.count>4)throw std::invalid_argument("Invalid fivegram history");std::lock_guard<std::mutex> lock(cache_->mutex);const auto token=cache_->token(*data_,target);const std::array<std::uint32_t,6> key{history.tokens[0],history.tokens[1],history.tokens[2],history.tokens[3],history.count,token.id};auto found=cache_->scores.find(key);double score;if(found!=cache_->scores.end())score=found->second;else{score=data_->score(history,token.id);if(!std::isfinite(score))throw std::runtime_error("Non-finite fivegram score");if(cache_->scores.size()>=8192)cache_->scores.clear();cache_->scores.emplace(key,score);}for(std::size_t i=3;i>0;--i)history.tokens[i]=history.tokens[i-1];history.tokens[0]=token.id;history.count=std::min<std::uint32_t>(4,history.count+1);return score;}
+double SentenceFivegram::step(SentenceLmHistory& history,std::u16string_view target) const {if(history.count>4)throw std::invalid_argument("Invalid fivegram history");std::lock_guard<std::mutex> lock(cache_->mutex);const auto token=cache_->token(*data_,target);const std::array<std::uint32_t,6> key{history.tokens[0],history.tokens[1],history.tokens[2],history.tokens[3],history.count,token.id};auto found=cache_->scores.find(key);double score;if(found!=cache_->scores.end()){++cache_->scoreHits;score=found->second;}else{++cache_->scoreMisses;score=data_->score(history,token.id);if(!std::isfinite(score))throw std::runtime_error("Non-finite fivegram score");Cache::evictBatch(cache_->scores,cache_->scoreEvictions,8192);cache_->scores.emplace(key,score);}for(std::size_t i=3;i>0;--i)history.tokens[i]=history.tokens[i-1];history.tokens[0]=token.id;history.count=std::min<std::uint32_t>(4,history.count+1);return score;}
 double SentenceFivegram::logProbability(std::u16string_view,std::u16string_view,std::u16string_view,bool) const {throw std::logic_error("Fivegram scoring requires full history");}
-bool SentenceFivegram::hasObservedBigram(std::u16string_view previous,std::u16string_view target) const {if(previous.empty()||target.empty())return false;std::lock_guard<std::mutex> lock(cache_->mutex);const auto a=cache_->token(*data_,previous),b=cache_->token(*data_,target);if(!a.found||!b.found)return false;const auto key=(static_cast<std::uint64_t>(a.id)<<16)|b.id;auto it=cache_->observed.find(key);if(it!=cache_->observed.end())return it->second;std::array<std::uint16_t,4> context{a.id,0,0,0};const bool value=data_->lookup(2,context,b.id).observed;if(cache_->observed.size()>=8192)cache_->observed.clear();cache_->observed.emplace(key,value);return value;}
+bool SentenceFivegram::hasObservedBigram(std::u16string_view previous,std::u16string_view target) const {if(previous.empty()||target.empty())return false;std::lock_guard<std::mutex> lock(cache_->mutex);const auto a=cache_->token(*data_,previous),b=cache_->token(*data_,target);if(!a.found||!b.found)return false;const auto key=(static_cast<std::uint64_t>(a.id)<<16)|b.id;auto it=cache_->observed.find(key);if(it!=cache_->observed.end()){++cache_->observedHits;return it->second;}++cache_->observedMisses;std::array<std::uint16_t,4> context{a.id,0,0,0};const bool value=data_->lookup(2,context,b.id).observed;Cache::evictBatch(cache_->observed,cache_->observedEvictions,8192);cache_->observed.emplace(key,value);return value;}
 std::uint64_t SentenceFivegram::mappedBytes() const{return data_->length;}
 const void* SentenceFivegram::baseAddress() const{return data_->data;}
+SentenceFivegramCacheStats SentenceFivegram::cacheStats() const {
+    std::lock_guard<std::mutex> lock(cache_->mutex);
+    return {cache_->tokenHits,cache_->tokenMisses,cache_->tokenEvictions,
+        cache_->scoreHits,cache_->scoreMisses,cache_->scoreEvictions,
+        cache_->observedHits,cache_->observedMisses,cache_->observedEvictions,
+        cache_->tokens.size(),cache_->scores.size(),cache_->observed.size()};
+}
 }

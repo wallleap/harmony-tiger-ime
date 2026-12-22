@@ -5,6 +5,7 @@
 #include "LexiconImport.h"
 #include "LexiconSerialize.h"
 #include "SentenceDecoder.h"
+#include "SentenceFivegram.h"
 #include "SentenceLexicon.h"
 #include "SentenceSession.h"
 #include "Text.h"
@@ -14,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -43,6 +45,61 @@ std::filesystem::path writeFixture(
     std::ofstream output(path, std::ios::binary);
     output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     require(static_cast<bool>(output), "fixture write failed");
+    return path;
+}
+
+template<class T>
+void writeLittle(std::vector<unsigned char>& bytes, std::size_t offset, T value) {
+    require(offset + sizeof(T) <= bytes.size(), "fixture offset out of range");
+    std::memcpy(bytes.data() + offset, &value, sizeof(T));
+}
+
+std::filesystem::path writeEmptyFivegram(
+    const std::filesystem::path& directory,
+    std::vector<std::string>& tokens) {
+    tokens = {"<unk>", "<s>", "</s>"};
+    for (int id = 3; id < 64; ++id) {
+        tokens.push_back("t" + std::to_string(id));
+    }
+    std::vector<unsigned char> vocab;
+    for (std::size_t id = 0; id < tokens.size(); ++id) {
+        const auto size = static_cast<std::uint16_t>(tokens[id].size());
+        const auto at = vocab.size();
+        vocab.resize(at + 2 + size + 2, 0);
+        std::memcpy(vocab.data() + at, &size, sizeof(size));
+        std::memcpy(vocab.data() + at + 2, tokens[id].data(), size);
+        vocab[at + 2 + size] = static_cast<unsigned char>(10 + id);
+    }
+    constexpr std::size_t headerSize = 256;
+    constexpr std::size_t bucketCount = 256;
+    constexpr std::size_t bucketMetaSize = 40;
+    const auto vocabOffset = headerSize;
+    const auto directoryOffset = vocabOffset + vocab.size();
+    const auto length = directoryOffset + bucketCount * bucketMetaSize;
+    std::vector<unsigned char> bytes(length, 0);
+    std::memcpy(bytes.data(), "TCSKNM03", 8);
+    writeLittle(bytes, 8, std::uint32_t{2});
+    writeLittle(bytes, 12, std::uint32_t{headerSize});
+    writeLittle(bytes, 16, static_cast<std::uint64_t>(length));
+    writeLittle(bytes, 24, std::uint32_t{5});
+    writeLittle(bytes, 28, static_cast<std::uint32_t>(tokens.size()));
+    writeLittle(bytes, 32, std::uint32_t{bucketCount});
+    writeLittle(bytes, 36, std::uint32_t{16});
+    writeLittle(bytes, 40, static_cast<std::uint64_t>(vocabOffset));
+    writeLittle(bytes, 48, static_cast<std::uint64_t>(vocab.size()));
+    writeLittle(bytes, 56, std::uint16_t{0});
+    writeLittle(bytes, 58, std::uint16_t{1});
+    writeLittle(bytes, 60, std::uint16_t{2});
+    writeLittle(bytes, 160, std::int32_t{0});
+    writeLittle(bytes, 164, std::uint32_t{1000});
+    for (std::size_t section = 0; section < 4; ++section) {
+        writeLittle(bytes, 64 + section * 24, static_cast<std::uint64_t>(directoryOffset));
+    }
+    std::memcpy(bytes.data() + vocabOffset, vocab.data(), vocab.size());
+    const auto path = directory / u"empty-fivegram.tcs";
+    std::ofstream output(path, std::ios::binary);
+    output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    require(static_cast<bool>(output), "fivegram fixture write failed");
     return path;
 }
 
@@ -704,6 +761,51 @@ void testSentenceIncrementalDecode(const std::filesystem::path& directory) {
         repeatedStats.exactHits == 1 && repeated.expandedStates == 0,
         "identical decode reuses the published result");
     (void)initial;
+}
+
+void testFivegramScoreCache(const std::filesystem::path& directory) {
+    std::vector<std::string> tokens;
+    const auto file = writeEmptyFivegram(directory, tokens);
+    const auto model = SentenceFivegram::Open(file);
+    require(static_cast<bool>(model), "fivegram fixture opens");
+    const auto text = [&](std::uint16_t id) {
+        std::u16string value;
+        for (const auto ch : tokens[id]) value.push_back(static_cast<char16_t>(ch));
+        return value;
+    };
+    const auto target = text(3);
+
+    auto firstHistory = model->beginHistory();
+    const auto firstScore = model->step(firstHistory, target);
+    auto repeatedHistory = model->beginHistory();
+    const auto repeatedScore = model->step(repeatedHistory, target);
+    require(firstScore == repeatedScore, "cached fivegram score matches the first query");
+    auto stats = model->cacheStats();
+    require(stats.scoreHits >= 1 && stats.scoreMisses >= 1 &&
+        stats.tokenHits >= 1 && stats.tokenMisses >= 1,
+        "fivegram cache reports hits and misses");
+
+    SentenceLmHistory lastHistory;
+    lastHistory.count = 4;
+    double lastScore = 0;
+    for (int sample = 0; sample < 9000; ++sample) {
+        auto value = sample;
+        SentenceLmHistory history;
+        history.count = 4;
+        for (int position = 0; position < 4; ++position) {
+            history.tokens[position] = static_cast<std::uint32_t>(3 + value % 61);
+            value /= 61;
+        }
+        const auto keyHistory = history;
+        lastScore = model->step(history, target);
+        if (sample == 8999) lastHistory = keyHistory;
+    }
+    stats = model->cacheStats();
+    require(stats.scoreEvictions >= 1 && stats.scoreSize <= 8192,
+        "fivegram score cache stays bounded with batch eviction");
+    auto recomputed = lastHistory;
+    require(model->step(recomputed, target) == lastScore,
+        "score is identical after cache eviction");
 }
 
 void testGroupedLearningDiffUsesExpandedCode() {
@@ -1448,6 +1550,7 @@ int main() {
         testGroupedSentenceInput(temp);
         testGroupedSentenceSearch(temp);
         testSentenceIncrementalDecode(temp);
+        testFivegramScoreCache(temp);
         testGroupedLearningDiffUsesExpandedCode();
         testSentenceSessionAndStaleGeneration(temp);
         testSentenceTicketLifecycle(temp);
