@@ -133,10 +133,12 @@ interface UndoEntry {
 
 export const STORAGE_INPUT_SESSION = 'imeInputSession';
 export const STORAGE_VOICE_CONTINUOUS = 'imeVoiceContinuous';
+export const STORAGE_KEYBOARD_IMMERSIVE = 'imeKeyboardImmersive';
 export const EMPTY_KEYBOARD_INSETS: KeyboardPanelInsets = { extended: false, left: 0, right: 0, bottom: 0 };
 export const STORAGE_KEYBOARD_INSETS = 'imeKeyboardPanelInsets';
 const PORTRAIT_SOFT_KEYBOARD_HEIGHT = 278;
 const LANDSCAPE_SOFT_KEYBOARD_HEIGHT = 238;
+const IMMERSIVE_GRADIENT_SCREEN_RATIO = 0.15;
 const SHIFT_DOUBLE_TAP_MS = 350;
 const DELETE_UNDO_MAX_ENTRIES = 50;
 const DELETE_UNDO_MAX_CHARS = 32 * 1024;
@@ -263,6 +265,7 @@ export class ImeController {
   private toolbarPanel: inputMethodEngine.Panel | null = null;
   private panelFlag: number = -1;
   private softKeyboardLayoutKey: string = '';
+  private panelSized: boolean = false;
   private darkKeyboard: boolean = false;
   private panelView: string = 'keyboard';
   private panelReturnView: string = '';
@@ -427,6 +430,7 @@ export class ImeController {
     this.keyboardController = null;
     this.inputClient = null;
     this.editorAttribute = null;
+    this.publishKeyboardImmersive();
     this.previewSupported = false;
     this.previewActive = false;
     this.previewStart = -1;
@@ -504,6 +508,7 @@ export class ImeController {
 
   private readonly onEditorAttributeChanged = (attribute: inputMethodEngine.EditorAttribute): void => {
     this.applyEditorAttribute(attribute);
+    this.applySystemPanelAppearance();
   };
 
   private readonly onSecurityModeChanged = (mode: inputMethodEngine.SecurityMode): void => {
@@ -663,6 +668,7 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_PANEL_VIEW, this.panelView);
     AppStorage.setOrCreate(STORAGE_SCHEME_NAME, schemeName(this.settings.schemeId));
     AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, EMPTY_KEYBOARD_INSETS);
+    AppStorage.setOrCreate(STORAGE_KEYBOARD_IMMERSIVE, false);
     AppStorage.setOrCreate(STORAGE_SOFT_SHIFT, false);
     AppStorage.setOrCreate(STORAGE_SHIFT_LOCKED, false);
     AppStorage.setOrCreate(STORAGE_PRIVATE_INPUT, false);
@@ -736,6 +742,7 @@ export class ImeController {
         hilog.warn(DOMAIN, TAG, 'destroyPanel failed: %{public}s', errorText(error as Error));
       }
       this.panel = null;
+      this.panelSized = false;
     }
     if (this.toolbarPanel !== null) {
       try {
@@ -2743,6 +2750,7 @@ export class ImeController {
 
   private applyEditorAttribute(attribute: inputMethodEngine.EditorAttribute): void {
     this.editorAttribute = attribute;
+    this.publishKeyboardImmersive();
     const privateInput = this.isPrivatePattern(attribute.inputPattern);
     if (privateInput && !this.privateInput && this.voice !== null) {
       this.cancelVoiceWithoutEditor();
@@ -3732,6 +3740,7 @@ export class ImeController {
         return;
       }
       this.panel = panel;
+      this.panelSized = false;
       this.panelFlag = panelFlag;
       try {
         panel.on('hide', this.onPanelHide);
@@ -3856,17 +3865,66 @@ export class ImeController {
       this.panelView === 'learning' || this.isSettingsGroupView(this.panelView);
   }
 
-  private applySystemPanelAppearance(): void {
+  private resolveImmersiveMode(): inputMethodEngine.ImmersiveMode {
+    const expected = this.editorAttribute?.immersiveMode ?? inputMethodEngine.ImmersiveMode.NONE_IMMERSIVE;
+    if (expected === inputMethodEngine.ImmersiveMode.LIGHT_IMMERSIVE) {
+      return inputMethodEngine.ImmersiveMode.LIGHT_IMMERSIVE;
+    }
+    if (expected === inputMethodEngine.ImmersiveMode.DARK_IMMERSIVE) {
+      return inputMethodEngine.ImmersiveMode.DARK_IMMERSIVE;
+    }
+    if (expected === inputMethodEngine.ImmersiveMode.IMMERSIVE) {
+      return this.darkKeyboard
+        ? inputMethodEngine.ImmersiveMode.DARK_IMMERSIVE
+        : inputMethodEngine.ImmersiveMode.LIGHT_IMMERSIVE;
+    }
+    return inputMethodEngine.ImmersiveMode.NONE_IMMERSIVE;
+  }
+
+  private keyboardImmersiveActive(): boolean {
+    const mode = this.resolveImmersiveMode();
+    return mode === inputMethodEngine.ImmersiveMode.LIGHT_IMMERSIVE ||
+      mode === inputMethodEngine.ImmersiveMode.DARK_IMMERSIVE;
+  }
+
+  private publishKeyboardImmersive(): void {
+    AppStorage.setOrCreate(STORAGE_KEYBOARD_IMMERSIVE, this.keyboardImmersiveActive());
+  }
+
+  private applySystemPanelAppearance(screenHeight: number = 0): void {
     const panel = this.panel;
-    if (panel === null || this.panelFlag !== inputMethodEngine.PanelFlag.FLG_FIXED) {
+    if (panel === null || !this.panelSized || this.panelFlag !== inputMethodEngine.PanelFlag.FLG_FIXED) {
       return;
     }
+    let effectiveScreenHeight = screenHeight;
+    if (effectiveScreenHeight <= 0) {
+      try {
+        effectiveScreenHeight = display.getDefaultDisplaySync().height;
+      } catch (_error) {
+        effectiveScreenHeight = 0;
+      }
+    }
+    this.publishKeyboardImmersive();
+    const mode = this.resolveImmersiveMode();
     try {
-      panel.setImmersiveMode(this.darkKeyboard
-        ? inputMethodEngine.ImmersiveMode.DARK_IMMERSIVE
-        : inputMethodEngine.ImmersiveMode.LIGHT_IMMERSIVE);
+      panel.setImmersiveMode(mode);
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'set keyboard immersive mode failed: %{public}s', errorText(error as Error));
+    }
+    if (deviceInfo.sdkApiVersion >= 20) {
+      try {
+        const gradientHeight = mode === inputMethodEngine.ImmersiveMode.NONE_IMMERSIVE || effectiveScreenHeight <= 0
+          ? 0
+          : Math.floor(effectiveScreenHeight * IMMERSIVE_GRADIENT_SCREEN_RATIO);
+        panel.setImmersiveEffect({
+          gradientHeight: gradientHeight,
+          gradientMode: gradientHeight > 0
+            ? inputMethodEngine.GradientMode.LINEAR_GRADIENT
+            : inputMethodEngine.GradientMode.NONE
+        });
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'set keyboard immersive effect failed: %{public}s', errorText(error as Error));
+      }
     }
     if (deviceInfo.sdkApiVersion >= 22) {
       try {
@@ -3902,7 +3960,7 @@ export class ImeController {
     const desired = Math.round(desiredVp * density);
     const maximum = Math.floor(screen.height * 0.65);
     const height = Math.max(1, Math.min(desired, maximum));
-    if (deviceInfo.sdkApiVersion >= 26) {
+    if (deviceInfo.sdkApiVersion >= 21) {
       try {
         const insets = await panel.getSystemPanelCurrentInsets(screen.id);
         if (this.panel !== panel || this.softKeyboardLayoutKey !== layoutKey) {
@@ -3917,16 +3975,34 @@ export class ImeController {
           Math.min(Math.round(LANDSCAPE_SOFT_KEYBOARD_HEIGHT * density), Math.floor(short * 0.65)) + insets.bottom,
           Math.floor(short * 0.7));
         // Include the system inset in the window, then reserve it in ArkUI for the system controls.
-        await panel.updatePanelRect(inputMethodEngine.PanelFlag.FLG_FIXED, {
+        const panelRect: inputMethodEngine.EnhancedPanelRect = {
           fullScreenMode: false,
           portraitRect: { left: 0, top: long - portraitHeight, width: short, height: portraitHeight },
           landscapeRect: { left: 0, top: short - landscapeHeight, width: long, height: landscapeHeight },
           portraitAvoidY: 0,
-          landscapeAvoidY: 0
-        });
+          landscapeAvoidY: 0,
+          portraitInputRegion: [{
+            left: 0,
+            top: 0,
+            width: short,
+            height: Math.max(1, portraitHeight - insets.bottom)
+          }],
+          landscapeInputRegion: [{
+            left: 0,
+            top: 0,
+            width: long,
+            height: Math.max(1, landscapeHeight - insets.bottom)
+          }]
+        };
+        if (deviceInfo.sdkApiVersion >= 26) {
+          await panel.updatePanelRect(inputMethodEngine.PanelFlag.FLG_FIXED, panelRect);
+        } else {
+          panel.adjustPanelRect(inputMethodEngine.PanelFlag.FLG_FIXED, panelRect);
+        }
         if (this.panel !== panel || this.softKeyboardLayoutKey !== layoutKey) {
           return;
         }
+        this.panelSized = true;
         const keyboardInsets: KeyboardPanelInsets = {
           extended: true,
           left: insets.left / density,
@@ -3934,7 +4010,7 @@ export class ImeController {
           bottom: insets.bottom / density
         };
         AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, keyboardInsets);
-        this.applySystemPanelAppearance();
+        this.applySystemPanelAppearance(landscape ? short : long);
         return;
       } catch (error) {
         hilog.warn(DOMAIN, TAG, 'extend keyboard panel failed: %{public}s', errorText(error as Error));
@@ -3952,7 +4028,8 @@ export class ImeController {
       }
       throw error as Error;
     }
-    this.applySystemPanelAppearance();
+    this.panelSized = true;
+    this.applySystemPanelAppearance(screen.height);
   }
 
   private async showPcCandidatePanel(): Promise<void> {

@@ -5,7 +5,7 @@ import { vibrator } from '@kit.SensorServiceKit';
 import { preferences } from '@kit.ArkData';
 import {
   EMPTY_KEYBOARD_INSETS, getImeController, ImeController, KeyboardPanelInsets, LocalTextTarget,
-  STORAGE_INPUT_SESSION, STORAGE_KEYBOARD_INSETS, STORAGE_VOICE_CONTINUOUS
+  STORAGE_INPUT_SESSION, STORAGE_KEYBOARD_IMMERSIVE, STORAGE_KEYBOARD_INSETS, STORAGE_VOICE_CONTINUOUS
 } from '../inputmethod/ImeController';
 import { SYMBOL_PANEL_CATEGORIES, SymbolPanelCategory } from '../inputmethod/SymbolPanelData';
 import { EMOJI_CATEGORIES, EMOJI_HISTORY_LIMIT, EmojiCategory, KAOMOJI_CATEGORIES } from '../inputmethod/EmojiPanelData';
@@ -1201,6 +1201,7 @@ struct ImePanel {
   @StorageLink('imePrivateInput') privateInput: boolean = false;
   @StorageLink(STORAGE_ENTER_ACTION_LABEL) enterActionLabel: string = '';
   @StorageLink(STORAGE_KEYBOARD_INSETS) keyboardInsets: KeyboardPanelInsets = EMPTY_KEYBOARD_INSETS;
+  @StorageLink(STORAGE_KEYBOARD_IMMERSIVE) keyboardImmersive: boolean = false;
   @StorageLink(STORAGE_CLIPBOARD_ITEMS) @Watch('onClipboardItemsChanged') clipboardItems: ClipboardItemView[] = [];
   @StorageLink(STORAGE_PHRASE_ITEMS) @Watch('onPhraseItemsChanged') phraseItems: PhraseItemView[] = [];
   @StorageLink(STORAGE_CLIPBOARD_PERMISSION_GRANTED) @Watch('onClipboardPermissionChanged')
@@ -4438,7 +4439,7 @@ struct ImePanel {
       : { left: this.keyboardInsets.left, right: this.keyboardInsets.right, bottom: this.keyboardInsets.bottom })
     .backgroundColor(this.isCandidateWindowActive()
       ? Color.Transparent
-      : (this.isManagementView() ? $r('app.color.bg_canvas') : $r('app.color.keyboard_deck')))
+      : (this.isManagementView() ? $r('app.color.bg_canvas') : this.keyboardDeckColor()))
   }
 
   @Builder
@@ -4835,8 +4836,9 @@ struct ImePanel {
     })
     .linearGradient({
       direction: GradientDirection.Bottom,
-      colors: [[$r('app.color.keyboard_deck'), 0.82], [
-        this.keyboardInsets.extended ? $r('app.color.keyboard_deck') : $r('app.color.keyboard_bottom_edge'), 1
+      colors: [[this.keyboardDeckColor(), 0.82], [
+        this.keyboardInsets.extended ? this.keyboardDeckColor() :
+          (this.keyboardImmersive ? Color.Transparent : $r('app.color.keyboard_bottom_edge')), 1
       ]]
     })
   }
@@ -6106,9 +6108,14 @@ struct ImePanel {
     .height('100%')
   }
 
+  private keyboardDeckColor(): ResourceColor {
+    return this.keyboardImmersive ? $r('app.color.keyboard_deck_transparent') : $r('app.color.keyboard_deck');
+  }
+
   private keyboardBarColor(candidate: boolean, transparent: boolean): Resource {
     if (!SHOW_KEYBOARD_BAR_BOUNDS) {
-      return transparent ? $r('app.color.keyboard_deck_transparent') : $r('app.color.keyboard_deck');
+      return transparent || this.keyboardImmersive
+        ? $r('app.color.keyboard_deck_transparent') : $r('app.color.keyboard_deck');
     }
     if (candidate) {
       return transparent
