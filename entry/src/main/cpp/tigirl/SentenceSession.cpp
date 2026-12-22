@@ -30,6 +30,17 @@ void SentenceSession::invalidatePending(bool discardResult){
     if(discardResult){hasResult_=false;result_=std::make_shared<SentenceDecodeResult>();}
     if(active())edited();
 }
+void SentenceSession::beginInputSession() {
+    // Keep the composition and locked boundaries, but make every request from
+    // the old focus stale. A fresh identity is required because generation
+    // alone can coincidentally repeat after clear/edit sequences.
+    identity_=nextIdentity.fetch_add(1,std::memory_order_relaxed);
+    resetAutomaticState();
+    tabPending_=false;suspended_=continuation_=false;
+    learningBaseline_.reset();pendingLearning_.clear();readyLearning_.clear();
+    hasResult_=false;result_=std::make_shared<SentenceDecodeResult>();
+    selected_=0;++generation_;
+}
 void SentenceSession::edited(){learningBaseline_.reset();selected_=0;++generation_;}
 bool SentenceSession::append(char16_t code) {
     if(raw_.size()-committedRaw_>=128)return false;

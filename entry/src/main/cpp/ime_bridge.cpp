@@ -53,6 +53,7 @@ struct Session {
 
     std::uint64_t sentenceResources = 1;
     std::uint64_t decoderResources = 0;
+    std::atomic<bool> destroyed{false};
     std::atomic<bool> performanceDiagnostics{false};
     std::atomic<std::uint64_t> performanceRequest{0};
     PerformanceMetrics performance;
@@ -435,8 +436,23 @@ std::intptr_t createSession(
 }
 
 void destroySession(std::intptr_t handle) {
-    std::lock_guard<std::mutex> lock(sessionsMutex);
-    sessions.erase(handle);
+    std::shared_ptr<Session> session;
+    {
+        std::lock_guard<std::mutex> lock(sessionsMutex);
+        const auto found = sessions.find(handle);
+        if (found == sessions.end()) {
+            return;
+        }
+        session = found->second;
+        sessions.erase(found);
+        session->destroyed.store(true, std::memory_order_release);
+    }
+    // Do not wait for decodeMutex here. A running decoder may be expensive;
+    // the destroyed flag prevents its result from being applied.
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (session->engine) {
+        session->engine->cancel();
+    }
 }
 
 KeyOutcome processKey(std::intptr_t handle, const KeyInput& input) {
@@ -558,6 +574,9 @@ bool setCompositionGroups(std::intptr_t handle, const std::vector<std::u16string
 
 bool decodeSentence(std::intptr_t handle) {
     auto session = findSession(handle);
+    if (session->destroyed.load(std::memory_order_acquire)) {
+        return false;
+    }
     const bool trace = session->performanceDiagnostics.load(std::memory_order_relaxed);
     PerformanceMetrics delta;
     delta.requestId = session->performanceRequest.load(std::memory_order_relaxed);
@@ -576,7 +595,8 @@ bool decodeSentence(std::intptr_t handle) {
         if (trace) {
             addMicros(delta.decodeSessionLockWaitMicros, sessionLockStart);
         }
-        if (!session->engine || !session->sentenceLexicon) {
+        if (session->destroyed.load(std::memory_order_acquire) ||
+            !session->engine || !session->sentenceLexicon) {
             return false;
         }
         const auto requestStart = trace ? PerfClock::now() : PerfClock::time_point{};
@@ -649,7 +669,7 @@ bool decodeSentence(std::intptr_t handle) {
 
     const auto applyStart = trace ? PerfClock::now() : PerfClock::time_point{};
     std::lock_guard<std::mutex> lock(session->mutex);
-    if (!session->engine) {
+    if (session->destroyed.load(std::memory_order_acquire) || !session->engine) {
         return false;
     }
     const bool applied = session->engine->applySentenceResult(ticket, std::move(result));

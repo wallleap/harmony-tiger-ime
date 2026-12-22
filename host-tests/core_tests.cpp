@@ -721,6 +721,126 @@ void testSentenceSessionAndStaleGeneration(const std::filesystem::path& director
     require(!completed.commit.empty(), "space commits sentence candidate");
 }
 
+void testSentenceTicketLifecycle(const std::filesystem::path& directory) {
+    auto resultFor = [](std::u16string text, int boundaryRaw = 0, int boundaryText = 0) {
+        SentenceDecodeResult result;
+        SentenceCandidate candidate;
+        candidate.text = std::move(text);
+        if (boundaryRaw > 0) {
+            auto boundary = std::make_shared<SentencePathBoundary>();
+            boundary->rawLength = boundaryRaw;
+            boundary->textLength = boundaryText;
+            candidate.boundary = std::move(boundary);
+        }
+        result.candidates.push_back(std::move(candidate));
+        return result;
+    };
+
+    SentenceSession session;
+    session.start(u"a", 11);
+    const auto firstA = session.request();
+    require(firstA.has_value(), "ticket lifecycle first A request");
+    session.append(u'b');
+    const auto ab = session.request();
+    require(ab.has_value(), "ticket lifecycle AB request");
+    session.backspace();
+    const auto secondA = session.request();
+    require(secondA.has_value() && secondA->raw == u"a", "ticket lifecycle returns to A");
+    require(firstA->generation != secondA->generation, "same raw has a new generation");
+
+    require(!session.apply(*ab, resultFor(u"旧AB")), "AB result is stale after returning to A");
+    require(!session.apply(*firstA, resultFor(u"旧A")), "old A result is stale after A-AB-A");
+    require(session.apply(*secondA, resultFor(u"新A")), "latest A result applies");
+    require(session.candidateText(0) == u"新A", "latest candidate is visible");
+    require(!session.apply(*ab, resultFor(u"迟到AB")), "late AB result cannot replace new A");
+    require(!session.apply(*firstA, resultFor(u"迟到A1")), "late first A result cannot replace new A");
+    require(!session.apply(*secondA, resultFor(u"重复A")), "duplicate current result is ignored");
+    require(session.candidateText(0) == u"新A", "reversed results do not mutate candidates");
+
+    session.clear();
+    session.start(u"a", 11);
+    const auto afterClear = session.request();
+    require(afterClear.has_value(), "ticket after clear and restart");
+    require(!session.apply(*secondA, resultFor(u"清空前")), "clear/restart rejects old same-code result");
+    require(session.apply(*afterClear, resultFor(u"清空后")), "clear/restart result applies");
+
+    const auto beforeEdit = afterClear;
+    session.append(u'b');
+    require(!session.apply(*beforeEdit, resultFor(u"改码前")), "edit rejects previous result");
+
+    session.start(u"ab", 11);
+    const auto beforeLock = session.request();
+    require(beforeLock.has_value(), "ticket before locked prefix");
+    require(session.apply(*beforeLock, resultFor(u"甲", 2, 1)), "locked-prefix source result applies");
+    const auto withResult = session.request();
+    require(withResult.has_value(), "ticket after result");
+    session.moveSelection(0, 1, true);
+    session.appendAutomatic(u'c', false, 0, {});
+    const auto afterLock = session.request();
+    require(afterLock.has_value() && afterLock->lockedPrefix != nullptr,
+        "confirmation creates a locked prefix");
+    require(!session.apply(*withResult, resultFor(u"旧锁定")), "old result rejected after lock change");
+    require(session.apply(*afterLock, resultFor(u"锁定后")), "locked-prefix generation accepts only latest result");
+
+    session.start(u"a", 11);
+    const auto beforeFocus = session.request();
+    require(beforeFocus.has_value(), "ticket before focus change");
+    session.beginInputSession();
+    const auto afterFocus = session.request();
+    require(afterFocus.has_value(), "ticket after focus change");
+    require(beforeFocus->session != afterFocus->session, "focus change creates a new input-session identity");
+    require(!session.apply(*beforeFocus, resultFor(u"旧焦点")), "old-focus result is rejected");
+    require(session.apply(*afterFocus, resultFor(u"新焦点")), "new-focus result applies");
+
+    const auto beforeResources = afterFocus;
+    session.changeResources(12);
+    require(session.request().has_value() &&
+        session.request()->resources == 12, "resource revision advances");
+    require(!session.apply(*beforeResources, resultFor(u"旧模型")), "old model-resource result is rejected");
+    require(session.apply(*session.request(), resultFor(u"新模型")), "new model-resource result applies");
+
+    const auto path = writeFixture(directory, prepareSentenceLexicon({
+        {u"a", {u"甲", u"乙"}},
+        {u"ab", {u"丙"}}
+    }), u"sentence-ticket-lifecycle.tcd");
+    auto dictionary = Dictionary::Open(path);
+    auto firstLexicon = std::make_shared<Lexicon>(dictionary);
+    auto secondLexicon = std::make_shared<Lexicon>(dictionary);
+    Engine engine(firstLexicon);
+    engine.enableSentenceInput(true, 21);
+    tap(engine, 'A', {});
+    const auto beforeFocusEngine = engine.sentenceRequest();
+    require(beforeFocusEngine.has_value(), "engine ticket before focus");
+    engine.focusChanged();
+    require(!engine.applySentenceResult(*beforeFocusEngine, resultFor(u"旧引擎焦点")),
+        "engine focus change rejects old ticket");
+    const auto afterFocusEngine = engine.sentenceRequest();
+    require(afterFocusEngine.has_value(), "engine ticket after focus");
+    require(engine.applySentenceResult(*afterFocusEngine, resultFor(u"新引擎焦点")),
+        "engine focus change accepts current ticket");
+
+    const auto beforeSchema = engine.sentenceRequest();
+    require(beforeSchema.has_value(), "engine ticket before schema switch");
+    Config config;
+    engine.switchSchema(secondLexicon, config);
+    require(!engine.applySentenceResult(*beforeSchema, resultFor(u"旧方案")),
+        "schema switch rejects old ticket");
+    const auto afterSchema = engine.sentenceRequest();
+    require(afterSchema.has_value() && afterSchema->raw == u"a", "schema switch preserves valid raw");
+    require(engine.applySentenceResult(*afterSchema, resultFor(u"新方案")),
+        "schema switch accepts fresh ticket");
+
+    const auto beforeResource = engine.sentenceRequest();
+    require(beforeResource.has_value(), "engine ticket before resource change");
+    engine.enableSentenceInput(true, 22);
+    require(!engine.applySentenceResult(*beforeResource, resultFor(u"旧资源")),
+        "resource revision rejects old ticket");
+    const auto afterResource = engine.sentenceRequest();
+    require(afterResource.has_value(), "resource revision creates fresh ticket");
+    require(engine.applySentenceResult(*afterResource, resultFor(u"新资源")),
+        "resource revision accepts fresh ticket");
+}
+
 void testDirectoryImport(const std::filesystem::path& directory) {
     const auto schema = directory / "schema";
     std::filesystem::create_directories(schema);
@@ -911,6 +1031,14 @@ void testBridgeSentenceLearningAndPrivacy(const std::filesystem::path& directory
     require(!error.empty(), "missing model error text");
     require(!tigerime::status(handle).modelLoaded, "model remains unloaded");
     tigerime::destroySession(handle);
+    tigerime::destroySession(handle);
+    bool destroyedSessionRejected = false;
+    try {
+        (void)tigerime::snapshot(handle);
+    } catch (const std::runtime_error&) {
+        destroyedSessionRejected = true;
+    }
+    require(destroyedSessionRejected, "destroyed session rejects late access");
 }
 
 void testBridgePerformanceMetrics(const std::filesystem::path& directory) {
@@ -1043,6 +1171,7 @@ int main() {
         testGroupedSentenceSearch(temp);
         testGroupedLearningDiffUsesExpandedCode();
         testSentenceSessionAndStaleGeneration(temp);
+        testSentenceTicketLifecycle(temp);
         testDirectoryImport(temp);
         testBridgeUserStorePersistence(temp);
         testBridgeGroupedInput(temp);

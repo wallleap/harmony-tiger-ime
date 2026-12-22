@@ -31,6 +31,9 @@ public:
     void backspace();
     void clear();
     void invalidatePending(bool discardResult=false);
+    // A focus/input-target change starts a new logical input session while
+    // keeping the current raw composition available for re-decoding.
+    void beginInputSession();
     void changeResources(std::uint64_t resources);
     std::optional<SentenceDecodeTicket> request() const;
     // Duplicate completions do not reset a manual selection.

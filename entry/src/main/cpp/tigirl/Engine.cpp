@@ -173,8 +173,14 @@ bool Engine::setCompositionGroups(const std::vector<std::u16string>& groups) {
     return setCompositionRaw(std::move(raw));
 }
 void Engine::focusChanged() {
-    // Focus is not an edit: keep selection, locks and the decoder generation.
-    // Only held-key state (whose key-up may go to another window) is reset.
+    // Focus is not an edit, but it is a new input-target session. Keep the
+    // raw composition and locked boundaries available for re-decoding while
+    // rejecting every ticket issued before the focus change.
+    if(mode_==Mode::Sentence) {
+        sentence_.beginInputSession();
+        syncSentenceRaw();
+    }
+    // Held-key state may have a key-up delivered to another window.
     oneShotActionKey_ = 0;
     schemaAwaitingModifierRelease_ = false;
     leftShift_ = rightShift_ = shiftChord_ = false;
