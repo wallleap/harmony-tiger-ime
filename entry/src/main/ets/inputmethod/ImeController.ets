@@ -422,6 +422,7 @@ export class ImeController {
   private voicePreviewMaxLength: number = 0;
   private voicePreviewInEditor: boolean = false;
   private voicePhysicalTrigger: boolean = false;
+  private voiceToolbarTrigger: boolean = false;
   private voiceHoldActive: boolean = false;
   private voicePreflight: boolean = false;
   private voiceNewlinePending: boolean = false;
@@ -3321,6 +3322,7 @@ export class ImeController {
       if (!this.voiceHoldActive || this.inputClient === null) {
         AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
         AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
+        this.voiceToolbarTrigger = false;
         return;
       }
       this.connectVoice(key, hotwords, sequence);
@@ -3372,6 +3374,7 @@ export class ImeController {
   private finishVoicePermissionWait(state: string): void {
     this.voicePermissionAwaitingResult = false;
     this.voicePreflight = false;
+    this.voiceToolbarTrigger = false;
     if (this.voicePermissionTimer >= 0) {
       clearTimeout(this.voicePermissionTimer);
       this.voicePermissionTimer = -1;
@@ -3424,6 +3427,7 @@ export class ImeController {
 
   startVoice(physicalKeyboard: boolean = false): void {
     AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
+    this.voiceToolbarTrigger = false;
     if (this.voicePreflight) {
       this.voiceHoldActive = true;
       return;
@@ -3459,6 +3463,17 @@ export class ImeController {
     }
     this.voicePreflight = true;
     this.checkVoiceKey(sequence);
+  }
+
+  startVoiceFromToolbar(): void {
+    this.startVoice();
+    if (this.voiceHoldActive && !this.voicePhysicalTrigger) {
+      this.voiceToolbarTrigger = true;
+    }
+  }
+
+  isVoiceToolbarTriggered(): boolean {
+    return this.voiceToolbarTrigger;
   }
 
   private connectVoice(key: string, hotwords: string[], sequence: number): void {
@@ -3502,6 +3517,7 @@ export class ImeController {
         this.voiceText = text;
         this.updateEditorPreview(text, '');
         this.voice = null;
+        this.voiceToolbarTrigger = false;
         this.voicePreviewInEditor = false;
         this.voicePhysicalTrigger = false;
         this.voicePreviewLength = 0;
@@ -3590,6 +3606,7 @@ export class ImeController {
 
   stopVoice(newline: boolean = false): void {
     this.voiceHoldActive = false;
+    this.voiceToolbarTrigger = false;
     AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, false);
     AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
     if (this.voice === null) {
@@ -3607,6 +3624,7 @@ export class ImeController {
   cancelVoice(retainText: boolean = true): void {
     this.voiceSequence++;
     this.voiceHoldActive = false;
+    this.voiceToolbarTrigger = false;
     this.voicePreflight = false;
     this.voiceNewlinePending = false;
     AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, false);

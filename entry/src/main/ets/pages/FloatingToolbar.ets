@@ -157,6 +157,9 @@ struct FloatingToolbar {
   @State voiceWavePhase: number = 0;
   private activeTouchId: number = -1;
   private voiceWaveTimer: number = -1;
+  private touchStartX: number = 0;
+  private touchStartY: number = 0;
+  private touchMoved: boolean = false;
   private darkModeListener?: mediaquery.MediaQueryListener;
   private readonly onDarkModeChanged = (result: mediaquery.MediaQueryResult): void => {
     this.darkSkin = result.matches;
@@ -228,13 +231,18 @@ struct FloatingToolbar {
   }
 
   private voiceCapsuleHint(): string {
+    const toolbarTriggered = this.isToolbarVoiceTriggered();
     if (this.voiceState === 'connecting') {
-      return '按住 Alt';
+      return toolbarTriggered ? '请稍候' : '按住 Alt';
     }
     if (this.voiceState === 'finishing') {
       return '请稍候';
     }
-    return '松开 Alt 结束';
+    return toolbarTriggered ? '点击结束' : '松开 Alt 结束';
+  }
+
+  private isToolbarVoiceTriggered(): boolean {
+    return this.controller()?.isVoiceToolbarTriggered() === true;
   }
 
   private voiceCapsuleSnippet(): string {
@@ -270,12 +278,12 @@ struct FloatingToolbar {
     this.controller()?.toggleChinese();
   }
 
-  private openSymbols(): void {
-    this.controller()?.requestFloatingTool('symbols');
-  }
-
   private openEmoji(): void {
     this.controller()?.requestFloatingTool('emoji');
+  }
+
+  private startToolbarVoice(): void {
+    this.controller()?.startVoiceFromToolbar();
   }
 
   private openClipboard(): void {
@@ -319,6 +327,9 @@ struct FloatingToolbar {
       }
       const touch = event.touches[0];
       this.activeTouchId = touch.id;
+      this.touchStartX = touch.displayX;
+      this.touchStartY = touch.displayY;
+      this.touchMoved = false;
       this.startDrag(touch.displayX, touch.displayY);
       return;
     }
@@ -328,16 +339,27 @@ struct FloatingToolbar {
     const touch = this.findTouchById(event, this.activeTouchId);
     if (event.type === TouchType.Move) {
       if (touch !== null) {
+        if (!this.touchMoved &&
+          (Math.abs(touch.displayX - this.touchStartX) > 6 ||
+            Math.abs(touch.displayY - this.touchStartY) > 6)) {
+          this.touchMoved = true;
+        }
         this.dragToolbar(touch.displayX, touch.displayY);
       }
       return;
     }
     if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
       this.activeTouchId = -1;
+      const finishVoiceByTap = event.type === TouchType.Up && !this.touchMoved &&
+        this.showVoiceCapsule() && this.isToolbarVoiceTriggered();
       if (touch !== null) {
         this.finishDrag(touch.displayX, touch.displayY);
       } else {
         this.finishDrag();
+      }
+      if (finishVoiceByTap) {
+        triggerToolbarHaptic();
+        this.controller()?.stopVoice();
       }
     }
   }
@@ -461,8 +483,8 @@ struct FloatingToolbar {
           })
 
           if (!this.is2in1) {
-            this.ToolbarAction($r('app.media.ic_symbols_line'), '符号', () => {
-              this.openSymbols();
+            this.ToolbarAction($r('app.media.ic_voice_line'), '语音输入', () => {
+              this.startToolbarVoice();
             })
           }
           this.ToolbarAction($r('app.media.ic_emoji_line'), '表情', () => {
