@@ -176,6 +176,54 @@ void testDictionaryRoundTripAndTyping(const std::filesystem::path& directory) {
     require(committed.commit == u"我", "space commits candidate");
 }
 
+void testCommonCharsetFilter(const std::filesystem::path& directory) {
+    const auto path = writeFixture(directory, buildImportedLexicon(parseLexiconRows(
+        u"丁\tq\t100\n龘\tq\t90\n龘丁\tqd\t80\n", false)), u"charset.tcd");
+    auto dictionary = Dictionary::Open(path);
+    Config config;
+    config.defaultChinese = true;
+    config.maxCodeLength = 4;
+    config.pageSize = 10;
+    SentencePathQueries none;
+
+    Engine full(dictionary, config);
+    tap(full, 'Q', none);
+    auto all = full.snapshot();
+    require(all.candidates.size() == 2 && all.candidates[0].commit == u"丁" &&
+        all.candidates[1].commit == u"龘", "full charset keeps rare single char");
+    tap(full, 'D', none);
+    auto phrase = full.snapshot();
+    require(phrase.candidates.size() == 1 && phrase.candidates[0].commit == u"龘丁",
+        "full charset keeps phrase with rare char");
+
+    Engine common(dictionary, config);
+    common.cancel();
+    require(common.refreshConfiguration([&] {
+        Config next = config;
+        next.commonCharsetOnly = true;
+        return next;
+    }()), "charset configuration change detected");
+    tap(common, 'Q', none);
+    auto filtered = common.snapshot();
+    require(filtered.candidates.size() == 1 && filtered.candidates[0].commit == u"丁",
+        "common charset filters rare single char");
+    tap(common, 'D', none);
+    auto phraseCommon = common.snapshot();
+    require(phraseCommon.candidates.size() == 1 && phraseCommon.candidates[0].commit == u"龘丁",
+        "common charset keeps multi-char phrase");
+
+    full.cancel();
+    require(full.refreshConfiguration([&] {
+        Config next = config;
+        next.commonCharsetOnly = true;
+        return next;
+    }()), "live charset toggle detected");
+    tap(full, 'Q', none);
+    auto live = full.snapshot();
+    require(live.candidates.size() == 1 && live.candidates[0].commit == u"丁",
+        "live charset toggle filters existing lexicon");
+}
+
 void testCompositionEditingAndSelectionSymbols(const std::filesystem::path& directory) {
     const auto path = writeFixture(directory, buildImportedLexicon(parseLexiconRows(
         u"我\two\t100\n窝\two\t90\n握\two\t80\n我们\twom\t70\n", false)), u"editing.tcd");
@@ -1244,7 +1292,7 @@ void testBridgeUserStorePersistence(const std::filesystem::path& directory) {
     require(persisted.candidates.size() == 2, "persisted candidates present");
     require(persisted.candidates[0].commit == u"握", "user store persisted ordering");
     require(tigerime::configureShortcut(
-        reopened, 4, 1, true, false, true, true, true, false, true, true),
+        reopened, 4, 1, true, false, true, true, true, false, true, true, false),
         "bridge configure shortcut");
     auto compact = tigerime::snapshot(reopened);
     require(compact.candidates.size() == 1, "external keyboard page size applied");
@@ -1402,7 +1450,7 @@ void testBridgeBackgroundDecode(const std::filesystem::path& directory) {
         u"sentence.tcd");
     const auto configure = [&](std::intptr_t handle) {
         require(tigerime::configureShortcut(
-            handle, 4, 5, true, false, true, true, true, false, false, false),
+            handle, 4, 5, true, false, true, true, true, false, false, false, false),
             "background decode configuration");
     };
 
@@ -1698,6 +1746,7 @@ int main() {
         testImporterMergesRows();
         testUppercaseAndTimerParsing();
         testDictionaryRoundTripAndTyping(temp);
+        testCommonCharsetFilter(temp);
         testCompositionEditingAndSelectionSymbols(temp);
         testGroupedOrdinaryInput(temp);
         testTemporaryPinyinGroupedInput(temp);

@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
-import { SETTINGS_HEADER_CONTENT_TOP_INSET, SettingsImmersiveHeader, SettingsNumberRow, SettingsSwitchRow } from '../components/SettingsComponents';
+import { SETTINGS_HEADER_CONTENT_TOP_INSET, SettingsCharsetRow, SettingsImmersiveHeader, SettingsNumberRow, SettingsSwitchRow } from '../components/SettingsComponents';
 import { navigateBackFromMainApp } from '../inputmethod/MainAppNavigation';
 import { cloneSettings, DEFAULT_SETTINGS, ImeSettings } from '../inputmethod/ImeTypes';
 import { findScheme } from '../inputmethod/SchemeCatalog';
@@ -190,6 +190,13 @@ struct PreferenceSettings {
           subtitle: '将未提交的编码显示在编辑框中',
           isOn: this.settings.embedCode,
           onToggle: (value: boolean) => this.saveBoolean('embedCode', value)
+        })
+        this.DividerRow()
+        SettingsCharsetRow({
+          title: '检索字集',
+          subtitle: '选择常用字集或包含生僻字的全字集；仅影响单字候选',
+          commonOnly: this.settings.commonCharsetOnly,
+          onSelect: (value: boolean) => this.saveBoolean('commonCharsetOnly', value)
         })
       } else if (this.section === 'lab') {
         SettingsSwitchRow({

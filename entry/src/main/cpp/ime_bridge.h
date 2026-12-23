@@ -151,7 +151,8 @@ bool configureShortcut(
     bool clearOnNoCode,
     bool mixedInput,
     bool autoCommit,
-    bool selfLearning);
+    bool selfLearning,
+    bool commonCharsetOnly);
 
 void setPrivateInput(std::intptr_t handle, bool privateInput);
 bool clearLearning(std::intptr_t handle);
