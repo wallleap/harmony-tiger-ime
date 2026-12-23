@@ -202,6 +202,8 @@ const PORTRAIT_SOFT_KEYBOARD_HEIGHT = 278;
 const LANDSCAPE_SOFT_KEYBOARD_HEIGHT = 238;
 const IMMERSIVE_GRADIENT_SCREEN_RATIO = 0.15;
 const SHIFT_DOUBLE_TAP_MS = 350;
+const EDITOR_HOST_READ_TIMEOUT_MS = 60;
+const EDITOR_MIRROR_UNKNOWN = '\uFFFC';
 const DELETE_UNDO_MAX_ENTRIES = 50;
 const DELETE_UNDO_MAX_CHARS = 32 * 1024;
 const CLEAR_AFTER_CURSOR_MAX_CHARS = 64 * 1024;
@@ -408,6 +410,8 @@ export class ImeController {
   private compositionCursor: number = 0;
   private selectionBegin: number = -1;
   private selectionEnd: number = -1;
+  private editorMirrorText: string = '';
+  private editorMirrorValid: boolean = false;
   private privateInput: boolean = false;
   private softShift: boolean = false;
   private shiftLocked: boolean = false;
@@ -429,6 +433,8 @@ export class ImeController {
   private publishedPerformanceRequest: PublishedPerformanceRequest | null = null;
   private performanceDisplayTimer: number = -1;
   private queuedNativeActions: PendingNativeAction[] = [];
+  private editorSessionGeneration: number = 0;
+  private editorQueue: Promise<void> = Promise.resolve();
   private decodeListenerHandle: number = 0;
   private latestDecodeRequestSequence: number = 0;
   private localTarget: LocalTextTarget | null = null;
@@ -470,6 +476,7 @@ export class ImeController {
     this.cancelClipboardPermissionWait();
     this.refreshClipboardPermissionState();
     hilog.info(DOMAIN, TAG, 'inputStart');
+    this.invalidateEditorSession(true);
     this.queuedNativeActions = [];
     this.focusReconcileSequence++;
     this.keyboardController = keyboardController;
@@ -486,6 +493,7 @@ export class ImeController {
     this.compositionCursor = 0;
     this.selectionBegin = -1;
     this.selectionEnd = -1;
+    this.resetEditorMirror();
     this.activeDeleteRunText = '';
     this.deleteRunActive = false;
     this.deleteRunStartCursor = -1;
@@ -494,12 +502,21 @@ export class ImeController {
         hilog.error(DOMAIN, TAG, 'late panel initialization failed: %{public}s', errorText(error));
       });
     }
-    try {
-      this.applyEditorAttribute(inputClient.getEditorAttributeSync());
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'getEditorAttributeSync failed: %{public}s', errorText(error as Error));
+    this.previewSupported = false;
+    const generation = this.editorSessionGeneration;
+    inputClient.getEditorAttribute().then((attribute: inputMethodEngine.EditorAttribute) => {
+      if (this.destroyed || generation !== this.editorSessionGeneration || this.inputClient !== inputClient) {
+        return;
+      }
+      this.applyEditorAttribute(attribute);
+      this.applySystemPanelAppearance();
+    }).catch((error: Error) => {
+      if (this.destroyed || generation !== this.editorSessionGeneration || this.inputClient !== inputClient) {
+        return;
+      }
+      hilog.warn(DOMAIN, TAG, 'getEditorAttribute failed: %{public}s', errorText(error));
       this.previewSupported = false;
-    }
+    });
     this.applySystemPanelAppearance();
     this.refreshSecurityMode();
     this.syncSharedState();
@@ -535,13 +552,15 @@ export class ImeController {
 
   private finishInputSession(): void {
     this.clearPerformanceRequest();
+    this.invalidateEditorSession(true);
+    this.inputClient = null;
+    this.keyboardController = null;
     this.queuedNativeActions = [];
     this.cancelVoice();
     this.cancelClipboardPermissionWait();
     this.focusReconcileSequence++;
     this.localTarget = null;
     this.localLiteralMode = false;
-    this.cleanupFallbackPreviewOnStop();
     if (this.handle > 0) {
       try {
         nativeCancel(this.handle);
@@ -549,8 +568,6 @@ export class ImeController {
         hilog.warn(DOMAIN, TAG, 'cancel on input finish failed: %{public}s', errorText(error as Error));
       }
     }
-    this.keyboardController = null;
-    this.inputClient = null;
     this.editorAttribute = null;
     this.publishKeyboardImmersive();
     this.previewSupported = false;
@@ -561,6 +578,7 @@ export class ImeController {
     this.compositionCursor = 0;
     this.selectionBegin = -1;
     this.selectionEnd = -1;
+    this.resetEditorMirror();
     this.activeDeleteRunText = '';
     this.deleteRunActive = false;
     this.deleteRunStartCursor = -1;
@@ -579,16 +597,215 @@ export class ImeController {
     }
   }
 
-  private hasInputFocus(): boolean {
-    if (this.inputClient === null) {
-      return false;
+  private editorSessionActive(generation: number): boolean {
+    return !this.destroyed && generation === this.editorSessionGeneration && this.inputClient !== null;
+  }
+
+  private invalidateEditorSession(cleanupFallback: boolean): void {
+    const previousClient = this.inputClient;
+    const fallbackLength = this.fallbackPreviewLength;
+    this.editorSessionGeneration++;
+    this.editorQueue = Promise.resolve();
+    this.previewActive = false;
+    this.fallbackPreviewLength = 0;
+    this.previewStart = -1;
+    if (cleanupFallback && previousClient !== null && fallbackLength > 0) {
+      this.fireHostCall(() => previousClient.deleteForward(fallbackLength), 'cleanup fallback');
     }
+  }
+
+  private enqueueEditorOperation(
+    operation: (client: inputMethodEngine.InputClient, generation: number) => Promise<void>
+  ): void {
+    const client = this.inputClient;
+    if (client === null) {
+      return;
+    }
+    const generation = this.editorSessionGeneration;
+    const run = async (): Promise<void> => {
+      if (!this.editorSessionActive(generation)) {
+        return;
+      }
+      try {
+        await operation(client, generation);
+      } catch (error) {
+        if (this.editorSessionActive(generation)) {
+          hilog.warn(DOMAIN, TAG, 'editor operation failed: %{public}s', errorText(error as Error));
+        }
+      }
+    };
+    this.editorQueue = this.editorQueue.then(run).catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'editor queue failed: %{public}s', errorText(error));
+    });
+  }
+
+  private cachedEditorCursorIndex(): number {
+    if (this.selectionBegin >= 0 && this.selectionBegin === this.selectionEnd) {
+      return this.selectionBegin;
+    }
+    return -1;
+  }
+
+  private resetEditorMirror(): void {
+    this.editorMirrorText = '';
+    this.editorMirrorValid = false;
+  }
+
+  private mirrorInsertText(position: number, text: string): void {
+    if (text.length === 0) {
+      return;
+    }
+    const target = Math.max(0, position);
+    if (!this.editorMirrorValid) {
+      this.editorMirrorText = target > 0 ? EDITOR_MIRROR_UNKNOWN.repeat(target) : '';
+      this.editorMirrorValid = true;
+    }
+    if (target > this.editorMirrorText.length) {
+      this.editorMirrorText += EDITOR_MIRROR_UNKNOWN.repeat(target - this.editorMirrorText.length);
+    }
+    this.editorMirrorText =
+      this.editorMirrorText.slice(0, target) + text + this.editorMirrorText.slice(target);
+  }
+
+  private mirrorDeleteText(position: number, length: number, beforeCursor: boolean): string {
+    if (!this.editorMirrorValid || length <= 0 || position < 0) {
+      return '';
+    }
+    let start = 0;
+    let end = 0;
+    if (beforeCursor) {
+      if (position > this.editorMirrorText.length) {
+        this.resetEditorMirror();
+        return '';
+      }
+      start = Math.max(0, position - length);
+      end = position;
+    } else {
+      start = Math.min(position, this.editorMirrorText.length);
+      end = Math.min(this.editorMirrorText.length, start + length);
+    }
+    const removed = this.editorMirrorText.slice(start, end);
+    this.editorMirrorText = this.editorMirrorText.slice(0, start) + this.editorMirrorText.slice(end);
+    return removed;
+  }
+
+  private mirrorReplaceRange(start: number, end: number, text: string): void {
+    if (!this.editorMirrorValid) {
+      return;
+    }
+    const from = Math.max(0, Math.min(start, this.editorMirrorText.length));
+    const to = Math.max(from, Math.min(end, this.editorMirrorText.length));
+    this.editorMirrorText = this.editorMirrorText.slice(0, from) + text + this.editorMirrorText.slice(to);
+  }
+
+  private restorableMirrorText(removed: string): string {
+    if (removed.length === 0 || removed.indexOf(EDITOR_MIRROR_UNKNOWN) >= 0) {
+      return '';
+    }
+    return removed;
+  }
+
+  private fireHostCall<T>(invoke: () => Promise<T>, label: string): void {
     try {
-      this.inputClient.getEditorAttributeSync();
-      return true;
+      invoke().then((_result: T) => {
+      }).catch((error: Error) => {
+        hilog.warn(DOMAIN, TAG, '%{public}s failed: %{public}s', label, errorText(error));
+      });
     } catch (error) {
-      return false;
+      hilog.warn(DOMAIN, TAG, '%{public}s failed: %{public}s', label, errorText(error as Error));
     }
+  }
+
+  private hostCallWithTimeout<T>(
+    invoke: () => Promise<T>,
+    fallback: T,
+    label: string,
+    timeoutMs: number = EDITOR_HOST_READ_TIMEOUT_MS
+  ): Promise<T> {
+    return new Promise<T>((resolve: (value: T) => void) => {
+      let settled = false;
+      let timer = -1;
+      const finish = (value: T): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (timer >= 0) {
+          clearTimeout(timer);
+        }
+        resolve(value);
+      };
+      timer = setTimeout(() => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        hilog.warn(DOMAIN, TAG, '%{public}s timed out', label);
+        resolve(fallback);
+      }, timeoutMs);
+      try {
+        invoke().then((value: T) => {
+          finish(value);
+        }).catch((error: Error) => {
+          if (settled) {
+            return;
+          }
+          hilog.warn(DOMAIN, TAG, '%{public}s failed: %{public}s', label, errorText(error));
+          finish(fallback);
+        });
+      } catch (error) {
+        if (!settled) {
+          hilog.warn(DOMAIN, TAG, '%{public}s failed: %{public}s', label, errorText(error as Error));
+        }
+        finish(fallback);
+      }
+    });
+  }
+
+  private async probeEditorCursorIndex(
+    client: inputMethodEngine.InputClient,
+    generation: number
+  ): Promise<number> {
+    const cached = this.cachedEditorCursorIndex();
+    if (cached >= 0) {
+      return cached;
+    }
+    const index = await this.hostCallWithTimeout<number>(
+      () => client.getTextIndexAtCursor(),
+      -1,
+      'getTextIndexAtCursor'
+    );
+    if (!this.editorSessionActive(generation)) {
+      return -1;
+    }
+    return index >= 0 ? index : -1;
+  }
+
+  private async readEditorCursorIndexAsync(
+    client: inputMethodEngine.InputClient,
+    generation: number
+  ): Promise<number> {
+    const index = await this.probeEditorCursorIndex(client, generation);
+    return index >= 0 ? index : 0;
+  }
+
+  private queryInputFocus(onResult: (focused: boolean) => void): void {
+    const client = this.inputClient;
+    if (client === null) {
+      onResult(false);
+      return;
+    }
+    const generation = this.editorSessionGeneration;
+    this.hostCallWithTimeout<number>(
+      () => client.getEditorAttribute().then((_attribute: inputMethodEngine.EditorAttribute) => 1),
+      -1,
+      'getEditorAttribute'
+    ).then((result: number) => {
+      if (this.destroyed || generation !== this.editorSessionGeneration || this.inputClient !== client) {
+        return;
+      }
+      onResult(result === 1);
+    });
   }
 
   private reconcileInputFocus(delayMs: number): void {
@@ -597,8 +814,15 @@ export class ImeController {
       if (this.destroyed || sequence !== this.focusReconcileSequence) {
         return;
       }
-      if (this.inputClient !== null && !this.hasInputFocus()) {
-        this.finishInputSession();
+      if (this.inputClient !== null) {
+        this.queryInputFocus((focused: boolean) => {
+          if (this.destroyed || sequence !== this.focusReconcileSequence) {
+            return;
+          }
+          if (!focused) {
+            this.finishInputSession();
+          }
+        });
       }
     };
     if (delayMs <= 0) {
@@ -613,19 +837,24 @@ export class ImeController {
       return;
     }
     // 物理键盘候选模式下，输入框失焦时系统只下发 keyboardHide，不一定会回调 inputStop。
-    if (!this.temporarySoftKeyboard && !this.hasInputFocus()) {
-      this.finishInputSession();
-      return;
-    }
-    if (AppStorage.get<boolean>(STORAGE_VOICE_CONTINUOUS) === true) {
-      if (this.hasInputFocus()) {
-        this.stopVoice();
-      } else {
-        this.cancelVoice();
+    this.queryInputFocus((focused: boolean) => {
+      if (this.destroyed) {
+        return;
       }
-    }
-    // 软键盘收起或切换窗口时焦点状态可能稍后才更新，延迟复核一次。
-    this.reconcileInputFocus(80);
+      if (!this.temporarySoftKeyboard && !focused) {
+        this.finishInputSession();
+        return;
+      }
+      if (AppStorage.get<boolean>(STORAGE_VOICE_CONTINUOUS) === true) {
+        if (focused) {
+          this.stopVoice();
+        } else {
+          this.cancelVoice();
+        }
+      }
+      // 软键盘收起或切换窗口时焦点状态可能稍后才更新，延迟复核一次。
+      this.reconcileInputFocus(80);
+    });
   };
 
   private readonly onEditorAttributeChanged = (attribute: inputMethodEngine.EditorAttribute): void => {
@@ -659,11 +888,16 @@ export class ImeController {
     if (this.isManagementView()) {
       return;
     }
-    if (!this.hasInputFocus()) {
-      this.finishInputSession();
-      return;
-    }
-    this.restoreCandidatePanelMode();
+    this.queryInputFocus((focused: boolean) => {
+      if (this.destroyed) {
+        return;
+      }
+      if (!focused) {
+        this.finishInputSession();
+        return;
+      }
+      this.restoreCandidatePanelMode();
+    });
   };
 
   private readonly onToolbarPanelHide = (): void => {
@@ -672,11 +906,16 @@ export class ImeController {
     if (this.destroyed || !this.canShowFloatingToolbar()) {
       return;
     }
-    if (!this.hasInputFocus()) {
-      this.finishInputSession();
-      return;
-    }
-    this.scheduleToolbarRecovery();
+    this.queryInputFocus((focused: boolean) => {
+      if (this.destroyed || !this.canShowFloatingToolbar()) {
+        return;
+      }
+      if (!focused) {
+        this.finishInputSession();
+        return;
+      }
+      this.scheduleToolbarRecovery();
+    });
   };
 
   private scheduleToolbarRecovery(): void {
@@ -690,8 +929,8 @@ export class ImeController {
   };
 
   private readonly onCursorContextChanged = (x: number, y: number, height: number): void => {
-    if (this.voice !== null && !this.voiceEditorCursorUnchanged()) {
-      this.cancelVoiceAfterEditorChange();
+    if (this.voice !== null) {
+      this.voiceCheckCursorOnContextChange();
     }
     this.cursor = { x: x, y: y, height: height, valid: true };
     AppStorage.setOrCreate(STORAGE_CURSOR, this.cursor);
@@ -889,6 +1128,7 @@ export class ImeController {
     this.cancelVoice();
     this.cancelClipboardPermissionWait();
     this.destroyed = true;
+    this.invalidateEditorSession(false);
     this.controllerStarted = false;
     this.pendingInputStart = null;
     this.savedVoiceKey = '';
@@ -1217,11 +1457,22 @@ export class ImeController {
     if (this.localTarget !== null || this.inputClient === null) {
       return;
     }
-    try {
-      this.inputClient.moveCursorSync(delta < 0 ? 3 : 4);
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'moveCursorSync failed: %{public}s', errorText(error as Error));
+    const cached = this.cachedEditorCursorIndex();
+    if (cached >= 0) {
+      let next = Math.max(0, cached + delta);
+      if (this.editorMirrorValid) {
+        next = Math.min(next, this.editorMirrorText.length);
+      }
+      this.selectionBegin = next;
+      this.selectionEnd = next;
     }
+    const direction = delta < 0 ? 3 : 4;
+    this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
+      if (!this.editorSessionActive(generation)) {
+        return;
+      }
+      this.dispatchCursorMoveSteps(client, direction, 1);
+    });
   }
 
   pressSwipeSymbol(symbol: string): void {
@@ -1404,46 +1655,55 @@ export class ImeController {
       }
     }
     this.beginPerformanceRequest('backspace');
-    const requestId = this.activePerformanceRequest?.requestId ?? 0;
-    const backspaceStart = this.performanceStageStart();
-    let cursorBefore = 0;
-    let deletedText = '';
-    if (!composing) {
-      const cursorStart = this.performanceStageStart();
-      cursorBefore = this.readEditorCursorIndex();
-      this.logPerformanceStage('backspace-cursor', cursorStart, requestId);
-      const readStart = this.performanceStageStart();
-      deletedText = this.readLastCharacterBeforeCursor(cursorBefore);
-      this.logPerformanceStage('backspace-read', readStart, requestId);
-    }
     this.pressMappedKey(8, false, false, false, '', false, false);
-    if (deletedText.length > 0) {
-      const cursorAfter = Math.max(0, cursorBefore - deletedText.length);
-      if (this.deleteRunActive) {
-        this.activeDeleteRunText = deletedText + this.activeDeleteRunText;
-      } else {
-        this.rememberDeletedText(deletedText, cursorAfter);
-      }
-      this.selectionBegin = cursorAfter;
-      this.selectionEnd = cursorAfter;
-    }
-    this.logPerformanceStage('backspace-total', backspaceStart, requestId);
   }
 
   beginDeleteRun(): void {
-    this.activeDeleteRunText = '';
-    this.deleteRunActive = true;
-    this.deleteRunStartCursor = this.readEditorCursorIndex();
+    if (this.inputClient === null) {
+      this.activeDeleteRunText = '';
+      this.deleteRunActive = true;
+      this.deleteRunStartCursor = this.cachedEditorCursorIndex();
+      return;
+    }
+    this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
+      if (!this.editorSessionActive(generation)) {
+        return;
+      }
+      this.activeDeleteRunText = '';
+      this.deleteRunActive = true;
+      this.deleteRunStartCursor = await this.readEditorCursorIndexAsync(client, generation);
+    });
   }
 
   endDeleteRun(): void {
+    if (this.inputClient === null) {
+      this.finishDeleteRun();
+      return;
+    }
+    this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
+      if (!this.editorSessionActive(generation) || !this.deleteRunActive) {
+        return;
+      }
+      this.deleteRunActive = false;
+      const start = this.deleteRunStartCursor >= 0
+        ? this.deleteRunStartCursor
+        : await this.readEditorCursorIndexAsync(client, generation);
+      if (!this.editorSessionActive(generation)) {
+        return;
+      }
+      this.rememberDeletedText(this.activeDeleteRunText,
+        Math.max(0, start - this.activeDeleteRunText.length));
+      this.activeDeleteRunText = '';
+      this.deleteRunStartCursor = -1;
+    });
+  }
+
+  private finishDeleteRun(): void {
     if (!this.deleteRunActive) {
       return;
     }
     this.deleteRunActive = false;
-    const start = this.deleteRunStartCursor >= 0
-      ? this.deleteRunStartCursor
-      : this.readEditorCursorIndex();
+    const start = this.deleteRunStartCursor >= 0 ? this.deleteRunStartCursor : 0;
     this.rememberDeletedText(this.activeDeleteRunText,
       Math.max(0, start - this.activeDeleteRunText.length));
     this.activeDeleteRunText = '';
@@ -1465,31 +1725,50 @@ export class ImeController {
       nativeCancel(this.handle);
       const view = this.readSnapshotView();
       this.applyEditorState('', view, true);
-      const beforeLength = this.readEditorCursorIndex();
-      if (beforeLength > 0) {
-        const beforeText = this.inputClient.getForwardSync(beforeLength);
-        if (beforeText.length > 0) {
-          this.inputClient.deleteForwardSync(beforeText.length);
-          const cursorAfter = Math.max(0, beforeLength - beforeText.length);
-          this.rememberDeletedText(beforeText, cursorAfter);
-          this.selectionBegin = cursorAfter;
-          this.selectionEnd = cursorAfter;
-          this.refreshStatus();
-        }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'clearFromCursor failed: %{public}s', errorText(error as Error));
+      return;
+    }
+    this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
+      const cursor = await this.probeEditorCursorIndex(client, generation);
+      if (!this.editorSessionActive(generation)) {
         return;
       }
-
-      const afterText = this.inputClient.getBackwardSync(CLEAR_AFTER_CURSOR_MAX_CHARS);
-      if (afterText.length > 0) {
-        this.inputClient.deleteBackwardSync(afterText.length);
-        this.rememberDeletedText(afterText, 0);
+      if (cursor > 0) {
+        const removed = this.mirrorDeleteText(cursor, cursor, true);
+        this.fireHostCall(() => client.deleteForward(cursor), 'deleteForward');
+        const restorable = this.restorableMirrorText(removed);
+        if (restorable.length > 0) {
+          this.rememberDeletedText(restorable, 0);
+        }
         this.selectionBegin = 0;
         this.selectionEnd = 0;
         this.refreshStatus();
+        return;
       }
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'clearFromCursor failed: %{public}s', errorText(error as Error));
-    }
+      if (cursor === 0) {
+        const removed = this.mirrorDeleteText(0, CLEAR_AFTER_CURSOR_MAX_CHARS, false);
+        this.fireHostCall(() => client.deleteBackward(CLEAR_AFTER_CURSOR_MAX_CHARS), 'deleteBackward');
+        const restorable = this.restorableMirrorText(removed);
+        if (restorable.length > 0) {
+          this.rememberDeletedText(restorable, 0);
+        }
+        this.selectionBegin = 0;
+        this.selectionEnd = 0;
+        this.refreshStatus();
+        return;
+      }
+      const removed = this.restorableMirrorText(this.editorMirrorText);
+      this.resetEditorMirror();
+      this.fireHostCall(() => client.deleteForward(CLEAR_AFTER_CURSOR_MAX_CHARS), 'deleteForward');
+      this.fireHostCall(() => client.deleteBackward(CLEAR_AFTER_CURSOR_MAX_CHARS), 'deleteBackward');
+      if (removed.length > 0) {
+        this.rememberDeletedText(removed, 0);
+      }
+      this.selectionBegin = 0;
+      this.selectionEnd = 0;
+      this.refreshStatus();
+    });
   }
 
   private clearCompositionFromCursor(): void {
@@ -1576,118 +1855,115 @@ export class ImeController {
     if (this.inputClient === null) {
       return;
     }
-    try {
-      let cursor = this.readEditorCursorIndex();
+    this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
+      let cursor = await this.readEditorCursorIndexAsync(client, generation);
+      if (!this.editorSessionActive(generation)) {
+        return;
+      }
       if (entry.kind === 'insert') {
-        cursor = this.moveEditorCursorTo(entry.position + entry.text.length, cursor);
-        this.inputClient.deleteForwardSync(entry.text.length);
+        cursor = this.moveEditorCursorTo(client, entry.position + entry.text.length, cursor);
+        this.fireHostCall(() => client.deleteForward(entry.text.length), 'undo deleteForward');
+        this.mirrorDeleteText(entry.position + entry.text.length, entry.text.length, true);
         cursor = entry.position;
       } else if (entry.kind === 'delete') {
-        cursor = this.moveEditorCursorTo(entry.position, cursor);
-        this.inputClient.insertTextSync(entry.text);
+        cursor = this.moveEditorCursorTo(client, entry.position, cursor);
+        this.fireHostCall(() => client.insertText(entry.text), 'undo insertText');
+        this.mirrorInsertText(entry.position, entry.text);
         cursor = entry.position + entry.text.length;
       } else if (entry.kind === 'replace') {
         if (entry.replacement.length > 0) {
-          cursor = this.moveEditorCursorTo(entry.position + entry.replacement.length, cursor);
-          this.inputClient.deleteForwardSync(entry.replacement.length);
+          cursor = this.moveEditorCursorTo(client, entry.position + entry.replacement.length, cursor);
+          this.fireHostCall(() => client.deleteForward(entry.replacement.length), 'undo deleteForward');
+          this.mirrorDeleteText(entry.position + entry.replacement.length, entry.replacement.length, true);
           cursor = entry.position;
         }
         if (entry.text.length > 0) {
-          cursor = this.moveEditorCursorTo(entry.position, cursor);
-          this.inputClient.insertTextSync(entry.text);
+          cursor = this.moveEditorCursorTo(client, entry.position, cursor);
+          this.fireHostCall(() => client.insertText(entry.text), 'undo insertText');
+          this.mirrorInsertText(entry.position, entry.text);
           cursor = entry.position + entry.text.length;
         }
       }
       this.selectionBegin = cursor;
       this.selectionEnd = cursor;
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'undo input failed: %{public}s', errorText(error as Error));
-    }
+    });
   }
 
   private applyRedoEntry(entry: UndoEntry): void {
     if (this.inputClient === null) {
       return;
     }
-    try {
-      let cursor = this.readEditorCursorIndex();
+    this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
+      let cursor = await this.readEditorCursorIndexAsync(client, generation);
+      if (!this.editorSessionActive(generation)) {
+        return;
+      }
       if (entry.kind === 'insert') {
-        cursor = this.moveEditorCursorTo(entry.position, cursor);
-        this.inputClient.insertTextSync(entry.text);
+        cursor = this.moveEditorCursorTo(client, entry.position, cursor);
+        this.fireHostCall(() => client.insertText(entry.text), 'redo insertText');
+        this.mirrorInsertText(entry.position, entry.text);
         cursor = entry.position + entry.text.length;
       } else if (entry.kind === 'delete') {
-        cursor = this.moveEditorCursorTo(entry.position + entry.text.length, cursor);
-        this.inputClient.deleteForwardSync(entry.text.length);
+        cursor = this.moveEditorCursorTo(client, entry.position + entry.text.length, cursor);
+        this.fireHostCall(() => client.deleteForward(entry.text.length), 'redo deleteForward');
+        this.mirrorDeleteText(entry.position + entry.text.length, entry.text.length, true);
         cursor = entry.position;
       } else if (entry.kind === 'replace') {
         if (entry.text.length > 0) {
-          cursor = this.moveEditorCursorTo(entry.position + entry.text.length, cursor);
-          this.inputClient.deleteForwardSync(entry.text.length);
+          cursor = this.moveEditorCursorTo(client, entry.position + entry.text.length, cursor);
+          this.fireHostCall(() => client.deleteForward(entry.text.length), 'redo deleteForward');
+          this.mirrorDeleteText(entry.position + entry.text.length, entry.text.length, true);
           cursor = entry.position;
         }
         if (entry.replacement.length > 0) {
-          cursor = this.moveEditorCursorTo(entry.position, cursor);
-          this.inputClient.insertTextSync(entry.replacement);
+          cursor = this.moveEditorCursorTo(client, entry.position, cursor);
+          this.fireHostCall(() => client.insertText(entry.replacement), 'redo insertText');
+          this.mirrorInsertText(entry.position, entry.replacement);
           cursor = entry.position + entry.replacement.length;
         }
       }
       this.selectionBegin = cursor;
       this.selectionEnd = cursor;
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'redo input failed: %{public}s', errorText(error as Error));
+    });
+  }
+
+  private dispatchCursorMoveSteps(
+    client: inputMethodEngine.InputClient,
+    direction: number,
+    steps: number
+  ): void {
+    for (let step = 0; step < steps; step++) {
+      this.fireHostCall(() => client.moveCursor(direction), 'moveCursor');
     }
   }
 
-  private moveEditorCursorTo(position: number, from: number = -1): number {
-    if (this.inputClient === null) {
-      return Math.max(0, from);
-    }
-    try {
-      const current = from >= 0 ? from : this.readEditorCursorIndex();
-      const delta = position - current;
-      const direction = delta > 0 ? 4 : 3;
-      const steps = Math.min(Math.abs(delta), 4096);
-      for (let step = 0; step < steps; step++) {
-        this.inputClient.moveCursorSync(direction);
-      }
+  private moveEditorCursorTo(
+    client: inputMethodEngine.InputClient,
+    position: number,
+    from: number
+  ): number {
+    const current = from >= 0 ? from : 0;
+    const delta = position - current;
+    if (delta === 0) {
       return position;
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'move editor cursor failed: %{public}s', errorText(error as Error));
-      return from >= 0 ? from : 0;
     }
+    const direction = delta > 0 ? 4 : 3;
+    const steps = Math.min(Math.abs(delta), 4096);
+    this.dispatchCursorMoveSteps(client, direction, steps);
+    return position;
   }
 
-  private readEditorCursorIndex(): number {
-    if (this.selectionBegin >= 0 && this.selectionBegin === this.selectionEnd) {
-      return this.selectionBegin;
-    }
-    if (this.inputClient === null) {
-      return 0;
-    }
-    try {
-      return Math.max(0, this.inputClient.getTextIndexAtCursorSync());
-    } catch (_error) {
-      return 0;
-    }
-  }
-
-  private sendExtendAction(action: inputMethodEngine.ExtendAction, onSuccess?: () => void): boolean {
+  private sendExtendAction(action: inputMethodEngine.ExtendAction): boolean {
     if (this.inputClient === null || this.localTarget !== null) {
       return false;
     }
-    try {
-      this.inputClient.sendExtendAction(action).then(() => {
-        if (onSuccess !== undefined) {
-          onSuccess();
-        }
-      }).catch((error: Error) => {
-        hilog.warn(DOMAIN, TAG, 'sendExtendAction failed: %{public}s', errorText(error));
-      });
-      return true;
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'sendExtendAction failed: %{public}s', errorText(error as Error));
-      return false;
-    }
+    this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
+      if (!this.editorSessionActive(generation)) {
+        return;
+      }
+      this.fireHostCall(() => client.sendExtendAction(action), 'sendExtendAction');
+    });
+    return true;
   }
 
   private selectionBounds(): number[] {
@@ -1699,28 +1975,53 @@ export class ImeController {
     return begin === end ? [] : [begin, end];
   }
 
-  private readSelectedText(begin: number, end: number): string {
-    if (this.inputClient === null || end <= begin) {
+  private async readSelectedTextAsync(
+    client: inputMethodEngine.InputClient,
+    generation: number,
+    begin: number,
+    end: number
+  ): Promise<string> {
+    if (end <= begin) {
       return '';
     }
     try {
       const cursors: number[] = [this.selectionEnd, this.selectionBegin];
-      try {
-        cursors.push(this.inputClient.getTextIndexAtCursorSync());
-      } catch (_error) {
-        // Fall back to the selection endpoints when the cursor index is unavailable.
+      if (this.cachedEditorCursorIndex() < 0) {
+        const current = await this.hostCallWithTimeout<number>(
+          () => client.getTextIndexAtCursor(),
+          -1,
+          'getTextIndexAtCursor'
+        );
+        if (!this.editorSessionActive(generation)) {
+          return '';
+        }
+        if (current >= 0) {
+          cursors.push(Math.max(0, current));
+        }
       }
       for (let index = 0; index < cursors.length; index++) {
         const cursor = cursors[index];
         if (cursor === end) {
-          return this.inputClient.getForwardSync(end - begin);
+          const text = await this.hostCallWithTimeout<string>(
+            () => client.getForward(end - begin),
+            '',
+            'getForward'
+          );
+          return this.editorSessionActive(generation) ? text : '';
         }
         if (cursor === begin) {
-          return this.inputClient.getBackwardSync(end - begin);
+          const text = await this.hostCallWithTimeout<string>(
+            () => client.getBackward(end - begin),
+            '',
+            'getBackward'
+          );
+          return this.editorSessionActive(generation) ? text : '';
         }
       }
     } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'read selected text failed: %{public}s', errorText(error as Error));
+      if (this.editorSessionActive(generation)) {
+        hilog.warn(DOMAIN, TAG, 'read selected text failed: %{public}s', errorText(error as Error));
+      }
     }
     return '';
   }
@@ -1738,13 +2039,27 @@ export class ImeController {
       return;
     }
     const bounds = this.selectionBounds();
-    let oldText = '';
-    let position = 0;
-    if (bounds.length === 2) {
-      position = bounds[0];
-      oldText = this.readSelectedText(bounds[0], bounds[1]);
-    }
-    this.sendExtendAction(inputMethodEngine.ExtendAction.CUT, () => {
+    const position = bounds.length === 2 ? bounds[0] : 0;
+    this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
+      let oldText = '';
+      if (bounds.length === 2) {
+        oldText = await this.readSelectedTextAsync(client, generation, bounds[0], bounds[1]);
+        if (!this.editorSessionActive(generation)) {
+          return;
+        }
+      }
+      if (!this.editorSessionActive(generation)) {
+        return;
+      }
+      this.fireHostCall(
+        () => client.sendExtendAction(inputMethodEngine.ExtendAction.CUT),
+        'sendExtendAction cut'
+      );
+      if (bounds.length === 2) {
+        this.mirrorReplaceRange(bounds[0], bounds[1], '');
+        this.selectionBegin = bounds[0];
+        this.selectionEnd = bounds[0];
+      }
       let cutText = oldText;
       if (cutText.length === 0) {
         try {
@@ -1772,19 +2087,37 @@ export class ImeController {
       newText = '';
     }
     const bounds = this.selectionBounds();
-    let position = 0;
-    let oldText = '';
-    if (bounds.length === 2) {
-      position = bounds[0];
-      oldText = this.readSelectedText(bounds[0], bounds[1]);
-    } else {
-      try {
-        position = this.readEditorCursorIndex();
-      } catch (_error) {
-        position = 0;
+    this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
+      let position = 0;
+      let oldText = '';
+      if (bounds.length === 2) {
+        position = bounds[0];
+        oldText = await this.readSelectedTextAsync(client, generation, bounds[0], bounds[1]);
+        if (!this.editorSessionActive(generation)) {
+          return;
+        }
+      } else {
+        position = await this.readEditorCursorIndexAsync(client, generation);
+        if (!this.editorSessionActive(generation)) {
+          return;
+        }
       }
-    }
-    this.sendExtendAction(inputMethodEngine.ExtendAction.PASTE, () => {
+      if (!this.editorSessionActive(generation)) {
+        return;
+      }
+      this.fireHostCall(
+        () => client.sendExtendAction(inputMethodEngine.ExtendAction.PASTE),
+        'sendExtendAction paste'
+      );
+      if (bounds.length === 2) {
+        this.mirrorReplaceRange(bounds[0], bounds[1], newText);
+      } else if (newText.length > 0) {
+        this.mirrorInsertText(position, newText);
+      }
+      if (newText.length > 0) {
+        this.selectionBegin = position + newText.length;
+        this.selectionEnd = position + newText.length;
+      }
       if (newText.length > 0) {
         this.pushUndo({ kind: 'replace', text: oldText, position: position, replacement: newText });
       }
@@ -1817,9 +2150,20 @@ export class ImeController {
       }
       return;
     }
-    const position = this.readEditorCursorIndex();
-    this.sendEnterFunction(inputMethodEngine.ENTER_KEY_TYPE_NEWLINE);
-    this.recordInsertedText('\n', position);
+    this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
+      let position = this.cachedEditorCursorIndex();
+      if (position < 0) {
+        position = await this.readEditorCursorIndexAsync(client, generation);
+      }
+      if (!this.editorSessionActive(generation)) {
+        return;
+      }
+      this.fireHostCall(
+        () => client.sendKeyFunction(inputMethodEngine.ENTER_KEY_TYPE_NEWLINE),
+        'sendKeyFunction'
+      );
+      this.recordInsertedText('\n', position);
+    });
   }
 
   space(): void {
@@ -3647,11 +3991,29 @@ export class ImeController {
     if (this.snapshot.raw.length > 0) {
       this.space();
     }
-    try {
-      this.voiceExpectedCursor = this.inputClient?.getTextIndexAtCursorSync() ?? -1;
-    } catch (_error) {
-      this.voiceExpectedCursor = -1;
-    }
+    this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
+      if (!this.editorSessionActive(generation) || sequence !== this.voiceSequence || this.voice !== voice) {
+        return;
+      }
+      const cached = this.cachedEditorCursorIndex();
+      if (cached >= 0) {
+        this.voiceExpectedCursor = cached;
+        return;
+      }
+      const cursor = await this.hostCallWithTimeout<number>(
+        () => client.getTextIndexAtCursor(),
+        -1,
+        'voice getTextIndexAtCursor'
+      );
+      if (!this.editorSessionActive(generation) || sequence !== this.voiceSequence || this.voice !== voice) {
+        return;
+      }
+      if (cursor >= 0) {
+        this.voiceExpectedCursor = Math.max(0, cursor);
+      } else {
+        this.voiceExpectedCursor = -1;
+      }
+    });
     voice.start(key, hotwords).catch(() => {
       if (sequence !== this.voiceSequence) {
         return;
@@ -3662,23 +4024,56 @@ export class ImeController {
   }
 
   private voiceEditorCursorUnchanged(): boolean {
-    if (!this.voicePreviewInEditor || this.voiceExpectedCursor < 0 || this.inputClient === null) {
+    if (!this.voicePreviewInEditor || this.voiceExpectedCursor < 0) {
       return true;
     }
-    let cursor = -1;
-    try {
-      cursor = this.inputClient.getTextIndexAtCursorSync();
-    } catch (_error) {
-      // 某些编辑框在预览文本更新期间无法读取光标，停止校验以免误取消语音。
-      this.voiceExpectedCursor = -1;
-      return true;
-    }
+    const cursor = this.cachedEditorCursorIndex();
     if (cursor < 0) {
       return true;
     }
     const lower = this.voiceExpectedCursor;
     const upper = lower + Math.max(this.voicePreviewLength, this.voicePreviewMaxLength);
     return cursor >= lower && cursor <= upper;
+  }
+
+  private voiceCheckCursorOnContextChange(): void {
+    if (this.voice === null || !this.voicePreviewInEditor || this.voiceExpectedCursor < 0) {
+      return;
+    }
+    if (!this.voiceEditorCursorUnchanged()) {
+      this.cancelVoiceAfterEditorChange();
+      return;
+    }
+    if (this.cachedEditorCursorIndex() >= 0 || this.inputClient === null) {
+      return;
+    }
+    const client = this.inputClient;
+    const generation = this.editorSessionGeneration;
+    const sequence = this.voiceSequence;
+    this.hostCallWithTimeout<number>(
+      () => client.getTextIndexAtCursor(),
+      -1,
+      'voice cursor read'
+    ).then((index: number) => {
+      if (this.destroyed || sequence !== this.voiceSequence ||
+        generation !== this.editorSessionGeneration || this.voice === null) {
+        return;
+      }
+      const lower = this.voiceExpectedCursor;
+      if (lower < 0) {
+        return;
+      }
+      if (index < 0) {
+        // 某些编辑框在预览文本更新期间无法读取光标，停止校验以免误取消语音。
+        this.voiceExpectedCursor = -1;
+        return;
+      }
+      const cursor = Math.max(0, index);
+      const upper = lower + Math.max(this.voicePreviewLength, this.voicePreviewMaxLength);
+      if (cursor < lower || cursor > upper) {
+        this.cancelVoiceAfterEditorChange();
+      }
+    });
   }
 
   keepVoiceRecording(): boolean {
@@ -3751,11 +4146,12 @@ export class ImeController {
     this.voice = null;
     voice?.cancel();
     if (this.previewActive && this.inputClient !== null) {
-      try {
-        this.inputClient.finishTextPreviewSync();
-      } catch (_error) {
-        // Preserve whatever the editor currently contains.
-      }
+      this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
+        if (!this.editorSessionActive(generation)) {
+          return;
+        }
+        this.fireHostCall(() => client.finishTextPreview(), 'finishTextPreview');
+      });
     }
     this.previewActive = false;
     this.fallbackPreviewLength = 0;
@@ -3978,15 +4374,8 @@ export class ImeController {
     if (vk === 8) {
       if (this.localTarget !== null) {
         this.localTarget.deleteBackward(1);
-      } else if (this.inputClient !== null) {
-        const deleteStart = this.performanceStageStart();
-        try {
-          this.inputClient.deleteForwardSync(1);
-        } catch (error) {
-          hilog.warn(DOMAIN, TAG, 'deleteForwardSync failed: %{public}s', errorText(error as Error));
-        } finally {
-          this.logPerformanceStage('backspace-delete', deleteStart, requestId);
-        }
+      } else {
+        this.deleteBackwardFallback(requestId);
       }
     } else if (vk === 13) {
       if (this.localTarget !== null) {
@@ -3999,6 +4388,43 @@ export class ImeController {
     }
   }
 
+  private deleteBackwardFallback(requestId: number): void {
+    this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
+      if (!this.editorSessionActive(generation)) {
+        return;
+      }
+      const operationStart = this.performanceStageStart();
+      const cursorBefore = this.cachedEditorCursorIndex();
+      if (cursorBefore > 0) {
+        const removed = this.mirrorDeleteText(cursorBefore, 1, true);
+        const deletedText = this.restorableMirrorText(removed);
+        const cursorAfter = Math.max(0, cursorBefore - 1);
+        if (deletedText.length > 0) {
+          if (this.deleteRunActive) {
+            this.activeDeleteRunText = deletedText + this.activeDeleteRunText;
+          } else {
+            this.rememberDeletedText(deletedText, cursorAfter);
+          }
+        }
+        this.selectionBegin = cursorAfter;
+        this.selectionEnd = cursorAfter;
+      } else if (cursorBefore === 0) {
+        this.selectionBegin = 0;
+        this.selectionEnd = 0;
+      } else {
+        this.selectionBegin = -1;
+        this.selectionEnd = -1;
+      }
+      const deleteStart = this.performanceStageStart();
+      this.fireHostCall(() => client.deleteForward(1), 'deleteForward');
+      if (!this.editorSessionActive(generation)) {
+        return;
+      }
+      this.logPerformanceStage('backspace-delete', deleteStart, requestId);
+      this.logPerformanceStage('backspace-total', operationStart, requestId);
+    });
+  }
+
   private sendEnterFunction(
     enterKeyType: number = this.editorAttribute !== null
       ? this.editorAttribute.enterKeyType
@@ -4007,11 +4433,12 @@ export class ImeController {
     if (this.inputClient === null) {
       return;
     }
-    try {
-      this.inputClient.sendKeyFunction(enterKeyType);
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'sendKeyFunction failed: %{public}s', errorText(error as Error));
-    }
+    this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
+      if (!this.editorSessionActive(generation)) {
+        return;
+      }
+      this.fireHostCall(() => client.sendKeyFunction(enterKeyType), 'sendKeyFunction');
+    });
   }
 
   private insertTextDirect(text: string): void {
@@ -4025,36 +4452,17 @@ export class ImeController {
     if (this.inputClient === null) {
       return;
     }
-    try {
-      const position = this.readEditorCursorIndex();
-      this.inputClient.insertTextSync(text);
+    this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
+      let position = this.cachedEditorCursorIndex();
+      if (position < 0) {
+        position = await this.readEditorCursorIndexAsync(client, generation);
+      }
+      if (!this.editorSessionActive(generation)) {
+        return;
+      }
+      this.fireHostCall(() => client.insertText(text), 'insertText');
       this.recordInsertedText(text, position);
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'insertTextSync failed: %{public}s', errorText(error as Error));
-    }
-  }
-
-  private readLastCharacterBeforeCursor(index: number): string {
-    if (this.inputClient === null || index <= 0) {
-      return '';
-    }
-    try {
-      const tail = this.inputClient.getForwardSync(index >= 2 ? 2 : 1);
-      if (tail.length === 0) {
-        return '';
-      }
-      if (tail.length >= 2) {
-        const last = tail.charCodeAt(tail.length - 1);
-        const previous = tail.charCodeAt(tail.length - 2);
-        if (last >= 0xDC00 && last <= 0xDFFF && previous >= 0xD800 && previous <= 0xDBFF) {
-          return tail.substring(tail.length - 2);
-        }
-      }
-      return tail.substring(tail.length - 1);
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'readLastCharacterBeforeCursor failed: %{public}s', errorText(error as Error));
-      return '';
-    }
+    });
   }
 
   private rememberDeletedText(text: string, position: number): void {
@@ -4068,6 +4476,7 @@ export class ImeController {
     if (text.length === 0 || this.inputClient === null || this.localTarget !== null) {
       return;
     }
+    this.mirrorInsertText(position, text);
     this.pushUndo({ kind: 'insert', text: text, position: Math.max(0, position), replacement: '' });
     this.selectionBegin = position + text.length;
     this.selectionEnd = position + text.length;
@@ -4483,116 +4892,167 @@ export class ImeController {
       this.previewStart = -1;
       return;
     }
-    if (commit.length === 0 && nextPreview.length === 0 &&
-      !this.previewActive && this.fallbackPreviewLength === 0) {
-      return;
-    }
-    const editorStart = this.performanceStageStart();
     const requestId = this.activePerformanceRequest?.requestId ?? 0;
-    try {
-      if (this.previewSupported) {
-        this.updatePreviewText(commit, nextPreview);
-      } else {
-        this.updateFallbackText(commit, nextPreview);
+    this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
+      if (!this.editorSessionActive(generation)) {
+        return;
       }
-    } finally {
-      this.logPerformanceStage('editor-update', editorStart, requestId);
-    }
+      if (commit.length === 0 && nextPreview.length === 0 &&
+        !this.previewActive && this.fallbackPreviewLength === 0) {
+        return;
+      }
+      const editorStart = this.performanceStageStart();
+      try {
+        if (this.previewSupported) {
+          await this.updatePreviewText(client, generation, commit, nextPreview);
+        } else {
+          await this.updateFallbackText(client, generation, commit, nextPreview);
+        }
+      } finally {
+        if (this.editorSessionActive(generation)) {
+          this.logPerformanceStage('editor-update', editorStart, requestId);
+        }
+      }
+    });
   }
 
-  private updatePreviewText(commit: string, nextPreview: string): void {
-    if (this.inputClient === null) {
+  private async updatePreviewText(
+    client: inputMethodEngine.InputClient,
+    generation: number,
+    commit: string,
+    nextPreview: string
+  ): Promise<void> {
+    if (!this.editorSessionActive(generation)) {
       return;
+    }
+    if (this.fallbackPreviewLength > 0) {
+      const length = this.fallbackPreviewLength;
+      this.fireHostCall(() => client.deleteForward(length), 'clear fallback preview');
+      this.fallbackPreviewLength = 0;
+      const cached = this.cachedEditorCursorIndex();
+      if (cached >= 0) {
+        this.mirrorDeleteText(cached, length, true);
+        const adjusted = Math.max(0, cached - length);
+        this.selectionBegin = adjusted;
+        this.selectionEnd = adjusted;
+      }
     }
     let canFallbackToNewPreview = commit.length === 0 && !this.previewActive;
-    try {
-      let cursor = this.readEditorCursorIndex();
-      if (commit.length > 0) {
-        if (this.previewActive) {
-          const position = this.previewStart >= 0
-            ? this.previewStart
-            : Math.max(0, cursor - commit.length);
-          this.inputClient.setPreviewTextSync(commit, { start: -1, end: -1 });
-          this.inputClient.finishTextPreviewSync();
-          this.previewActive = false;
-          this.previewStart = -1;
-          this.recordInsertedText(commit, position);
-          cursor = position + commit.length;
-        } else {
-          const position = cursor;
-          this.inputClient.insertTextSync(commit);
-          this.recordInsertedText(commit, position);
-          cursor = position + commit.length;
-        }
-        canFallbackToNewPreview = true;
-      }
-      if (nextPreview.length > 0) {
-        if (!this.previewActive) {
-          this.previewStart = cursor;
-        }
-        this.inputClient.setPreviewTextSync(nextPreview, { start: -1, end: -1 });
-        this.previewActive = true;
-      } else if (this.previewActive) {
-        this.inputClient.setPreviewTextSync('', { start: -1, end: -1 });
-        this.previewActive = false;
-        this.previewStart = -1;
-      }
-      if (!this.previewActive) {
-        this.selectionBegin = cursor;
-        this.selectionEnd = cursor;
-      }
-    } catch (error) {
-      const previewUnsupported = (error as BusinessError).code === 12800011;
-      hilog.warn(DOMAIN, TAG, 'editor preview update failed: %{public}s', errorText(error as Error));
-      if (previewUnsupported) {
-        this.previewSupported = false;
-      }
-      this.previewActive = false;
-      this.previewStart = -1;
-      if (previewUnsupported && canFallbackToNewPreview && nextPreview.length > 0) {
-        this.updateFallbackText('', nextPreview);
-      }
-    }
-  }
-
-  private updateFallbackText(commit: string, nextPreview: string): void {
-    if (this.inputClient === null) {
+    let cursor = await this.readEditorCursorIndexAsync(client, generation);
+    if (!this.editorSessionActive(generation)) {
       return;
     }
-    try {
-      let cursor = this.readEditorCursorIndex();
-      if (this.fallbackPreviewLength > 0) {
-        this.inputClient.deleteForwardSync(this.fallbackPreviewLength);
-        cursor = Math.max(0, cursor - this.fallbackPreviewLength);
-        this.fallbackPreviewLength = 0;
+    if (commit.length > 0) {
+      if (this.previewActive) {
+        const position = this.previewStart >= 0
+          ? this.previewStart
+          : Math.max(0, cursor - commit.length);
+        this.dispatchSetPreviewText(client, generation, commit, '');
+        this.fireHostCall(() => client.finishTextPreview(), 'finishTextPreview');
+        this.previewActive = false;
+        this.previewStart = -1;
+        this.recordInsertedText(commit, position);
+        cursor = position + commit.length;
+      } else {
+        const position = cursor;
+        this.fireHostCall(() => client.insertText(commit), 'insertText');
+        this.recordInsertedText(commit, position);
+        cursor = position + commit.length;
       }
-      if (commit.length > 0) {
-        this.inputClient.insertTextSync(commit);
-        this.recordInsertedText(commit, cursor);
-        cursor += commit.length;
+      canFallbackToNewPreview = true;
+    }
+    if (nextPreview.length > 0) {
+      if (!this.previewActive) {
+        this.previewStart = cursor;
       }
-      if (nextPreview.length > 0 && !this.privateInput) {
-        this.inputClient.insertTextSync(nextPreview);
-        this.fallbackPreviewLength = nextPreview.length;
-        cursor += nextPreview.length;
-      }
+      this.dispatchSetPreviewText(
+        client, generation, nextPreview, canFallbackToNewPreview ? nextPreview : '');
+      this.previewActive = true;
+    } else if (this.previewActive) {
+      this.dispatchSetPreviewText(client, generation, '', '');
+      this.previewActive = false;
+      this.previewStart = -1;
+    }
+    if (!this.previewActive) {
       this.selectionBegin = cursor;
       this.selectionEnd = cursor;
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'fallback edit failed: %{public}s', errorText(error as Error));
-      this.fallbackPreviewLength = 0;
     }
   }
 
-  private cleanupFallbackPreviewOnStop(): void {
-    if (this.inputClient !== null && this.fallbackPreviewLength > 0) {
-      try {
-        this.inputClient.deleteForwardSync(this.fallbackPreviewLength);
-      } catch (error) {
-        hilog.warn(DOMAIN, TAG, 'cleanup fallback failed: %{public}s', errorText(error as Error));
-      }
+  private async updateFallbackText(
+    client: inputMethodEngine.InputClient,
+    generation: number,
+    commit: string,
+    nextPreview: string
+  ): Promise<void> {
+    if (!this.editorSessionActive(generation)) {
+      return;
     }
-    this.fallbackPreviewLength = 0;
+    if (this.previewActive) {
+      this.dispatchSetPreviewText(client, generation, '', '');
+      this.previewActive = false;
+      this.previewStart = -1;
+    }
+    let cursor = await this.readEditorCursorIndexAsync(client, generation);
+    if (!this.editorSessionActive(generation)) {
+      return;
+    }
+    if (this.fallbackPreviewLength > 0) {
+      const length = this.fallbackPreviewLength;
+      this.fireHostCall(() => client.deleteForward(length), 'clear fallback preview');
+      this.mirrorDeleteText(cursor, length, true);
+      cursor = Math.max(0, cursor - length);
+      this.fallbackPreviewLength = 0;
+    }
+    if (commit.length > 0) {
+      this.fireHostCall(() => client.insertText(commit), 'insertText');
+      this.recordInsertedText(commit, cursor);
+      cursor += commit.length;
+    }
+    if (nextPreview.length > 0 && !this.privateInput) {
+      this.fireHostCall(() => client.insertText(nextPreview), 'insert preview');
+      this.mirrorInsertText(cursor, nextPreview);
+      this.fallbackPreviewLength = nextPreview.length;
+      cursor += nextPreview.length;
+    }
+    this.selectionBegin = cursor;
+    this.selectionEnd = cursor;
+  }
+
+  private dispatchSetPreviewText(
+    client: inputMethodEngine.InputClient,
+    generation: number,
+    text: string,
+    fallbackPreview: string
+  ): void {
+    try {
+      client.setPreviewText(text, { start: -1, end: -1 }).catch((error: Error) => {
+        this.handlePreviewHostError(generation, error, fallbackPreview);
+      });
+    } catch (error) {
+      this.handlePreviewHostError(generation, error as Error, fallbackPreview);
+    }
+  }
+
+  private handlePreviewHostError(generation: number, error: Error, fallbackPreview: string): void {
+    if (!this.editorSessionActive(generation)) {
+      return;
+    }
+    const previewUnsupported = (error as BusinessError).code === 12800011;
+    hilog.warn(DOMAIN, TAG, 'editor preview update failed: %{public}s', errorText(error));
+    if (previewUnsupported) {
+      this.previewSupported = false;
+    }
+    this.previewActive = false;
+    this.previewStart = -1;
+    if (previewUnsupported && fallbackPreview.length > 0 && this.inputClient !== null) {
+      this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, activeGeneration: number) => {
+        if (activeGeneration !== generation) {
+          return;
+        }
+        await this.updateFallbackText(client, activeGeneration, '', fallbackPreview);
+      });
+    }
   }
 
   private refreshStatus(): void {
