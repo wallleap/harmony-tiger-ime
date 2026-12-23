@@ -105,6 +105,7 @@ import {
 } from './ImeTypes';
 import { hasClipboardPermission } from './ClipboardPermission';
 import { ClipboardStore } from './ClipboardStore';
+import { openInputMethodSettings } from './InputMethodSettingsGuide';
 import { LearningCommandStore } from './LearningStore';
 import { ModelManager } from './ModelManager';
 import { findScheme, ImeScheme, normalizeSchemeId, schemeName } from './SchemeCatalog';
@@ -1912,11 +1913,14 @@ export class ImeController {
 
   setPanelView(view: string): void {
     if (view !== 'keyboard' && view !== 'candidate' && view !== 'settings' &&
-      view !== 'model' && view !== 'learning' && !this.isSettingsGroupView(view)) {
+      view !== 'model' && view !== 'learning' && view !== 'fullAccessGuide' &&
+      !this.isSettingsGroupView(view)) {
       return;
     }
     if (view !== this.panelView) {
-      if (view === 'settingsLayout') {
+      if (view === 'fullAccessGuide') {
+        this.panelReturnView = this.isManagementView() ? 'settings' : this.basePanelView();
+      } else if (view === 'settingsLayout') {
         this.panelReturnView = this.panelView;
       } else if (view === 'model' || view === 'learning' || view === 'settingsComments') {
         this.panelReturnView = this.isManagementView() ? 'settings' : this.panelView;
@@ -1933,6 +1937,17 @@ export class ImeController {
         hilog.warn(DOMAIN, TAG, 'switch panel view failed: %{public}s', errorText(error));
       });
     }
+  }
+
+  openFullAccessGuide(): void {
+    if (AppStorage.get<boolean>(STORAGE_SECURITY_FULL) === true) {
+      return;
+    }
+    this.setPanelView('fullAccessGuide');
+  }
+
+  async openFullAccessSettings(): Promise<boolean> {
+    return openInputMethodSettings(this.context);
   }
 
   updateKeyboardColorMode(dark: boolean): void {
@@ -2118,6 +2133,14 @@ export class ImeController {
   }
 
   backPanelView(): boolean {
+    if (this.panelView === 'fullAccessGuide') {
+      const returnView = this.panelReturnView === 'keyboard' ||
+        this.panelReturnView === 'candidate' || this.panelReturnView === 'settings'
+        ? this.panelReturnView : this.basePanelView();
+      this.panelReturnView = '';
+      this.setPanelView(returnView);
+      return true;
+    }
     if (this.isSettingsGroupView(this.panelView)) {
       if (this.panelView === 'settingsLayout' && this.panelReturnView.length > 0) {
         this.setPanelView(this.panelReturnView);
@@ -3109,6 +3132,13 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_SECURITY_FULL, fullAccess);
     this.modelManager.setFullAccess(fullAccess);
     if (fullAccess) {
+      if (this.panelView === 'fullAccessGuide') {
+        const returnView = this.panelReturnView === 'keyboard' ||
+          this.panelReturnView === 'candidate' || this.panelReturnView === 'settings'
+          ? this.panelReturnView : this.basePanelView();
+        this.panelReturnView = '';
+        this.setPanelView(returnView);
+      }
       this.updateCandidateVisibility();
     } else {
       this.cancelVoice();
@@ -3367,9 +3397,13 @@ export class ImeController {
       return;
     }
     if (this.voice !== null || this.inputClient === null || this.privateInput ||
-      this.localTarget !== null ||
-      AppStorage.get<boolean>(STORAGE_SECURITY_FULL) !== true) {
+      this.localTarget !== null) {
       AppStorage.setOrCreate(STORAGE_VOICE_STATE, '当前输入框无法使用语音');
+      return;
+    }
+    if (AppStorage.get<boolean>(STORAGE_SECURITY_FULL) !== true) {
+      AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
+      this.openFullAccessGuide();
       return;
     }
     this.voiceHoldActive = true;
@@ -4589,7 +4623,8 @@ export class ImeController {
 
   private isManagementView(): boolean {
     return this.panelView === 'settings' || this.panelView === 'model' ||
-      this.panelView === 'learning' || this.isSettingsGroupView(this.panelView);
+      this.panelView === 'learning' || this.panelView === 'fullAccessGuide' ||
+      this.isSettingsGroupView(this.panelView);
   }
 
   private resolveImmersiveMode(): inputMethodEngine.ImmersiveMode {

@@ -1,4 +1,5 @@
 import { common, Want } from '@kit.AbilityKit';
+import { InputMethodExtensionContext } from '@kit.IMEKit';
 import { deviceInfo, settings } from '@kit.BasicServicesKit';
 
 export function inputMethodSettingPath(): string {
@@ -7,7 +8,8 @@ export function inputMethodSettingPath(): string {
     : '设置 > 系统 > 输入法 > 寅虎输入法 > 完整体验模式';
 }
 
-export async function openInputMethodSettings(context: common.UIAbilityContext): Promise<boolean> {
+export async function openInputMethodSettings(
+  context: common.UIAbilityContext | InputMethodExtensionContext): Promise<boolean> {
   const isPcDevice = deviceInfo.deviceType === '2in1';
   if (deviceInfo.sdkApiVersion >= 23 && !isPcDevice) {
     try {

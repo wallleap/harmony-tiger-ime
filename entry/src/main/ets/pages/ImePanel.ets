@@ -3,6 +3,7 @@ import { mediaquery } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { vibrator } from '@kit.SensorServiceKit';
 import { preferences } from '@kit.ArkData';
+import { FullAccessGuide } from '../components/FullAccessGuide';
 import { SchemeGrid } from '../components/SchemeGrid';
 import {
   EMPTY_KEYBOARD_INSETS, getImeController, ImeController, KeyboardPanelInsets, LocalTextTarget,
@@ -1985,7 +1986,8 @@ struct ImePanel {
   }
 
   private isManagementView(): boolean {
-    return this.panelView === 'settings' || this.isSettingsDetailView(this.panelView);
+    return this.panelView === 'settings' || this.panelView === 'fullAccessGuide' ||
+      this.isSettingsDetailView(this.panelView);
   }
 
   private isSettingsDetailView(view: string): boolean {
@@ -3066,11 +3068,8 @@ struct ImePanel {
       this.model.state === 'verifying';
   }
 
-  private modelPrimaryEnabled(): boolean {
-    if (this.model.state === 'ready' || this.model.state === 'verifying') {
-      return true;
-    }
-    return this.securityFull;
+  private modelNeedsFullAccess(): boolean {
+    return !this.securityFull && this.model.state !== 'ready' && this.model.state !== 'verifying';
   }
 
   private modelDeleteAvailable(): boolean {
@@ -3106,9 +3105,6 @@ struct ImePanel {
   }
 
   private modelPrimaryBackground(): Resource {
-    if (!this.modelPrimaryEnabled()) {
-      return $r('app.color.bg_disabled');
-    }
     if (this.modelJustReady) {
       return $r('app.color.success_primary');
     }
@@ -3119,9 +3115,6 @@ struct ImePanel {
   }
 
   private modelPrimaryTextColor(): Resource {
-    if (!this.modelPrimaryEnabled()) {
-      return $r('app.color.text_disabled');
-    }
     if (this.modelProgressMode()) {
       return $r('app.color.brand_primary');
     }
@@ -3129,13 +3122,15 @@ struct ImePanel {
   }
 
   private onModelPrimaryTap(): void {
-    if (this.modelJustReady || !this.modelPrimaryEnabled()) {
+    if (this.modelJustReady || this.model.state === 'verifying') {
+      return;
+    }
+    if (this.modelNeedsFullAccess()) {
+      this.controller()?.openFullAccessGuide();
       return;
     }
     if (this.model.state === 'downloading') {
       this.pauseDownload();
-    } else if (this.model.state === 'verifying') {
-      return;
     } else if (this.model.state === 'ready') {
       this.verifyModel();
     } else {
@@ -4685,6 +4680,8 @@ struct ImePanel {
         } else {
           this.LoadingView()
         }
+      } else if (this.panelView === 'fullAccessGuide') {
+        this.FullAccessGuideView()
       } else if (this.voiceKeyGuideVisible) {
         this.VoiceKeyGuideView()
       } else if (this.voiceKeyEditing) {
@@ -5002,6 +4999,19 @@ struct ImePanel {
     .height('100%')
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  FullAccessGuideView() {
+    FullAccessGuide({
+      onOpenSettings: (): Promise<boolean> => {
+        const controller = this.controller();
+        return controller === null ? Promise.resolve(false) : controller.openFullAccessSettings();
+      },
+      onClose: (): void => {
+        this.controller()?.backPanelView();
+      }
+    })
   }
 
   @Builder
