@@ -1,6 +1,7 @@
 #include "napi/native_api.h"
 #include "ime_bridge.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -206,9 +207,9 @@ napi_value getArg(napi_env env, napi_callback_info info, std::size_t index, std:
     return args[index];
 }
 
-std::vector<napi_value> getArgs(napi_env env, napi_callback_info info, std::size_t expected) {
+std::array<napi_value, 5> getArgs(napi_env env, napi_callback_info info, std::size_t expected) {
+    std::array<napi_value, 5> args{};
     std::size_t argc = expected;
-    std::vector<napi_value> args(expected, nullptr);
     if (napi_get_cb_info(env, info, &argc, args.data(), nullptr, nullptr) != napi_ok) {
         throw std::runtime_error("cannot read native arguments");
     }

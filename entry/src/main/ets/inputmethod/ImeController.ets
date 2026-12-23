@@ -95,6 +95,7 @@ import {
   STORAGE_SETTINGS,
   STORAGE_SHIFT_LOCKED,
   STORAGE_SNAPSHOT,
+  STORAGE_CHINESE,
   STORAGE_SOFT_SHIFT,
   STORAGE_STATUS,
   STORAGE_TEMPORARY_SOFT_KEYBOARD,
@@ -293,6 +294,11 @@ function toSnapshotView(data: NativeSnapshotData, previous: SnapshotView | null)
   const reusable = previous !== null && data.version !== 0 && data.version === previous.version &&
     data.raw === previous.raw && data.mode === previous.mode;
   const prior = previous as SnapshotView;
+  const allCandidates = reusable ? prior.allCandidates : toCandidateViews(data.allCandidates);
+  const candidates = reusable ? prior.candidates :
+    (data.page === 0 && data.candidates.length <= allCandidates.length
+      ? allCandidates.slice(0, data.candidates.length)
+      : toCandidateViews(data.candidates));
   return {
     chinese: data.chinese,
     mode: data.mode,
@@ -306,8 +312,8 @@ function toSnapshotView(data: NativeSnapshotData, previous: SnapshotView | null)
     compositionCursor: data.raw.length,
     compositionGroups: reusable ? prior.compositionGroups :
       (data.compositionGroups === undefined ? [] : data.compositionGroups.slice()),
-    candidates: reusable ? prior.candidates : toCandidateViews(data.candidates),
-    allCandidates: reusable ? prior.allCandidates : toCandidateViews(data.allCandidates)
+    candidates: candidates,
+    allCandidates: allCandidates
   };
 }
 
@@ -1021,6 +1027,7 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_READY, false);
     AppStorage.setOrCreate(STORAGE_INIT_ERROR, '');
     AppStorage.setOrCreate(STORAGE_SNAPSHOT, EMPTY_SNAPSHOT);
+    AppStorage.setOrCreate(STORAGE_CHINESE, EMPTY_SNAPSHOT.chinese);
     AppStorage.setOrCreate(STORAGE_STATUS, DEFAULT_STATUS_VIEW);
     AppStorage.setOrCreate(STORAGE_MODEL, DEFAULT_MODEL_VIEW);
     AppStorage.setOrCreate(STORAGE_SECURITY_FULL, false);
@@ -4247,6 +4254,12 @@ export class ImeController {
     };
     try {
       const outcome = this.runNativeKey(input);
+      if (!outcome.handled && outcome.commit.length === 0 &&
+        !outcome.cancelComposition && !outcome.awaitSentenceDecode && !outcome.openAddWord &&
+        this.queuedNativeActions.length === 0 && this.activePerformanceRequest === null &&
+        !(!down && this.physicalKeyUpChangesSnapshot(vk))) {
+        return false;
+      }
       const view = this.readSnapshotView();
       const commit = outcome.handled ? outcome.commit : '';
       this.applyEditorState(commit, view, true);
@@ -4255,6 +4268,10 @@ export class ImeController {
       hilog.warn(DOMAIN, TAG, 'physical key failed: %{public}s', errorText(error as Error));
       return false;
     }
+  }
+
+  private physicalKeyUpChangesSnapshot(vk: number): boolean {
+    return vk === 16 || vk === 160 || vk === 161 || vk === 222;
   }
 
   private pressMappedKey(
@@ -4523,13 +4540,11 @@ export class ImeController {
       return 0;
     }
     try {
-      if (nativeSentenceDecodePending(this.handle)) {
-        const sequence = nativeRequestSentenceDecode(this.handle);
-        if (sequence > 0) {
-          this.latestDecodeRequestSequence = sequence;
-        }
-        return sequence;
+      const sequence = nativeRequestSentenceDecode(this.handle);
+      if (sequence > 0) {
+        this.latestDecodeRequestSequence = sequence;
       }
+      return sequence;
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'request sentence decode failed: %{public}s', errorText(error as Error));
     }
@@ -4632,9 +4647,6 @@ export class ImeController {
       }
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'decode completion failed: %{public}s', errorText(error as Error));
-    }
-    if (sequence > 0) {
-      this.updateCandidateVisibility();
     }
   }
 
@@ -4764,16 +4776,37 @@ export class ImeController {
       version: view.version,
       sentenceDecodePending: view.sentenceDecodePending,
       compositionCursor: this.compositionCursor,
-      compositionGroups: view.compositionGroups.slice(),
+      compositionGroups: view.compositionGroups,
       candidates: view.candidates,
       allCandidates: view.allCandidates
     };
-    this.snapshot = published;
-    AppStorage.setOrCreate(STORAGE_SNAPSHOT, published);
+    const previous = this.snapshot;
+    const unchanged = previous.chinese === published.chinese &&
+      previous.mode === published.mode &&
+      previous.raw === published.raw &&
+      previous.surface === published.surface &&
+      previous.page === published.page &&
+      previous.total === published.total &&
+      previous.selectedCandidate === published.selectedCandidate &&
+      previous.version === published.version &&
+      previous.sentenceDecodePending === published.sentenceDecodePending &&
+      previous.compositionCursor === published.compositionCursor &&
+      previous.compositionGroups === published.compositionGroups &&
+      previous.candidates === published.candidates &&
+      previous.allCandidates === published.allCandidates;
+    if (!unchanged) {
+      this.snapshot = published;
+      AppStorage.setOrCreate(STORAGE_SNAPSHOT, published);
+      if (previous.chinese !== published.chinese) {
+        AppStorage.setOrCreate(STORAGE_CHINESE, published.chinese);
+      }
+    } else if (performance !== null) {
+      this.publishedPerformanceRequest = null;
+    }
     if (performance !== null) {
       this.logPerformanceMetrics(performance, elapsedMicros(publishStart), published);
     }
-    if (this.hasPhysicalKeyboard) {
+    if (!unchanged && this.hasPhysicalKeyboard) {
       this.updateCandidateVisibility();
       this.ensureFloatingToolbarVisible(false);
     }

@@ -74,6 +74,7 @@ struct Session {
     std::unique_ptr<tiger::Engine> engine;
     std::unique_ptr<tiger::SentenceDecoder> queryDecoder;
     std::shared_ptr<tiger::SentenceDecoder> decoder;
+    tiger::SentencePathQueries queries;
 
     std::uint64_t sentenceResources = 1;
     std::uint64_t decoderResources = 0;
@@ -614,6 +615,7 @@ std::intptr_t createSession(
             sentenceDecoderOptions(),
             session->supplement,
             session->lexicalPrior);
+        session->queries = makeQueries(session->queryDecoder.get());
     }
 
     std::lock_guard<std::mutex> lock(sessionsMutex);
@@ -667,8 +669,7 @@ KeyOutcome processKey(std::intptr_t handle, const KeyInput& input) {
     event.extended = input.extended;
 
     const auto engineStart = trace ? PerfClock::now() : PerfClock::time_point{};
-    const auto queries = makeQueries(session->queryDecoder.get());
-    const auto result = session->engine->process(event, queries);
+    const auto result = session->engine->process(event, session->queries);
     if (trace) {
         addMicros(session->performance.keyEngineMicros, engineStart);
     }
@@ -697,8 +698,7 @@ KeyOutcome processLetterGroup(std::intptr_t handle, const std::u16string& letter
         throw std::runtime_error("IME engine is not initialized");
     }
     const auto engineStart = trace ? PerfClock::now() : PerfClock::time_point{};
-    const auto queries = makeQueries(session->queryDecoder.get());
-    const auto result = session->engine->pressLetterGroup(letters, queries);
+    const auto result = session->engine->pressLetterGroup(letters, session->queries);
     if (trace) {
         addMicros(session->performance.keyEngineMicros, engineStart);
     }
@@ -961,7 +961,7 @@ SnapshotData snapshot(std::intptr_t handle) {
     if (!session->engine) {
         throw std::runtime_error("IME engine is not initialized");
     }
-    const auto source = session->engine->snapshot();
+    auto source = session->engine->snapshot();
     if (trace) {
         addMicros(session->performance.snapshotEngineMicros, engineStart);
     }
@@ -969,21 +969,27 @@ SnapshotData snapshot(std::intptr_t handle) {
     SnapshotData data;
     data.chinese = source.chinese;
     data.mode = static_cast<int>(source.mode);
-    data.raw = source.raw;
-    data.surface = source.surface;
+    data.raw = std::move(source.raw);
+    data.surface = std::move(source.surface);
     data.page = source.page;
     data.total = source.total;
     data.selectedCandidate = source.selectedCandidate;
     data.version = source.version;
     data.sentenceDecodePending = session->engine->sentenceDecodePending();
-    data.compositionGroups = source.compositionGroups;
+    data.compositionGroups = std::move(source.compositionGroups);
     data.candidates.reserve(source.candidates.size());
-    for (const auto& candidate : source.candidates) {
-        data.candidates.push_back({candidate.display, candidate.commit, candidate.annotation});
+    for (auto& candidate : source.candidates) {
+        data.candidates.push_back({
+            std::move(candidate.display),
+            std::move(candidate.commit),
+            std::move(candidate.annotation)});
     }
     data.allCandidates.reserve(source.allCandidates.size());
-    for (const auto& candidate : source.allCandidates) {
-        data.allCandidates.push_back({candidate.display, candidate.commit, candidate.annotation});
+    for (auto& candidate : source.allCandidates) {
+        data.allCandidates.push_back({
+            std::move(candidate.display),
+            std::move(candidate.commit),
+            std::move(candidate.annotation)});
     }
     if (trace) {
         addMicros(session->performance.snapshotConvertMicros, convertStart);

@@ -55,6 +55,7 @@ import {
   STORAGE_CLIPBOARD_ITEMS,
   STORAGE_CLIPBOARD_PERMISSION_GRANTED,
   STORAGE_CLIPBOARD_PERMISSION_REQUESTING,
+  STORAGE_CHINESE,
   STORAGE_ENTER_ACTION_LABEL,
   STORAGE_FLOATING_CANDIDATES_EXPANDED,
   STORAGE_FLOATING_TOOL_REQUEST,
@@ -1226,6 +1227,7 @@ struct VoiceWaveBars {
 class CandidateListDataSource implements IDataSource {
   private listeners: DataChangeListener[] = [];
   private items: CandidateView[] = [];
+  private selected: number = -1;
 
   totalCount(): number {
     return this.items.length;
@@ -1248,8 +1250,12 @@ class CandidateListDataSource implements IDataSource {
     }
   }
 
-  setItems(items: CandidateView[]): void {
+  setItems(items: CandidateView[], selected: number): void {
+    if (this.items === items && this.selected === selected) {
+      return;
+    }
     this.items = items;
+    this.selected = selected;
     for (let index = 0; index < this.listeners.length; index++) {
       this.listeners[index].onDataReloaded();
     }
@@ -1260,6 +1266,7 @@ class CandidateListDataSource implements IDataSource {
 @Component
 struct ImePanel {
   @StorageLink('imeSnapshot') @Watch('onCandidateSnapshotChanged') snapshot: SnapshotView = EMPTY_SNAPSHOT;
+  @StorageLink(STORAGE_CHINESE) chinese: boolean = true;
   @StorageLink('imeSettings') settings: ImeSettings = cloneSettings(DEFAULT_SETTINGS);
   @StorageLink(STORAGE_KEYBOARD_LAYOUT) keyboardLayout: number = 26;
   @StorageLink(STORAGE_TOOLBAR_SHORTCUT_IDS) toolbarShortcutIds: string[] = DEFAULT_TOOLBAR_SHORTCUT_IDS.slice();
@@ -1400,6 +1407,9 @@ struct ImePanel {
   private readonly symbolPanelRowsCache: Map<number, string[][]> = new Map<number, string[][]>();
   private candidateSwipeStart?: CandidateSwipeStart;
   private candidatePageGestureHandled: boolean = false;
+  private annotationCacheMode: number = -1;
+  private annotationCacheSettings: ImeSettings | null = null;
+  private readonly annotationCache: Map<string, string> = new Map<string, string>();
   private panelCursorTouchStartX: number = 0;
   private panelCursorTouchStartY: number = 0;
   private panelCursorTouchStartTime: number = 0;
@@ -2074,8 +2084,10 @@ struct ImePanel {
   }
 
   onCandidateSnapshotChanged(): void {
-    this.nineKeyQuickSymbolsVisible = false;
-    this.candidateListSource.setItems(this.snapshot.allCandidates);
+    if (this.nineKeyQuickSymbolsVisible) {
+      this.nineKeyQuickSymbolsVisible = false;
+    }
+    this.candidateListSource.setItems(this.snapshot.allCandidates, this.snapshot.selectedCandidate);
     this.refreshPhraseCandidates();
     const controller = this.controller();
     if (controller !== null) {
@@ -2262,7 +2274,25 @@ struct ImePanel {
         }
       }
     }
+    if (this.samePhraseCandidates(matches)) {
+      return;
+    }
     this.phraseCandidates = matches;
+  }
+
+  private samePhraseCandidates(matches: PhraseItemView[]): boolean {
+    const current = this.phraseCandidates;
+    if (current.length !== matches.length) {
+      return false;
+    }
+    for (let index = 0; index < current.length; index++) {
+      if (current[index].id !== matches[index].id ||
+        current[index].text !== matches[index].text ||
+        current[index].code !== matches[index].code) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private hasCandidateContent(): boolean {
@@ -3252,7 +3282,7 @@ struct ImePanel {
   }
 
   private activeKeyboardLayout(): number {
-    if (!this.snapshot.chinese || this.softShift || this.shiftLocked) {
+    if (!this.chinese || this.softShift || this.shiftLocked) {
       return 26;
     }
     return this.keyboardLayout;
@@ -3426,7 +3456,7 @@ struct ImePanel {
 
   private letterSwipeUpPreview(letter: string): string {
     const upper = letter.toUpperCase();
-    if (this.snapshot.chinese) {
+    if (this.chinese) {
       if (upper === 'Z') {
         return '临时拼音';
       }
@@ -3579,14 +3609,14 @@ struct ImePanel {
   private pressComma(): void {
     const controller = this.controller();
     if (controller !== null) {
-      controller.pressPunctuation(this.snapshot.chinese ? '，' : ',');
+      controller.pressPunctuation(this.chinese ? '，' : ',');
     }
   }
 
   private pressPeriod(): void {
     const controller = this.controller();
     if (controller !== null) {
-      controller.pressPunctuation(this.snapshot.chinese ? '。' : '.');
+      controller.pressPunctuation(this.chinese ? '。' : '.');
     }
   }
 
@@ -3885,24 +3915,41 @@ struct ImePanel {
     if (item.annotation.length === 0) {
       return '';
     }
+    if (this.annotationCacheMode !== this.snapshot.mode ||
+      this.annotationCacheSettings !== this.settings) {
+      this.annotationCache.clear();
+      this.annotationCacheMode = this.snapshot.mode;
+      this.annotationCacheSettings = this.settings;
+    }
+    const cached = this.annotationCache.get(item.annotation);
+    if (cached !== undefined) {
+      return cached;
+    }
     const scheme = findScheme(this.settings.schemeId);
     const parts: CommentPart[] = parseAnnotationParts(
       item.annotation,
       this.snapshot.mode,
       scheme.hasSplit
     );
+    let result = '';
     if (this.snapshot.mode === TEMPORARY_PINYIN_MODE) {
-      return composeAnnotationParts(
+      result = composeAnnotationParts(
         parts,
         normalizeCommentOrder(this.settings.tempCommentOrder),
         this.enabledTempCommentIds()
       );
+    } else {
+      result = composeAnnotationParts(
+        parts,
+        normalizeNormalCommentOrder(this.settings.commentOrder),
+        this.enabledCommentIds()
+      );
     }
-    return composeAnnotationParts(
-      parts,
-      normalizeNormalCommentOrder(this.settings.commentOrder),
-      this.enabledCommentIds()
-    );
+    if (this.annotationCache.size >= 512) {
+      this.annotationCache.clear();
+    }
+    this.annotationCache.set(item.annotation, result);
+    return result;
   }
 
   private beginCommentDrag(group: string, index: number): void {
@@ -7236,7 +7283,7 @@ struct ImePanel {
   @Builder
   LetterKey(letter: string) {
     KeyCap({
-      label: !this.snapshot.chinese && !this.softShift ? letter.toLowerCase() : letter,
+      label: !this.chinese && !this.softShift ? letter.toLowerCase() : letter,
       longPressPreviewEnabled: true,
       swipeUpEnabled: this.settings.keySwipeUpEnabled,
       swipeDownEnabled: this.settings.keySwipeDownEnabled && this.letterSwipeDownHint(letter).length > 0,
@@ -7685,11 +7732,11 @@ struct ImePanel {
         }).layoutWeight(1.2)
         if (this.activeKeyboardLayout() !== 9) {
           KeyCap({
-            label: this.snapshot.chinese ? '，' : ',',
-            labelOffsetX: this.snapshot.chinese ? CHINESE_COMMA_LABEL_OFFSET : 0,
+            label: this.chinese ? '，' : ',',
+            labelOffsetX: this.chinese ? CHINESE_COMMA_LABEL_OFFSET : 0,
             secondaryLabel: '!',
             swipeUpEnabled: true,
-            swipeUpPreview: this.snapshot.chinese ? '！' : '!',
+            swipeUpPreview: this.chinese ? '！' : '!',
             longPressPreviewEnabled: true,
             onTap: () => {
               this.pressComma();
@@ -7723,11 +7770,11 @@ struct ImePanel {
         }).layoutWeight(this.activeKeyboardLayout() === 9 ? 5 : 3)
         if (this.activeKeyboardLayout() !== 9) {
           KeyCap({
-            label: this.snapshot.chinese ? '。' : '.',
-            labelOffsetX: this.snapshot.chinese ? CHINESE_PERIOD_LABEL_OFFSET : 0,
+            label: this.chinese ? '。' : '.',
+            labelOffsetX: this.chinese ? CHINESE_PERIOD_LABEL_OFFSET : 0,
             secondaryLabel: '?',
             swipeUpEnabled: true,
-            swipeUpPreview: this.snapshot.chinese ? '？' : '?',
+            swipeUpPreview: this.chinese ? '？' : '?',
             longPressPreviewEnabled: true,
             onTap: () => {
               this.pressPeriod();
@@ -7741,9 +7788,9 @@ struct ImePanel {
           }).layoutWeight(1)
         }
         KeyCap({
-          label: this.snapshot.chinese ? '切换中英文，当前中文' : '切换中英文，当前英文',
+          label: this.chinese ? '切换中英文，当前中文' : '切换中英文，当前英文',
           languageToggle: true,
-          active: this.snapshot.chinese,
+          active: this.chinese,
           muted: true,
           onTap: () => {
             const controller = this.controller();
@@ -8159,13 +8206,13 @@ struct ImePanel {
           }
         }).width(BOTTOM_EDGE_KEY_WIDTH)
         KeyCap({
-          label: this.snapshot.chinese ? '，' : ',',
-          labelOffsetX: this.snapshot.chinese ? SYMBOL_CHINESE_COMMA_LABEL_OFFSET : 0,
+          label: this.chinese ? '，' : ',',
+          labelOffsetX: this.chinese ? SYMBOL_CHINESE_COMMA_LABEL_OFFSET : 0,
           fontSize: SYMBOL_KEY_FONT_SIZE,
           onTap: () => {
             const controller = this.controller();
             if (controller !== null) {
-              controller.insertSymbol(this.snapshot.chinese ? '，' : ',');
+              controller.insertSymbol(this.chinese ? '，' : ',');
             }
           }
         }).layoutWeight(1)
@@ -8189,13 +8236,13 @@ struct ImePanel {
           }
         }).layoutWeight(5.4)
         KeyCap({
-          label: this.snapshot.chinese ? '。' : '.',
-          labelOffsetX: this.snapshot.chinese ? SYMBOL_CHINESE_PERIOD_LABEL_OFFSET : 0,
+          label: this.chinese ? '。' : '.',
+          labelOffsetX: this.chinese ? SYMBOL_CHINESE_PERIOD_LABEL_OFFSET : 0,
           fontSize: SYMBOL_KEY_FONT_SIZE,
           onTap: () => {
             const controller = this.controller();
             if (controller !== null) {
-              controller.insertSymbol(this.snapshot.chinese ? '。' : '.');
+              controller.insertSymbol(this.chinese ? '。' : '.');
             }
           }
         }).layoutWeight(1)

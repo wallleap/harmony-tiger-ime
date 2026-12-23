@@ -7,6 +7,7 @@ import {
 } from './CommentParts';
 
 export const STORAGE_SNAPSHOT: string = 'imeSnapshot';
+export const STORAGE_CHINESE: string = 'imeChinese';
 export const STORAGE_SETTINGS: string = 'imeSettings';
 export const STORAGE_KEYBOARD_LAYOUT: string = 'imeKeyboardLayout';
 export const STORAGE_TOOLBAR_SHORTCUT_IDS: string = 'imeToolbarShortcutIds';

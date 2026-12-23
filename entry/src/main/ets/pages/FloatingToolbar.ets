@@ -4,11 +4,10 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { vibrator } from '@kit.SensorServiceKit';
 import { getImeController, ImeController } from '../inputmethod/ImeController';
 import {
-  EMPTY_SNAPSHOT,
   FLOATING_TOOLBAR_HEIGHT,
   FLOATING_TOOLBAR_PC_WIDTH,
   FLOATING_TOOLBAR_WIDTH,
-  SnapshotView,
+  STORAGE_CHINESE,
   STORAGE_IS_2IN1,
   STORAGE_VOICE_LEVEL,
   STORAGE_VOICE_STATE,
@@ -148,7 +147,7 @@ struct ToolbarVoiceWave {
 @Entry
 @Component
 struct FloatingToolbar {
-  @StorageLink('imeSnapshot') snapshot: SnapshotView = EMPTY_SNAPSHOT;
+  @StorageLink(STORAGE_CHINESE) chinese: boolean = true;
   @StorageProp(STORAGE_IS_2IN1) is2in1: boolean = false;
   @StorageLink(STORAGE_VOICE_STATE) @Watch('onVoiceStateChanged') voiceState: string = 'idle';
   @StorageLink(STORAGE_VOICE_LEVEL) voiceLevel: number = 0;
@@ -466,7 +465,7 @@ struct FloatingToolbar {
             .backgroundColor($r('app.color.divider'))
 
           Row() {
-            Text(this.snapshot.chinese ? '中' : '英')
+            Text(this.chinese ? '中' : '英')
               .fontSize(18)
               .lineHeight(24)
               .fontWeight(FontWeight.Medium)
@@ -476,7 +475,7 @@ struct FloatingToolbar {
           .height(FLOATING_TOOLBAR_HEIGHT)
           .justifyContent(FlexAlign.Center)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-          .accessibilityText(this.snapshot.chinese ? '切换到英文' : '切换到中文')
+          .accessibilityText(this.chinese ? '切换到英文' : '切换到中文')
           .onClick(() => {
             triggerToolbarHaptic();
             this.toggleChinese();
