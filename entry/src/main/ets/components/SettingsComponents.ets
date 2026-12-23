@@ -234,38 +234,44 @@ export struct SettingsSwitchRow {
 }
 
 @Component
-export struct SettingsCharsetRow {
-  @Prop title: string = '';
-  @Prop subtitle: string = '';
-  @Prop commonOnly: boolean = false;
-  onSelect: (commonOnly: boolean) => void = (_commonOnly: boolean) => {};
+struct CharsetSegment {
+  @Prop label: string = '';
+  @Prop selected: boolean = false;
+  onSelect: () => void = () => {};
 
-  @Builder
-  Segment(label: string, selected: boolean, value: boolean) {
+  build() {
     Row({ space: 4 }) {
-      if (selected) {
+      if (this.selected) {
         SymbolGlyph($r('sys.symbol.checkmark'))
           .fontSize(14)
           .fontColor([Color.White])
       }
-      Text(label)
+      Text(this.label)
         .fontSize(14)
-        .fontColor(selected ? Color.White : $r('app.color.text_primary'))
+        .fontColor(this.selected ? Color.White : $r('app.color.text_primary'))
     }
     .layoutWeight(1)
     .height(36)
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
     .borderRadius(18)
-    .backgroundColor(selected ? $r('app.color.brand_primary') : $r('app.color.bg_control'))
+    .backgroundColor(this.selected ? $r('app.color.brand_primary') : $r('app.color.bg_control'))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-    .accessibilityText(label)
+    .accessibilityText(this.label)
     .onClick(() => {
-      if (value !== this.commonOnly) {
-        this.onSelect(value);
+      if (!this.selected) {
+        this.onSelect();
       }
     })
   }
+}
+
+@Component
+export struct SettingsCharsetRow {
+  @Prop title: string = '';
+  @Prop subtitle: string = '';
+  @Prop commonOnly: boolean = false;
+  onSelect: (commonOnly: boolean) => void = (_commonOnly: boolean) => {};
 
   build() {
     Column({ space: 8 }) {
@@ -285,8 +291,16 @@ export struct SettingsCharsetRow {
       .alignItems(HorizontalAlign.Start)
 
       Row({ space: 8 }) {
-        this.Segment('常用字集', this.commonOnly, true)
-        this.Segment('全字集', !this.commonOnly, false)
+        CharsetSegment({
+          label: '常用字集',
+          selected: this.commonOnly,
+          onSelect: () => this.onSelect(true)
+        })
+        CharsetSegment({
+          label: '全字集',
+          selected: !this.commonOnly,
+          onSelect: () => this.onSelect(false)
+        })
       }
       .width('100%')
     }
