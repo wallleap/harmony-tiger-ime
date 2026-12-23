@@ -327,7 +327,7 @@ struct VoiceSettings {
                   .lineHeight(22)
                   .fontWeight(FontWeight.Medium)
                   .fontColor($r('app.color.text_primary'))
-                Text('长按键盘空格键或左 Alt 说话，可滑向取消、持续识别或换行。语音功能需开启完全访问。')
+                Text('长按键盘空格键或左 Alt 说话，可滑向取消、持续识别或换行；点击工具栏麦克风直接持续识别。语音功能需开启完全访问。')
                   .fontSize(12)
                   .lineHeight(18)
                   .fontColor($r('app.color.text_secondary'))

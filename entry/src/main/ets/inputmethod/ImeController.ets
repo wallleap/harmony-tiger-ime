@@ -423,6 +423,7 @@ export class ImeController {
   private voicePreviewInEditor: boolean = false;
   private voicePhysicalTrigger: boolean = false;
   private voiceToolbarTrigger: boolean = false;
+  private voiceContinuousPending: boolean = false;
   private voiceHoldActive: boolean = false;
   private voicePreflight: boolean = false;
   private voiceNewlinePending: boolean = false;
@@ -3315,6 +3316,7 @@ export class ImeController {
       this.voicePreflight = false;
       if (key.length === 0) {
         AppStorage.setOrCreate(STORAGE_VOICE_KEY_SAVED, false);
+        this.voiceContinuousPending = false;
         AppStorage.setOrCreate(STORAGE_VOICE_STATE, '请配置语音 API Key');
         this.openVoiceKeyEntry();
         return;
@@ -3323,12 +3325,14 @@ export class ImeController {
         AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
         AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
         this.voiceToolbarTrigger = false;
+        this.voiceContinuousPending = false;
         return;
       }
       this.connectVoice(key, hotwords, sequence);
     } catch (_error) {
       if (sequence === this.voiceSequence) {
         this.voicePreflight = false;
+        this.voiceContinuousPending = false;
         AppStorage.setOrCreate(STORAGE_VOICE_STATE, '语音凭证读取失败');
       }
     }
@@ -3375,6 +3379,7 @@ export class ImeController {
     this.voicePermissionAwaitingResult = false;
     this.voicePreflight = false;
     this.voiceToolbarTrigger = false;
+    this.voiceContinuousPending = false;
     if (this.voicePermissionTimer >= 0) {
       clearTimeout(this.voicePermissionTimer);
       this.voicePermissionTimer = -1;
@@ -3428,6 +3433,7 @@ export class ImeController {
   startVoice(physicalKeyboard: boolean = false): void {
     AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
     this.voiceToolbarTrigger = false;
+    this.voiceContinuousPending = false;
     if (this.voicePreflight) {
       this.voiceHoldActive = true;
       return;
@@ -3476,6 +3482,18 @@ export class ImeController {
     return this.voiceToolbarTrigger;
   }
 
+  startVoiceContinuous(): void {
+    this.startVoice();
+    if (!this.voiceHoldActive || this.voicePhysicalTrigger) {
+      return;
+    }
+    if (this.voice !== null) {
+      AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, true);
+      return;
+    }
+    this.voiceContinuousPending = true;
+  }
+
   private connectVoice(key: string, hotwords: string[], sequence: number): void {
     this.voiceText = '';
     this.voiceExpectedCursor = -1;
@@ -3485,6 +3503,10 @@ export class ImeController {
     this.voiceNewlinePending = false;
     AppStorage.setOrCreate(STORAGE_VOICE_TEXT, '');
     AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
+    if (this.voiceContinuousPending) {
+      this.voiceContinuousPending = false;
+      AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, true);
+    }
     AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'connecting');
     const voice = new VoiceAsr(
       (text: string) => {
@@ -3607,6 +3629,7 @@ export class ImeController {
   stopVoice(newline: boolean = false): void {
     this.voiceHoldActive = false;
     this.voiceToolbarTrigger = false;
+    this.voiceContinuousPending = false;
     AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, false);
     AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
     if (this.voice === null) {
@@ -3625,6 +3648,7 @@ export class ImeController {
     this.voiceSequence++;
     this.voiceHoldActive = false;
     this.voiceToolbarTrigger = false;
+    this.voiceContinuousPending = false;
     this.voicePreflight = false;
     this.voiceNewlinePending = false;
     AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, false);
@@ -3655,6 +3679,7 @@ export class ImeController {
   private cancelVoiceAfterEditorChange(): void {
     this.voiceSequence++;
     this.voiceNewlinePending = false;
+    this.voiceContinuousPending = false;
     AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, false);
     const voice = this.voice;
     this.voice = null;
@@ -3683,6 +3708,7 @@ export class ImeController {
   private cancelVoiceWithoutEditor(): void {
     this.voiceSequence++;
     this.voiceNewlinePending = false;
+    this.voiceContinuousPending = false;
     AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, false);
     const voice = this.voice;
     this.voice = null;

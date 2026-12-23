@@ -2540,7 +2540,8 @@ struct ImePanel {
         this.enterSymbolPanel();
         break;
       case 'voice':
-        this.beginVoiceGesture();
+        this.voiceGestureAction = VOICE_ACTION_NONE;
+        this.controller()?.startVoiceContinuous();
         break;
       case 'annotation':
         this.openPanel('settingsComments');
@@ -9194,7 +9195,7 @@ struct ImePanel {
               .lineHeight(22)
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.text_primary'))
-            Text('长按空格键或左 Alt 说话\n录音时可滑向「取消」「持续识别」或「换行」')
+            Text('长按空格键或左 Alt 说话，可滑向取消、持续识别或换行\n点击工具栏麦克风直接持续识别，再点「取消」「结束识别」或「换行」')
               .fontSize(12)
               .lineHeight(18)
               .fontColor($r('app.color.text_secondary'))
