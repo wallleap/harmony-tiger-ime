@@ -377,6 +377,7 @@ export class ImeController {
   private candidatePanelSizeKey: string = '';
   private candidatePanelX: number = -1;
   private candidatePanelY: number = -1;
+  private candidatePanelGeometryVersion: number = 0;
   private toolbarShown: boolean = false;
   private toolbarPositionX: number = -1;
   private toolbarPositionY: number = -1;
@@ -5483,6 +5484,7 @@ export class ImeController {
   }
 
   private invalidateCandidatePanelGeometry(): void {
+    this.candidatePanelGeometryVersion++;
     this.candidatePanelSizeKey = '';
     this.candidatePanelX = -1;
     this.candidatePanelY = -1;
@@ -5493,6 +5495,7 @@ export class ImeController {
     if (panel === null) {
       return;
     }
+    const geometryVersion = this.candidatePanelGeometryVersion;
     const screen = display.getDefaultDisplaySync();
     const density = screen.densityPixels > 0 ? screen.densityPixels : 1;
     const margin = Math.round(8 * density);
@@ -5528,7 +5531,7 @@ export class ImeController {
     const sizeKey = `${this.panelFlag}:${width}:${height}`;
     if (this.candidatePanelSizeKey !== sizeKey) {
       await panel.resize(width, height);
-      if (this.panel !== panel) {
+      if (this.panel !== panel || this.candidatePanelGeometryVersion !== geometryVersion) {
         return;
       }
       this.candidatePanelSizeKey = sizeKey;
@@ -5539,7 +5542,7 @@ export class ImeController {
       return;
     }
     await panel.moveTo(nextX, nextY);
-    if (this.panel !== panel) {
+    if (this.panel !== panel || this.candidatePanelGeometryVersion !== geometryVersion) {
       return;
     }
     this.candidatePanelX = nextX;
