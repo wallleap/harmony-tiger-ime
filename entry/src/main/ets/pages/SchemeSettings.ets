@@ -1,9 +1,9 @@
 import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
+import { SchemeGrid } from '../components/SchemeGrid';
 import { redirectToOnboardingIfNeeded } from '../inputmethod/ImeSetup';
 import {
   DEFAULT_SCHEME_ID,
-  IME_SCHEMES,
   ImeScheme,
   normalizeSchemeId
 } from '../inputmethod/SchemeCatalog';
@@ -212,76 +212,13 @@ struct SchemeSettings {
     Stack({ alignContent: Alignment.TopStart }) {
       Scroll() {
         Column() {
-          Column({ space: 16 }) {
-            Column({ space: 8 }) {
-              Text('内置方案')
-                .fontSize(14)
-                .lineHeight(21)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.text_secondary'))
-                .width('100%')
-                .padding({ left: 16, right: 16 })
-
-              Column() {
-                ForEach(IME_SCHEMES, (scheme: ImeScheme, index: number) => {
-                  Row({ space: 12 }) {
-                    Column({ space: 4 }) {
-                      Text(scheme.name)
-                        .fontSize(16)
-                        .lineHeight(24)
-                        .fontColor($r('app.color.text_primary'))
-                      Text(scheme.description)
-                        .fontSize(12)
-                        .lineHeight(18)
-                        .fontColor($r('app.color.text_secondary'))
-                    }
-                    .layoutWeight(1)
-                    .alignItems(HorizontalAlign.Start)
-
-                    if (this.currentSchemeId === scheme.id) {
-                      Row({ space: 4 }) {
-                        Text('当前')
-                          .fontSize(12)
-                          .lineHeight(18)
-                          .fontColor($r('app.color.brand_primary'))
-                        SymbolGlyph($r('sys.symbol.checkmark'))
-                          .fontSize(20)
-                          .fontColor([$r('app.color.brand_primary')])
-                      }
-                      .alignItems(VerticalAlign.Center)
-                    }
-                  }
-                  .width('100%')
-                  .constraintSize({ minHeight: 64 })
-                  .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                  .alignItems(VerticalAlign.Center)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
-                  .accessibilityText(`${scheme.name}，${this.currentSchemeId === scheme.id ? '当前使用' : '点击切换'}`)
-                  .onClick(() => {
-                    this.selectScheme(scheme);
-                  })
-
-                  if (index < IME_SCHEMES.length - 1) {
-                    Divider()
-                      .color($r('app.color.divider'))
-                      .strokeWidth(1)
-                      .margin({ left: 16, right: 16 })
-                  }
-                }, (scheme: ImeScheme) => scheme.id)
+          Column() {
+            SchemeGrid({
+              currentSchemeId: this.currentSchemeId,
+              onSelect: (scheme: ImeScheme) => {
+                this.selectScheme(scheme);
               }
-              .width('100%')
-              .backgroundColor($r('app.color.bg_surface'))
-              .borderRadius(16)
-              .clip(true)
-            }
-            .width('100%')
-
-            Text('切换后写入共享设置，输入法会在下一次弹出键盘时自动切换。各方案使用独立的用户词与学习记录')
-              .fontSize(12)
-              .lineHeight(18)
-              .fontColor($r('app.color.text_secondary'))
-              .width('100%')
-              .padding({ left: 16, right: 16 })
+            })
           }
           .width('100%')
           .constraintSize({ maxWidth: 720 })

@@ -3,6 +3,7 @@ import { mediaquery } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { vibrator } from '@kit.SensorServiceKit';
 import { preferences } from '@kit.ArkData';
+import { SchemeGrid } from '../components/SchemeGrid';
 import {
   EMPTY_KEYBOARD_INSETS, getImeController, ImeController, KeyboardPanelInsets, LocalTextTarget,
   STORAGE_INPUT_SESSION, STORAGE_KEYBOARD_IMMERSIVE, STORAGE_KEYBOARD_INSETS, STORAGE_VOICE_CONTINUOUS
@@ -8618,51 +8619,12 @@ struct ImePanel {
   SettingsSchemeView() {
     Scroll() {
       Column({ space: 16 }) {
-        Column() {
-          ForEach(IME_SCHEMES, (scheme: ImeScheme, index: number) => {
-            Row({ space: 12 }) {
-              Column({ space: 4 }) {
-                Text(scheme.name)
-                  .fontSize(16)
-                  .lineHeight(24)
-                  .fontColor($r('app.color.text_primary'))
-                Text(scheme.description)
-                  .fontSize(12)
-                  .lineHeight(18)
-                  .fontColor($r('app.color.text_secondary'))
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-
-              if (this.settings.schemeId === scheme.id) {
-                KeyboardIcon({
-                  icon: $r('app.media.ic_check_line'),
-                  tint: $r('app.color.brand_primary'),
-                  iconSize: 20
-                })
-              }
-            }
-            .width('100%')
-            .constraintSize({ minHeight: 56 })
-            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-            .alignItems(VerticalAlign.Center)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
-            .accessibilityText(`切换到${scheme.name}`)
-            .onClick(() => {
-              this.selectScheme(scheme.id);
-            })
-
-            if (index < IME_SCHEMES.length - 1) {
-              Divider()
-                .color($r('app.color.divider'))
-                .strokeWidth(1)
-                .margin({ left: 16, right: 16 })
-            }
-          }, (scheme: ImeScheme) => scheme.id)
-        }
-        .width('100%')
-        .backgroundColor($r('app.color.bg_surface'))
-        .borderRadius(16)
+        SchemeGrid({
+          currentSchemeId: this.settings.schemeId,
+          onSelect: (scheme: ImeScheme) => {
+            this.selectScheme(scheme.id);
+          }
+        })
 
         if (this.schemeSwitchNotice.length > 0) {
           Text(this.schemeSwitchNotice)

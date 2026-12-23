@@ -67,6 +67,7 @@
 | `ic_traditional_line.svg` | 繁体输入（「繁」字） | 24 vp | 工具栏和预览用 `text_secondary`，待添加列表用 `text_primary` |
 | `ic_clipboard_line.svg`、`ic_emoji_line.svg` | 手机工具栏的剪贴板与表情图标占位 | 24 vp | `text_secondary` |
 | `ic_method_line.svg` | 「输入方案」入口，四角定位框内为「中」字 | 24 vp | `text_primary` |
+| `ic_scheme_wubi_line.svg`、`ic_scheme_tiger_line.svg` | 主应用和键盘面板的方案宫格，键盘右下角分别为「五」「虎」 | 32 vp | `text_primary` / `brand_primary` |
 | `ic_keyboard_line.svg` | 「键盘布局」入口及工具栏快捷项 | 24 vp | 宫格用 `text_primary`，工具栏用 `text_secondary` |
 | `ic_keycap_line.svg` | 「按键设置」入口，单键帽与上滑箭头 | 24 vp | `text_primary` |
 | `ic_candidate_line.svg` | 键盘设置「输入与候选」入口 | 24 vp | `text_primary` |
@@ -79,6 +80,8 @@
 | `ic_language_zh_line.svg`、`ic_language_en_line.svg`、`ic_language_switch_line.svg` | 中英文切换，「中」在左上，「英」在右下，两段弧线连接 | 24 vp | 中文激活用 `text_primary`，英文激活用 `brand_primary`，非激活字形和弧线用 `text_tertiary`，不透明度分别为 76% 和 62% |
 
 「繁」字笔画较密，使用 1.15 vp 描边，字形含描边约占 17 × 18 vp，与同排图标保持视觉平衡。
+
+方案图标的键盘轮廓与角标使用标准描边，「五」「虎」分别使用 1 和 0.85 vp 描边。
 
 「中」字描边为 1.45 vp，「英」字和弧线为 1.25 vp。「英」字中间笔画留出更多空隙，避免缩小后粘连。
 
