@@ -65,6 +65,7 @@
 | `foreground.png` | 手机工具栏左侧，使用应用图标的透明前景图层 | 34 vp | 原色 |
 | `ic_symbols_line.svg`、`ic_annotation_line.svg`、`ic_model_line.svg`、`ic_learning_line.svg` | 符号、候选注释、模型管理、学习管理 | 24 vp | `text_secondary`，开启候选注释时使用 `brand_primary` |
 | `ic_traditional_line.svg` | 繁体输入（「繁」字） | 24 vp | 工具栏和预览用 `text_secondary`，待添加列表用 `text_primary` |
+| `ic_charset_line.svg` | 检索字集工具栏快捷项（「字」字） | 24 vp | 默认 `text_secondary`，常用字集生效时使用 `brand_primary` |
 | `ic_clipboard_line.svg`、`ic_emoji_line.svg` | 手机工具栏的剪贴板与表情图标占位 | 24 vp | `text_secondary` |
 | `ic_method_line.svg` | 「输入方案」入口，四角定位框内为「中」字 | 24 vp | `text_primary` |
 | `ic_scheme_wubi_line.svg`、`ic_scheme_tiger_line.svg` | 主应用和键盘面板的方案宫格，键盘右下角分别为「五」「虎」 | 32 vp | `text_primary` / `brand_primary` |
@@ -81,7 +82,9 @@
 
 「繁」字笔画较密，使用 1.15 vp 描边，字形含描边约占 17 × 18 vp，与同排图标保持视觉平衡。
 
-方案图标的键盘轮廓与角标使用标准描边，「五」「虎」分别使用 1 和 0.85 vp 描边。
+「字」字使用 1.3 vp 描边，保持与「繁」字相近的视觉重量。
+
+方案图标的键盘轮廓与角标使用标准描边，「五」「虎」分别使用 1 和 0.9 vp 描边。
 
 「中」字描边为 1.45 vp，「英」字和弧线为 1.25 vp。「英」字中间笔画留出更多空隙，避免缩小后粘连。
 
