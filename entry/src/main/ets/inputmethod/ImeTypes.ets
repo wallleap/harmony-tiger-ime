@@ -68,11 +68,10 @@ export const TOOLBAR_SHORTCUT_IDS: string[] = [
 ];
 export const DEFAULT_TOOLBAR_SHORTCUT_IDS: string[] = [
   'emoji',
-  'annotation',
-  'clipboard',
-  'model',
-  'learning',
-  'keyboardLayout'
+  'skin',
+  'keyboardLayout',
+  'voice',
+  'clipboard'
 ];
 
 export interface FloatingToolbarPosition {
