@@ -2284,7 +2284,7 @@ export class ImeController {
     const nativeIndex = this.snapshot.mode === 5
       ? index
       : this.snapshot.page * this.settings.pageSize + index;
-    const expectedCommit = this.candidateCommitAt(nativeIndex);
+    const expectedCommit = this.candidateCommitAt(index);
     if (expectedCommit.length === 0) {
       return;
     }
@@ -2314,7 +2314,7 @@ export class ImeController {
     if (!this.ready || this.handle <= 0 || this.inputClient === null) {
       return;
     }
-    const expectedCommit = this.candidateCommitAt(nativeIndex);
+    const expectedCommit = this.candidateCommitAtAbsolute(nativeIndex);
     if (expectedCommit.length === 0) {
       return;
     }
@@ -2365,10 +2365,13 @@ export class ImeController {
     let prefix = '';
     if (this.snapshot.raw.length > 0) {
       try {
-        const candidateIndex = this.snapshot.mode === 5
+        const displayedIndex = this.snapshot.mode === 5
           ? (this.snapshot.selectedCandidate >= 0 ? this.snapshot.selectedCandidate : 0)
+          : 0;
+        const candidateIndex = this.snapshot.mode === 5
+          ? displayedIndex
           : this.snapshot.page * this.settings.pageSize;
-        const expectedCommit = this.candidateCommitAt(candidateIndex);
+        const expectedCommit = this.candidateCommitAt(displayedIndex);
         const outcome = expectedCommit.length > 0
           ? this.selectCandidateNow(candidateIndex, this.snapshot.version, expectedCommit)
           : emptyOutcome();
@@ -4680,7 +4683,14 @@ export class ImeController {
     }
   }
 
-  private candidateCommitAt(nativeIndex: number): string {
+  private candidateCommitAt(index: number): string {
+    if (index < 0 || index >= this.snapshot.candidates.length) {
+      return '';
+    }
+    return this.snapshot.candidates[index].commit;
+  }
+
+  private candidateCommitAtAbsolute(nativeIndex: number): string {
     if (nativeIndex < 0 || nativeIndex >= this.snapshot.allCandidates.length) {
       return '';
     }
@@ -4853,7 +4863,7 @@ export class ImeController {
       return EMPTY_SNAPSHOT;
     }
     try {
-      const data = getSnapshot(this.handle);
+      const data = getSnapshot(this.handle, this.hasActiveCandidatePanel());
       const conversionStart = this.activePerformanceRequest !== null ? performanceNanos() : 0;
       const view = toSnapshotView(data, this.snapshot);
       if (this.activePerformanceRequest !== null) {
@@ -5283,6 +5293,14 @@ export class ImeController {
     }
     this.temporarySoftKeyboard = value;
     AppStorage.setOrCreate(STORAGE_TEMPORARY_SOFT_KEYBOARD, value);
+    this.refreshSnapshotScope();
+  }
+
+  private refreshSnapshotScope(): void {
+    if (this.destroyed || !this.ready || this.handle <= 0) {
+      return;
+    }
+    this.publishSnapshot(this.readSnapshotView());
   }
 
   private isPhysicalKeyboard(deviceId: number, device: inputDevice.InputDeviceData): boolean {
@@ -5343,7 +5361,11 @@ export class ImeController {
     }
     this.hasPhysicalKeyboard = hasKeyboard;
     AppStorage.setOrCreate(STORAGE_HAS_PHYSICAL_KEYBOARD, hasKeyboard);
+    const wasTemporary = this.temporarySoftKeyboard;
     this.setTemporarySoftKeyboard(false);
+    if (!wasTemporary) {
+      this.refreshSnapshotScope();
+    }
     hilog.info(DOMAIN, TAG, 'physical keyboard state: %{public}s', hasKeyboard ? 'true' : 'false');
     if (this.isManagementView()) {
       if (this.panel !== null) {

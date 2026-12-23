@@ -107,7 +107,8 @@ export interface SnapshotView {
   compositionGroups: string[];
   // Current page for the external-keyboard candidate window.
   candidates: CandidateView[];
-  // Complete list for the on-screen keyboard.
+  // Complete list for the on-screen keyboard; in physical-keyboard mode this
+  // mirrors candidates because only the current page is transferred.
   allCandidates: CandidateView[];
 }
 

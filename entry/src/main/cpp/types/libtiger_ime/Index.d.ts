@@ -123,7 +123,7 @@ export const setSentenceDecodeListener: (
   handle: number,
   listener: ((sequence: number, applied: boolean) => void) | null
 ) => void;
-export const getSnapshot: (handle: number) => SnapshotData;
+export const getSnapshot: (handle: number, pageOnly?: boolean) => SnapshotData;
 export const cancel: (handle: number) => void;
 export const focusChanged: (handle: number) => void;
 export const loadModel: (handle: number, modelPath: string) => LoadModelResult;

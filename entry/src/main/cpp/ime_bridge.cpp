@@ -740,9 +740,27 @@ KeyOutcome selectCandidateChecked(
     if (!session->engine) {
         throw std::runtime_error("IME engine is not initialized");
     }
-    const auto view = session->engine->snapshot();
-    if (view.version != version || index >= view.allCandidates.size() ||
-        view.allCandidates[index].commit != expectedCommit) {
+    bool valid = false;
+    const auto pageView = session->engine->snapshot(true);
+    if (pageView.version == version) {
+        std::uint32_t localIndex = index;
+        if (pageView.mode == tiger::Mode::Sentence) {
+            valid = localIndex < pageView.candidates.size() &&
+                pageView.candidates[localIndex].commit == expectedCommit;
+        } else {
+            const auto start = static_cast<std::uint32_t>(pageView.page) *
+                static_cast<std::uint32_t>(session->engine->pageSize());
+            valid = index >= start;
+            localIndex = index - start;
+            valid = valid && localIndex < pageView.candidates.size() &&
+                pageView.candidates[localIndex].commit == expectedCommit;
+        }
+    } else {
+        const auto view = session->engine->snapshot(false);
+        valid = view.version == version && index < view.allCandidates.size() &&
+            view.allCandidates[index].commit == expectedCommit;
+    }
+    if (!valid) {
         return {};
     }
     const auto selected = session->engine->selectCandidate(index);
@@ -953,7 +971,7 @@ void setDecodeDelayForTests(std::intptr_t handle, int milliseconds) {
     session->decodeCv.notify_all();
 }
 
-SnapshotData snapshot(std::intptr_t handle) {
+SnapshotData snapshot(std::intptr_t handle, bool pageOnly) {
     auto session = findSession(handle);
     const bool trace = session->performanceDiagnostics.load(std::memory_order_relaxed);
     const auto engineStart = trace ? PerfClock::now() : PerfClock::time_point{};
@@ -961,7 +979,7 @@ SnapshotData snapshot(std::intptr_t handle) {
     if (!session->engine) {
         throw std::runtime_error("IME engine is not initialized");
     }
-    auto source = session->engine->snapshot();
+    auto source = session->engine->snapshot(pageOnly);
     if (trace) {
         addMicros(session->performance.snapshotEngineMicros, engineStart);
     }
@@ -976,6 +994,7 @@ SnapshotData snapshot(std::intptr_t handle) {
     data.selectedCandidate = source.selectedCandidate;
     data.version = source.version;
     data.sentenceDecodePending = session->engine->sentenceDecodePending();
+    data.pageOnly = pageOnly;
     data.compositionGroups = std::move(source.compositionGroups);
     data.candidates.reserve(source.candidates.size());
     for (auto& candidate : source.candidates) {
@@ -984,12 +1003,14 @@ SnapshotData snapshot(std::intptr_t handle) {
             std::move(candidate.commit),
             std::move(candidate.annotation)});
     }
-    data.allCandidates.reserve(source.allCandidates.size());
-    for (auto& candidate : source.allCandidates) {
-        data.allCandidates.push_back({
-            std::move(candidate.display),
-            std::move(candidate.commit),
-            std::move(candidate.annotation)});
+    if (!pageOnly) {
+        data.allCandidates.reserve(source.allCandidates.size());
+        for (auto& candidate : source.allCandidates) {
+            data.allCandidates.push_back({
+                std::move(candidate.display),
+                std::move(candidate.commit),
+                std::move(candidate.annotation)});
+        }
     }
     if (trace) {
         addMicros(session->performance.snapshotConvertMicros, convertStart);

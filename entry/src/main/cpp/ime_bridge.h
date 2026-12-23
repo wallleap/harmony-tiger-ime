@@ -45,6 +45,7 @@ struct SnapshotData {
     int selectedCandidate = -1;
     std::uint64_t version = 0;
     bool sentenceDecodePending = false;
+    bool pageOnly = false;
     std::vector<std::u16string> compositionGroups;
     std::vector<CandidateData> candidates;
     std::vector<CandidateData> allCandidates;
@@ -119,7 +120,9 @@ using SentenceDecodeCallback = std::function<void(std::uint64_t sequence, bool a
 void setSentenceDecodeCallback(std::intptr_t handle, SentenceDecodeCallback callback);
 // Host-test hook for deterministic cancellation/ordering tests.
 void setDecodeDelayForTests(std::intptr_t handle, int milliseconds);
-SnapshotData snapshot(std::intptr_t handle);
+// When pageOnly is true, only the current page is transferred and
+// allCandidates stays empty.
+SnapshotData snapshot(std::intptr_t handle, bool pageOnly = false);
 void cancel(std::intptr_t handle);
 void focusChanged(std::intptr_t handle);
 

@@ -776,7 +776,7 @@ Candidate Engine::makeCandidate(std::u16string_view packed) const {
     return {std::u16string(display(packed)), convert(output(packed)), annotation(packed)};
 }
 void Engine::setPage(int page) { refreshPage(); page_ = page; refreshPage(); }
-Snapshot Engine::snapshot() {
+Snapshot Engine::snapshot(bool pageOnly) {
     // Reuse the lookup that clamps the page. candidateAt() would expand every
     // grouped spelling again for each item in the soft keyboard's full list.
     const auto& all = refreshPage();
@@ -799,7 +799,8 @@ Snapshot Engine::snapshot() {
         text(result.raw);
         text(result.surface);
         const bool sharedCommit = mode_ == Mode::Sentence;
-        for (const auto& candidate : result.allCandidates) {
+        const auto& displayed = pageOnly ? result.candidates : result.allCandidates;
+        for (const auto& candidate : displayed) {
             text(candidate.display);
             if (!sharedCommit) text(candidate.commit);
             text(candidate.annotation);
@@ -814,16 +815,26 @@ Snapshot Engine::snapshot() {
     if(mode_==Mode::Sentence) {
         result.raw=sentence_.liveRaw();result.surface=groupedCodeDisplay(sentence_.displayCode());
         const auto& sentenceCandidates=sentence_.result().candidates;
-        result.allCandidates.reserve(sentenceCandidates.size());
+        const auto limit=static_cast<std::size_t>(config_.pageSize);
+        if(!pageOnly)result.allCandidates.reserve(sentenceCandidates.size());
+        else result.candidates.reserve(std::min(sentenceCandidates.size(),limit));
+        std::uint32_t visible=0;
         for(int i=0;i<static_cast<int>(sentenceCandidates.size());++i) {
             const auto text=sentence_.candidateText(i);
             if(text.empty())continue;
-            auto converted=convert(text);
-            result.allCandidates.push_back({converted,converted,annotation(text)});
+            if(!pageOnly||visible<limit) {
+                auto converted=convert(text);
+                auto candidate=Candidate{converted,converted,annotation(text)};
+                if(pageOnly)result.candidates.push_back(std::move(candidate));
+                else result.allCandidates.push_back(std::move(candidate));
+            }
+            ++visible;
         }
-        result.total=static_cast<std::uint32_t>(result.allCandidates.size());
-        const auto pageCount=std::min(result.total,static_cast<std::uint32_t>(config_.pageSize));
-        result.candidates.assign(result.allCandidates.begin(),result.allCandidates.begin()+pageCount);
+        result.total=visible;
+        if(!pageOnly) {
+            const auto pageCount=std::min(result.total,static_cast<std::uint32_t>(config_.pageSize));
+            result.candidates.assign(result.allCandidates.begin(),result.allCandidates.begin()+pageCount);
+        }
         result.selectedCandidate=sentence_.selectedIndex()<static_cast<int>(result.candidates.size())?sentence_.selectedIndex():-1;
         result.compositionGroups=groupedCodeLetters(result.raw);
         finishVersion();
@@ -832,13 +843,20 @@ Snapshot Engine::snapshot() {
     result.compositionGroups=groupedCodeLetters(result.raw);
     if(result.surface.empty()&&groupedCodePresent(result.raw))result.surface=groupedCodeDisplay(result.raw);
     result.total = all.count;
-    result.allCandidates.reserve(all.count);
-    for (const auto& item : all.candidates) {
-        result.allCandidates.push_back(makeCandidate(item.packedValue));
-    }
     const auto start = static_cast<std::size_t>(page_) * config_.pageSize;
-    const auto end = std::min(start + config_.pageSize, result.allCandidates.size());
-    result.candidates.assign(result.allCandidates.begin() + start, result.allCandidates.begin() + end);
+    const auto end = std::min(start + config_.pageSize, all.candidates.size());
+    if (pageOnly) {
+        result.candidates.reserve(end > start ? end - start : 0);
+        for (auto index = start; index < end; ++index) {
+            result.candidates.push_back(makeCandidate(all.candidates[index].packedValue));
+        }
+    } else {
+        result.allCandidates.reserve(all.count);
+        for (const auto& item : all.candidates) {
+            result.allCandidates.push_back(makeCandidate(item.packedValue));
+        }
+        result.candidates.assign(result.allCandidates.begin() + start, result.allCandidates.begin() + end);
+    }
     finishVersion();
     return result;
 }

@@ -68,6 +68,7 @@ struct Snapshot {
     // Current page used by the external-keyboard candidate presentation.
     std::vector<Candidate> candidates;
     // Complete list used by the on-screen keyboard, independent of pageSize.
+    // Empty when snapshot(true) skipped building the full list.
     std::vector<Candidate> allCandidates;
     std::u16string surface;
     std::vector<std::u16string> compositionGroups;
@@ -106,7 +107,9 @@ public:
     std::optional<SentenceDecodeTicket> sentenceRequest() const;
     bool sentenceDecodePending() const { return mode_==Mode::Sentence && !sentence_.current(); }
     bool applySentenceResult(const SentenceDecodeTicket& ticket,SentenceDecodeResult result);
-    Snapshot snapshot();
+    // When pageOnly is true, only the current page is materialized in
+    // Snapshot::candidates and allCandidates stays empty.
+    Snapshot snapshot(bool pageOnly = false);
     Candidate candidateAt(std::uint32_t index) const;
     int pageSize() const { return config_.pageSize; }
     void setPage(int page);

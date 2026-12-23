@@ -995,6 +995,11 @@ void testSentenceSessionAndStaleGeneration(const std::filesystem::path& director
     auto snapshot = engine.snapshot();
     require(!snapshot.candidates.empty(), "sentence candidates present");
     require(snapshot.candidates.size() >= 2, "sentence fixture provides paging candidates");
+    const auto pageOnlySnapshot = engine.snapshot(true);
+    require(pageOnlySnapshot.allCandidates.empty() &&
+        pageOnlySnapshot.candidates.size() == snapshot.candidates.size() &&
+        pageOnlySnapshot.total == snapshot.total,
+        "sentence page-only snapshot keeps only the current page");
     const int initialSelection = snapshot.selectedCandidate;
     auto next = tap(engine, 187, queries);
     require(next.handled && next.commit.empty(), "equals pages sentence candidates");
@@ -1254,6 +1259,28 @@ void testBridgeUserStorePersistence(const std::filesystem::path& directory) {
     const auto absolute = tigerime::selectCandidate(reopened, 0);
     require(absolute.handled && absolute.commit == u"握",
         "soft keyboard absolute candidate selection ignores current page");
+    sendBridgeKey(reopened, 'W');
+    sendBridgeKey(reopened, 'O');
+    sendBridgeKey(reopened, 187);
+    const auto pageOnly = tigerime::snapshot(reopened, true);
+    require(pageOnly.page == 1 && pageOnly.total == 2 && pageOnly.candidates.size() == 1 &&
+        !pageOnly.candidates[0].commit.empty() && pageOnly.allCandidates.empty(),
+        "page-only snapshot transfers only the current page");
+    const auto pageOnlyCommit = pageOnly.candidates[0].commit;
+    const auto pageOnlySelected = tigerime::selectCandidateChecked(
+        reopened, 1, pageOnly.version, pageOnlyCommit);
+    require(pageOnlySelected.handled && pageOnlySelected.commit == pageOnlyCommit,
+        "page-only snapshot version selects the displayed page candidate");
+    sendBridgeKey(reopened, 'W');
+    sendBridgeKey(reopened, 'O');
+    const auto fullPage = tigerime::snapshot(reopened);
+    require(fullPage.allCandidates.size() == 2 && fullPage.candidates.size() == 1,
+        "full snapshot keeps complete soft keyboard candidates");
+    const auto absoluteCommit = fullPage.allCandidates[1].commit;
+    const auto absoluteSelected = tigerime::selectCandidateChecked(
+        reopened, 1, fullPage.version, absoluteCommit);
+    require(absoluteSelected.handled && absoluteSelected.commit == absoluteCommit,
+        "full snapshot version keeps absolute candidate selection");
     tigerime::destroySession(reopened);
 }
 

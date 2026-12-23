@@ -219,6 +219,28 @@ std::array<napi_value, 5> getArgs(napi_env env, napi_callback_info info, std::si
     return args;
 }
 
+bool optionalBoolArg(napi_env env, napi_callback_info info, std::size_t index, bool fallback) {
+    std::array<napi_value, 5> args{};
+    std::size_t argc = index + 1;
+    if (napi_get_cb_info(env, info, &argc, args.data(), nullptr, nullptr) != napi_ok) {
+        throw std::runtime_error("cannot read native arguments");
+    }
+    if (argc <= index) {
+        return fallback;
+    }
+    napi_valuetype type = napi_undefined;
+    if (napi_typeof(env, args[index], &type) != napi_ok) {
+        throw std::runtime_error("cannot inspect native argument");
+    }
+    if (type == napi_undefined || type == napi_null) {
+        return fallback;
+    }
+    if (type != napi_boolean) {
+        throw std::runtime_error("pageOnly must be a boolean");
+    }
+    return boolValue(env, args[index]);
+}
+
 std::intptr_t handleValue(napi_env env, napi_value value) {
     return static_cast<std::intptr_t>(int64Value(env, value, "engine handle"));
 }
@@ -298,6 +320,12 @@ napi_value makeSnapshot(napi_env env, const SnapshotData& data) {
         }
         return candidates;
     };
+    if (data.pageOnly) {
+        napi_value pageCandidates = makeCandidates(data.candidates);
+        napi_set_named_property(env, object, "allCandidates", pageCandidates);
+        napi_set_named_property(env, object, "candidates", pageCandidates);
+        return object;
+    }
     const bool pagePrefix = data.page == 0 && data.candidates.size() < data.allCandidates.size();
     const bool sharedPage = data.page == 0 && data.candidates.size() == data.allCandidates.size();
     napi_value candidates = nullptr;
@@ -669,8 +697,9 @@ napi_value GetSnapshot(napi_env env, napi_callback_info info) {
     return guard(env, [&]() {
         const auto args = getArgs(env, info, 1);
         const auto handle = handleValue(env, args[0]);
+        const bool pageOnly = optionalBoolArg(env, info, 1, false);
         const auto start = std::chrono::steady_clock::now();
-        const auto data = snapshot(handle);
+        const auto data = snapshot(handle, pageOnly);
         auto object = makeSnapshot(env, data);
         addSnapshotNapiMicros(
             handle,
