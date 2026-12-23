@@ -140,7 +140,8 @@ private:
     KeyResult selectRaw(int index);
     int sentenceCandidateIndex(std::uint32_t index) const;
     KeyResult toggle();
-    Lexicon::GroupedMatch refreshPage();
+    const Lexicon::GroupedMatch& refreshPage();
+    const Lexicon::GroupedMatch& currentEntry() const;
     Candidate makeCandidate(std::u16string_view packed) const;
     Lexicon::Match entry() const;
     Lexicon::GroupedMatch pinyinEntry() const;
@@ -177,6 +178,11 @@ private:
     std::uint64_t lexiconRevision_=0;
     Mode pageMode_ = Mode::Idle;
     int page_ = 0;
+    mutable std::u16string pageLookupRaw_;
+    mutable Mode pageLookupMode_ = Mode::Idle;
+    mutable std::uint64_t pageLookupLexiconRevision_ = 0;
+    mutable Lexicon::GroupedMatch pageLookup_;
+    mutable bool pageLookupValid_ = false;
     bool leftShift_ = false, rightShift_ = false, shiftChord_ = false;
     std::array<bool, 256> consumedModifiers_{};
     bool leftSingle_ = true, leftDouble_ = true, deletedSingle_ = false, deletedDouble_ = false;

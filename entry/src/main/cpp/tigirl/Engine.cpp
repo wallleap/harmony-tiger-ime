@@ -225,18 +225,27 @@ Lexicon::GroupedMatch Engine::pinyinEntry() const {
     return lexicon_->findGrouped(Section::Pinyin,
         raw_.size()>1?std::u16string_view(raw_).substr(1):std::u16string_view{});
 }
-Lexicon::GroupedMatch Engine::refreshPage() {
+const Lexicon::GroupedMatch& Engine::currentEntry() const {
+    if(!pageLookupValid_ || pageLookupRaw_!=raw_ || pageLookupMode_!=mode_ ||
+       pageLookupLexiconRevision_!=lexiconRevision_) {
+        pageLookup_=mode_==Mode::Pinyin?pinyinEntry():ordinaryEntry();
+        pageLookupRaw_=raw_; pageLookupMode_=mode_;
+        pageLookupLexiconRevision_=lexiconRevision_; pageLookupValid_=true;
+    }
+    return pageLookup_;
+}
+const Lexicon::GroupedMatch& Engine::refreshPage() {
     if (pageRaw_ != raw_ || pageMode_ != mode_) {
         pageRaw_ = raw_; pageMode_ = mode_; page_ = 0;
     }
-    auto candidates = mode_ == Mode::Pinyin ? pinyinEntry() : ordinaryEntry();
+    const auto& candidates = currentEntry();
     const auto last = candidates.count ? (candidates.count - 1) / static_cast<unsigned>(config_.pageSize) : 0;
     page_ = std::clamp(page_, 0, static_cast<int>(last));
     return candidates;
 }
 std::u16string Engine::selected(int index) const {
     if (index < 0 || index >= config_.pageSize) return {};
-    const auto candidates = mode_==Mode::Pinyin?pinyinEntry():ordinaryEntry();
+    const auto& candidates = currentEntry();
     const auto n = static_cast<std::uint32_t>(page_ * config_.pageSize + index);
     if(n>=candidates.count)return {};
     return convert(output(candidates.candidates[n].packedValue));
@@ -273,7 +282,7 @@ std::optional<KeyResult> Engine::selectCandidate(std::uint32_t index) {
         if (candidate < 0) return {};
         return select(candidate);
     }
-    if (index >= (mode_==Mode::Pinyin?pinyinEntry().count:ordinaryEntry().count)) return {};
+    if (index >= currentEntry().count) return {};
     const auto size = static_cast<std::uint32_t>(config_.pageSize);
     setPage(static_cast<int>(index / size));
     return select(static_cast<int>(index % size));
@@ -327,11 +336,11 @@ KeyResult Engine::pressLetterGroup(std::u16string_view source,const SentencePath
         if(sentenceEnabled_) {sentence_.start(raw_,sentenceResources_);mode_=Mode::Sentence;return {true,false,{}};}
         mode_=Mode::Composing;
         if(config_.mixedInput) {mixedRaw_=raw_;rebuildMixed();return {true,false,{}};}
-        if(config_.maxCodeLength==1&&config_.maxCodeAutoCommit&&ordinaryEntry().unique())return finish(resolve(raw_));
+        if(config_.maxCodeLength==1&&config_.maxCodeAutoCommit&&currentEntry().unique())return finish(resolve(raw_));
         return {true,false,{}};
     }
     if(mode_!=Mode::Composing)return {true,false,{}};
-    const auto all = refreshPage();
+    const auto& all = refreshPage();
     const auto available=static_cast<int>(std::min<std::uint32_t>(
         static_cast<unsigned>(config_.pageSize),all.count-static_cast<unsigned>(page_*config_.pageSize)));
     auto first=selected(0);
@@ -420,7 +429,7 @@ KeyResult Engine::dispatch(KeyEvent key,const SentencePathQueries& queries) {
     if (mode_ == Mode::Composing && key.vk >= '1' && key.vk <= '9' && !key.win &&
         ((key.ctrl && !key.alt) || (key.alt && !key.ctrl && !key.shift))) {
         if (oneShotActionKey_ == key.vk) return {true, false, {}};
-        const auto all = refreshPage();
+        const auto& all = refreshPage();
         const auto index = static_cast<unsigned>(page_ * config_.pageSize + key.vk - '1');
         if (key.vk - '1' < config_.pageSize && index < all.count) {
             UserChange change{key.alt ? ChangeKind::Advance : (key.shift ? ChangeKind::Delete : ChangeKind::Top),
@@ -445,7 +454,7 @@ KeyResult Engine::dispatch(KeyEvent key,const SentencePathQueries& queries) {
     }
     if (key.vk == Caps && composing()) {
         std::u16string commit;
-        if (mode_ == Mode::Pinyin) { const auto all = refreshPage(); commit = all.count ? convert(output(all.candidates[0].packedValue)) : raw_; }
+        if (mode_ == Mode::Pinyin) { const auto& all = refreshPage(); commit = all.count ? convert(output(all.candidates[0].packedValue)) : raw_; }
         else if(mode_==Mode::Sentence)commit=sentence_.liveRaw();
         else commit = mixedResult_.prefix+resolve(raw_);
         cancel(); mode_ = Mode::Idle;
@@ -600,7 +609,7 @@ KeyResult Engine::sentence(const KeyEvent& key,const SentencePathQueries& querie
 KeyResult Engine::composition(const KeyEvent& key) {
     const int vk = key.vk;
     const bool pinyin = mode_ == Mode::Pinyin;
-    const auto all = pinyin ? pinyinEntry() : ordinaryEntry();
+    const auto& all = refreshPage();
     const auto available = static_cast<int>(std::min<std::uint32_t>(
         static_cast<unsigned>(config_.pageSize), all.count - static_cast<unsigned>(page_ * config_.pageSize)));
     auto first = selected(0);
@@ -753,7 +762,7 @@ Candidate Engine::candidateAt(std::uint32_t index) const {
         const auto text = sentence_.candidateText(candidate);
         return {convert(text),convert(text),annotation(text)};
     }
-    const auto all = mode_==Mode::Pinyin ? pinyinEntry() : ordinaryEntry();
+    const auto& all = currentEntry();
     if (index >= all.count) return {};
     return makeCandidate(all.candidates[index].packedValue);
 }
@@ -766,7 +775,7 @@ void Engine::setPage(int page) { refreshPage(); page_ = page; refreshPage(); }
 Snapshot Engine::snapshot() {
     // Reuse the lookup that clamps the page. candidateAt() would expand every
     // grouped spelling again for each item in the soft keyboard's full list.
-    const auto all = refreshPage();
+    const auto& all = refreshPage();
     Snapshot result;
     result.chinese = chinese(); result.mode = mode_; result.raw = raw_; result.page = page_;
     const auto finishVersion = [&]() {
