@@ -68,13 +68,17 @@ export interface PerformanceMetrics {
   decodeApplyMicros: number;
   snapshotEngineMicros: number;
   snapshotConvertMicros: number;
+  snapshotTraditionalMicros: number;
   snapshotNapiMicros: number;
+  commitTraditionalMicros: number;
   decodeCount: number;
   snapshotCount: number;
   expandedStates: number;
   rawLength: number;
   candidateCount: number;
   allCandidateCount: number;
+  traditionalCacheHits: number;
+  traditionalCacheMisses: number;
 }
 
 export interface ConfigureOptions {
@@ -131,6 +135,8 @@ export const unloadModel: (handle: number) => void;
 export const getStatus: (handle: number) => SessionStatus;
 export const configureShortcut: (handle: number, options: ConfigureOptions) => boolean;
 export const setPrivateInput: (handle: number, privateInput: boolean) => void;
+export const setTraditionalMode: (handle: number, mode: number) => boolean;
+export const convertTraditionalText: (text: string, mode: number) => string;
 export const clearLearning: (handle: number) => boolean;
 export const getLearningCount: (handle: number) => number;
 export const setPerformanceDiagnostics: (handle: number, enabled: boolean) => void;

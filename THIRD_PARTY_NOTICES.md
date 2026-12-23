@@ -14,6 +14,18 @@
 `SampleIME/` 目录没有复制到本鸿蒙移植工程；本项目仅使用其跨平台原生输入核心及
 本工程新增的 N-API 桥接与 ArkTS 适配代码。
 
+## OpenCC 繁体转换数据
+
+- 项目：OpenCC 1.4.2，<https://github.com/BYVoid/OpenCC>
+- 许可证：Apache-2.0，许可证全文见
+  [`third_party/opencc/LICENSE`](third_party/opencc/LICENSE)
+- 保留内容：`third_party/opencc/data/` 下用于生成通用繁体、台湾正体和香港繁体
+  转换表的 OpenCC 配置与字典文件，以及上游 `README.md`、`AUTHORS` 和 `LICENSE`。
+- 生成文件：`entry/src/main/cpp/traditional_data.inc` 由
+  [`tools/generate_traditional_data.py`](tools/generate_traditional_data.py) 根据上述
+  OpenCC 数据生成，随输入法原生库编译。生成表只保留转换所需的最长匹配前缀树，
+  不包含 OpenCC 的运行时实现。
+
 ## Unicode 字符属性数据
 
 移植核心中的 `GraphemeData.inc` 与 `UnicodeData.inc` 为生成表，文件头标注生成

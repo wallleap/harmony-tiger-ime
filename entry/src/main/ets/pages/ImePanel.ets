@@ -38,11 +38,13 @@ import {
   ClipboardItemView,
   CLIPBOARD_HISTORY_LIMIT,
   cloneSettings,
+  cloneTraditionalInputSettings,
   DEFAULT_SCHEME_NAME,
   DEFAULT_MODEL_VIEW,
   DEFAULT_SETTINGS,
   DEFAULT_STATUS_VIEW,
   DEFAULT_TOOLBAR_SHORTCUT_IDS,
+  DEFAULT_TRADITIONAL_INPUT_SETTINGS,
   EMPTY_FLOATING_TOOL_REQUEST,
   EMPTY_SNAPSHOT,
   FLOATING_CANDIDATE_BAR_HEIGHT,
@@ -67,6 +69,11 @@ import {
   STORAGE_PHRASE_ITEMS,
   STORAGE_TEMPORARY_SOFT_KEYBOARD,
   STORAGE_TOOLBAR_SHORTCUT_IDS,
+  STORAGE_TRADITIONAL_INPUT,
+  TRADITIONAL_VARIANT_GENERAL,
+  TRADITIONAL_VARIANT_HONG_KONG,
+  TRADITIONAL_VARIANT_TAIWAN,
+  TraditionalInputSettings,
   STORAGE_VOICE_TEXT,
   STORAGE_VOICE_STATE,
   STORAGE_VOICE_KEY_SAVED,
@@ -256,6 +263,34 @@ interface SettingsEntry {
   icon: Resource;
 }
 
+interface TraditionalVariantOption {
+  id: string;
+  label: string;
+  subtitle: string;
+  example: string;
+}
+
+const TRADITIONAL_VARIANT_OPTIONS: TraditionalVariantOption[] = [
+  {
+    id: TRADITIONAL_VARIANT_GENERAL,
+    label: '通用繁体',
+    subtitle: '只转换繁体字形，不套用地区用词',
+    example: '里面 → 裏面'
+  },
+  {
+    id: TRADITIONAL_VARIANT_TAIWAN,
+    label: '台湾正体',
+    subtitle: '使用台湾惯用字形和地区词汇',
+    example: '里面/软件/内存 → 裡面/軟體/記憶體'
+  },
+  {
+    id: TRADITIONAL_VARIANT_HONG_KONG,
+    label: '香港繁体',
+    subtitle: '使用香港习惯字形',
+    example: '为/卫 → 為/衞'
+  }
+];
+
 interface MainAppEntryTarget {
   page: string;
   section: string;
@@ -279,6 +314,7 @@ const COMMENT_GROUP_TEMPORARY = 'temporary';
 
 const SETTINGS_ENTRIES: SettingsEntry[] = [
   { id: 'settingsScheme', label: '输入方案', icon: $r('app.media.ic_method_line') },
+  { id: 'settingsTraditional', label: '繁体输入', icon: $r('app.media.ic_traditional_line') },
   { id: 'settingsLayout', label: '键盘布局', icon: $r('app.media.ic_keyboard_line') },
   { id: 'emoji', label: '表情', icon: $r('app.media.ic_emoji_line') },
   { id: 'clipboard', label: '剪贴板', icon: $r('app.media.ic_clipboard_line') },
@@ -1307,6 +1343,8 @@ struct ImePanel {
   @StorageLink('imeSettings') settings: ImeSettings = cloneSettings(DEFAULT_SETTINGS);
   @StorageLink(STORAGE_KEYBOARD_LAYOUT) keyboardLayout: number = 26;
   @StorageLink(STORAGE_TOOLBAR_SHORTCUT_IDS) toolbarShortcutIds: string[] = DEFAULT_TOOLBAR_SHORTCUT_IDS.slice();
+  @StorageLink(STORAGE_TRADITIONAL_INPUT) traditionalInput: TraditionalInputSettings =
+    cloneTraditionalInputSettings(DEFAULT_TRADITIONAL_INPUT_SETTINGS);
   @StorageLink('imeModel') @Watch('onModelChanged') model: ModelView = DEFAULT_MODEL_VIEW;
   @StorageLink('imeStatus') status: StatusView = DEFAULT_STATUS_VIEW;
   @StorageLink('imeReady') @Watch('onReadyChanged') ready: boolean = false;
@@ -2231,7 +2269,8 @@ struct ImePanel {
   private isSettingsDetailView(view: string): boolean {
     return view === 'model' || view === 'learning' || view === 'settingsScheme' ||
       view === 'settingsCandidate' || view === 'settingsBehavior' ||
-      view === 'settingsKeys' || view === 'settingsLayout' || view === 'settingsVoice' || view === 'settingsSentence' ||
+      view === 'settingsKeys' || view === 'settingsLayout' || view === 'settingsVoice' ||
+      view === 'settingsTraditional' || view === 'settingsSentence' ||
       view === 'settingsComments' || view === 'settingsToolbar';
   }
 
@@ -3213,6 +3252,9 @@ struct ImePanel {
     if (this.panelView === 'settingsVoice') {
       return '语音输入';
     }
+    if (this.panelView === 'settingsTraditional') {
+      return '繁体输入';
+    }
     if (this.panelView === 'settingsSentence') {
       return '整句输入';
     }
@@ -3841,7 +3883,15 @@ struct ImePanel {
         this.showToast('皮肤功能开发中');
         break;
       case 'traditional':
-        this.showToast('繁体输入功能开发中');
+        {
+          const controller = this.controller();
+          const enabled = !this.traditionalInput.enabled;
+          if (controller === null || !controller.setTraditionalEnabled(enabled)) {
+            this.showToast('繁体输入切换失败，请重试');
+            break;
+          }
+          this.showToast(enabled ? '已开启繁体输入' : '已关闭繁体输入');
+        }
         break;
       case 'feedback':
         this.showToast('音效振动功能开发中');
@@ -3856,6 +3906,7 @@ struct ImePanel {
       case 'settingsKeys':
       case 'settingsLayout':
       case 'settingsVoice':
+      case 'settingsTraditional':
       case 'settingsSentence':
       case 'model':
       case 'learning':
@@ -4011,6 +4062,16 @@ struct ImePanel {
       }
     }
     return false;
+  }
+
+  private keyboardShortcutTint(id: string): Resource {
+    if (id === 'annotation' && this.hasEnabledComment()) {
+      return $r('app.color.brand_primary');
+    }
+    if (id === 'traditional' && this.traditionalInput.enabled) {
+      return $r('app.color.brand_primary');
+    }
+    return $r('app.color.text_secondary');
   }
 
   private candidateAnnotation(item: CandidateView): string {
@@ -4660,6 +4721,23 @@ struct ImePanel {
     const controller = this.controller();
     if (controller !== null) {
       controller.setSettingBoolean(name, value);
+    }
+  }
+
+  private traditionalEnabled(enabled: boolean): void {
+    const controller = this.controller();
+    if (controller === null || !controller.setTraditionalEnabled(enabled)) {
+      this.showToast('繁体输入保存失败，请重试');
+    }
+  }
+
+  private selectTraditionalVariant(variant: string): void {
+    if (variant === this.traditionalInput.variant) {
+      return;
+    }
+    const controller = this.controller();
+    if (controller === null || !controller.setTraditionalVariant(variant)) {
+      this.showToast('繁体输入保存失败，请重试');
     }
   }
 
@@ -5827,8 +5905,7 @@ struct ImePanel {
                 KeyboardIcon({
                   icon: shortcut.icon,
                   iconSize: TOOLBAR_ICON_SIZE,
-                  tint: shortcut.id === 'annotation' && this.hasEnabledComment()
-                    ? $r('app.color.brand_primary') : $r('app.color.text_secondary')
+                  tint: this.keyboardShortcutTint(shortcut.id)
                 })
               }
               .width(this.toolbarSlotWidth())
@@ -8848,6 +8925,8 @@ struct ImePanel {
         this.SettingsKeysView()
       } else if (this.panelView === 'settingsVoice') {
         this.SettingsVoiceView()
+      } else if (this.panelView === 'settingsTraditional') {
+        this.SettingsTraditionalView()
       } else if (this.panelView === 'settingsSentence') {
         this.SettingsSentenceView()
       } else if (this.panelView === 'settingsComments') {
@@ -8896,8 +8975,7 @@ struct ImePanel {
         KeyboardIcon({
           icon: shortcut.icon,
           iconSize: 24,
-          tint: shortcut.id === 'annotation' && this.hasEnabledComment()
-            ? $r('app.color.brand_primary') : $r('app.color.text_secondary')
+          tint: this.keyboardShortcutTint(shortcut.id)
         })
       }
       .width(44)
@@ -9442,6 +9520,114 @@ struct ImePanel {
         .padding({ top: 8, bottom: 8 })
         .backgroundColor($r('app.color.bg_surface'))
         .borderRadius(16)
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 16 })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .scrollable(ScrollDirection.Vertical)
+    .scrollBar(BarState.Auto)
+    .align(Alignment.Top)
+  }
+
+  @Builder
+  TraditionalVariantRow(option: TraditionalVariantOption) {
+    Row({ space: 12 }) {
+      Column({ space: 2 }) {
+        Text(option.label)
+          .fontSize(16)
+          .lineHeight(24)
+          .fontColor($r('app.color.text_primary'))
+        Text(option.subtitle)
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_secondary'))
+        Text(option.example)
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_tertiary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      Text(this.traditionalInput.variant === option.id ? '✓' : '')
+        .width(22)
+        .fontSize(18)
+        .textAlign(TextAlign.Center)
+        .fontColor($r('app.color.brand_primary'))
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 66 })
+    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+    .alignItems(VerticalAlign.Center)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+    .accessibilityText(this.traditionalInput.variant === option.id
+      ? `${option.label}，已选中，${option.subtitle}`
+      : `${option.label}，${option.subtitle}`)
+    .onClick(() => {
+      this.selectTraditionalVariant(option.id);
+    })
+  }
+
+  @Builder
+  SettingsTraditionalView() {
+    Scroll() {
+      Column({ space: 12 }) {
+        Column() {
+          SettingSwitchRow({
+            title: '繁体输入',
+            subtitle: '候选、上屏、语音结果和常用语按所选规范转换为繁体；剪贴板保持原文',
+            isOn: this.traditionalInput.enabled,
+            onToggle: (value: boolean) => {
+              this.traditionalEnabled(value);
+            }
+          })
+        }
+        .width('100%')
+        .padding({ top: 8, bottom: 8 })
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(16)
+
+        Column({ space: 8 }) {
+          Text('转换规范')
+            .fontSize(14)
+            .lineHeight(20)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_primary'))
+            .width('100%')
+            .padding({ left: 16, right: 16 })
+
+          Column() {
+            ForEach(TRADITIONAL_VARIANT_OPTIONS, (option: TraditionalVariantOption, index: number) => {
+              Column() {
+                this.TraditionalVariantRow(option)
+                if (index < TRADITIONAL_VARIANT_OPTIONS.length - 1) {
+                  Divider()
+                    .color($r('app.color.divider'))
+                    .strokeWidth(1)
+                    .margin({ left: 16, right: 16 })
+                }
+              }
+              .width('100%')
+            }, (option: TraditionalVariantOption) => option.id)
+          }
+          .width('100%')
+          .padding({ top: 4, bottom: 4 })
+          .backgroundColor($r('app.color.bg_surface'))
+          .borderRadius(16)
+
+          Text('未开启繁体输入时也可先选择规范；工具栏切换会沿用这里的选择。')
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+            .padding({ left: 16, right: 16 })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 8, bottom: 16 })

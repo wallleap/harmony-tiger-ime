@@ -11,6 +11,7 @@ export const STORAGE_CHINESE: string = 'imeChinese';
 export const STORAGE_SETTINGS: string = 'imeSettings';
 export const STORAGE_KEYBOARD_LAYOUT: string = 'imeKeyboardLayout';
 export const STORAGE_TOOLBAR_SHORTCUT_IDS: string = 'imeToolbarShortcutIds';
+export const STORAGE_TRADITIONAL_INPUT: string = 'imeTraditionalInput';
 export const STORAGE_MODEL: string = 'imeModel';
 export const STORAGE_STATUS: string = 'imeStatus';
 export const STORAGE_READY: string = 'imeReady';
@@ -181,6 +182,24 @@ export interface PhraseItemView {
   code: string;
 }
 
+export interface TraditionalInputSettings {
+  enabled: boolean;
+  variant: string;
+}
+
+export const TRADITIONAL_VARIANT_GENERAL: string = 'general';
+export const TRADITIONAL_VARIANT_TAIWAN: string = 'taiwan';
+export const TRADITIONAL_VARIANT_HONG_KONG: string = 'hongkong';
+export const TRADITIONAL_VARIANTS: string[] = [
+  TRADITIONAL_VARIANT_GENERAL,
+  TRADITIONAL_VARIANT_TAIWAN,
+  TRADITIONAL_VARIANT_HONG_KONG
+];
+export const DEFAULT_TRADITIONAL_INPUT_SETTINGS: TraditionalInputSettings = {
+  enabled: false,
+  variant: TRADITIONAL_VARIANT_GENERAL
+};
+
 export const EMPTY_SNAPSHOT: SnapshotView = {
   chinese: true,
   mode: 1,
@@ -312,6 +331,42 @@ export const DEFAULT_KEYBOARD_LAYOUT: number = 26;
 export function normalizeKeyboardLayout(value: number | undefined): number {
   return value === 9 || value === 14 || value === 18 || value === 26
     ? value : DEFAULT_KEYBOARD_LAYOUT;
+}
+
+export function normalizeTraditionalVariant(value: string | undefined): string {
+  return value !== undefined && TRADITIONAL_VARIANTS.indexOf(value) >= 0
+    ? value : TRADITIONAL_VARIANT_GENERAL;
+}
+
+export function normalizeTraditionalInputSettings(
+  input: TraditionalInputSettings | undefined
+): TraditionalInputSettings {
+  return {
+    enabled: input?.enabled === true,
+    variant: normalizeTraditionalVariant(input?.variant)
+  };
+}
+
+export function cloneTraditionalInputSettings(
+  input: TraditionalInputSettings
+): TraditionalInputSettings {
+  return {
+    enabled: input.enabled === true,
+    variant: normalizeTraditionalVariant(input.variant)
+  };
+}
+
+export function traditionalInputMode(input: TraditionalInputSettings): number {
+  if (!input.enabled) {
+    return 0;
+  }
+  if (input.variant === TRADITIONAL_VARIANT_TAIWAN) {
+    return 2;
+  }
+  if (input.variant === TRADITIONAL_VARIANT_HONG_KONG) {
+    return 3;
+  }
+  return 1;
 }
 
 export function keyboardLayoutName(layout: number): string {

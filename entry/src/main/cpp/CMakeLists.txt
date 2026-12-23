@@ -12,6 +12,7 @@ include_directories(
 add_library(tiger_ime SHARED
     napi_init.cpp
     ime_bridge.cpp
+    traditional_chinese.cpp
     ${TIGIRL_CORE}/AddWord.cpp
     ${TIGIRL_CORE}/CandidatePresentation.cpp
     ${TIGIRL_CORE}/Dictionary.cpp

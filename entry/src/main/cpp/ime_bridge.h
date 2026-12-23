@@ -79,13 +79,17 @@ struct PerformanceMetrics {
     std::uint64_t decodeApplyMicros = 0;
     std::uint64_t snapshotEngineMicros = 0;
     std::uint64_t snapshotConvertMicros = 0;
+    std::uint64_t snapshotTraditionalMicros = 0;
     std::uint64_t snapshotNapiMicros = 0;
+    std::uint64_t commitTraditionalMicros = 0;
     std::uint32_t decodeCount = 0;
     std::uint32_t snapshotCount = 0;
     std::uint32_t expandedStates = 0;
     std::uint32_t rawLength = 0;
     std::uint32_t candidateCount = 0;
     std::uint32_t allCandidateCount = 0;
+    std::uint32_t traditionalCacheHits = 0;
+    std::uint32_t traditionalCacheMisses = 0;
 };
 
 std::intptr_t createSession(
@@ -154,6 +158,8 @@ bool configureShortcut(
     bool selfLearning);
 
 void setPrivateInput(std::intptr_t handle, bool privateInput);
+bool setTraditionalMode(std::intptr_t handle, int mode);
+std::u16string convertTraditionalText(const std::u16string& text, int mode);
 bool clearLearning(std::intptr_t handle);
 std::size_t learningCount(std::intptr_t handle);
 

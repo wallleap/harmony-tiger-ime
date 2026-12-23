@@ -9,6 +9,7 @@ set(NATIVE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../entry/src/main/cpp")
 
 add_library(tigirl_core STATIC
     ${NATIVE_ROOT}/ime_bridge.cpp
+    ${NATIVE_ROOT}/traditional_chinese.cpp
     ${TIGIRL_CORE}/AddWord.cpp
     ${TIGIRL_CORE}/CandidatePresentation.cpp
     ${TIGIRL_CORE}/Dictionary.cpp
@@ -40,9 +41,13 @@ target_link_libraries(tigirl_core PUBLIC z)
 add_executable(tiger_core_tests core_tests.cpp)
 target_link_libraries(tiger_core_tests PRIVATE tigirl_core)
 
+add_executable(tiger_traditional_tests traditional_tests.cpp)
+target_link_libraries(tiger_traditional_tests PRIVATE tigirl_core)
+
 add_executable(tiger_data_build tiger_data_build.cpp)
 target_link_libraries(tiger_data_build PRIVATE tigirl_core)
 
 enable_testing()
 add_test(NAME tiger_core_tests COMMAND tiger_core_tests)
+add_test(NAME tiger_traditional_tests COMMAND tiger_traditional_tests)
 

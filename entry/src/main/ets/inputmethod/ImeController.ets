@@ -30,6 +30,8 @@ import {
   setCompositionGroups as nativeSetCompositionGroups,
   setCompositionRaw as nativeSetCompositionRaw,
   setPrivateInput,
+  setTraditionalMode as nativeSetTraditionalMode,
+  convertTraditionalText as nativeConvertTraditionalText,
   setSentenceDecodeListener,
   setPerformanceDiagnostics as nativeSetPerformanceDiagnostics,
   ConfigureOptions as NativeConfigureOptions,
@@ -46,12 +48,14 @@ import {
   cloneClipboardItems,
   clonePhraseItems,
   cloneSettings,
+  cloneTraditionalInputSettings,
   CursorView,
   DEFAULT_KEYBOARD_LAYOUT,
   DEFAULT_MODEL_VIEW,
   DEFAULT_SETTINGS,
   DEFAULT_STATUS_VIEW,
   DEFAULT_TOOLBAR_SHORTCUT_IDS,
+  DEFAULT_TRADITIONAL_INPUT_SETTINGS,
   EMPTY_FLOATING_TOOL_REQUEST,
   EMPTY_CURSOR,
   EMPTY_SNAPSHOT,
@@ -67,10 +71,14 @@ import {
   normalizeKeyboardLayout,
   normalizeSettings,
   normalizeToolbarShortcutIds,
+  normalizeTraditionalInputSettings,
+  normalizeTraditionalVariant,
   PhraseItemView,
   PHRASE_LIMIT,
   SnapshotView,
   StatusView,
+  traditionalInputMode,
+  TraditionalInputSettings,
   STORAGE_CLIPBOARD_AVAILABLE,
   STORAGE_CLIPBOARD_ITEMS,
   STORAGE_CLIPBOARD_PERMISSION_GRANTED,
@@ -101,6 +109,7 @@ import {
   STORAGE_STATUS,
   STORAGE_TEMPORARY_SOFT_KEYBOARD,
   STORAGE_TOOLBAR_SHORTCUT_IDS,
+  STORAGE_TRADITIONAL_INPUT,
   STORAGE_VOICE_TEXT,
   STORAGE_VOICE_STATE,
   STORAGE_VOICE_KEY_SAVED,
@@ -111,7 +120,12 @@ import {
 } from './ImeTypes';
 import { hasClipboardPermission } from './ClipboardPermission';
 import { ClipboardStore } from './ClipboardStore';
-import { imeLocalDirectory, KeyboardLayoutStore, ToolbarShortcutStore } from './ImeLocalStore';
+import {
+  imeLocalDirectory,
+  KeyboardLayoutStore,
+  ToolbarShortcutStore,
+  TraditionalInputStore
+} from './ImeLocalStore';
 import { openInputMethodSettings } from './InputMethodSettingsGuide';
 import { LearningCommandStore } from './LearningStore';
 import { ModelManager } from './ModelManager';
@@ -295,9 +309,13 @@ function mergeOutcome(first: NativeKeyOutcome, second: NativeKeyOutcome): Native
   };
 }
 
-function toSnapshotView(data: NativeSnapshotData, previous: SnapshotView | null): SnapshotView {
-  const reusable = previous !== null && data.version !== 0 && data.version === previous.version &&
-    data.raw === previous.raw && data.mode === previous.mode;
+function toSnapshotView(
+  data: NativeSnapshotData,
+  previous: SnapshotView | null,
+  traditionalModeUnchanged: boolean
+): SnapshotView {
+  const reusable = traditionalModeUnchanged && previous !== null && data.version !== 0 &&
+    data.version === previous.version && data.raw === previous.raw && data.mode === previous.mode;
   const prior = previous as SnapshotView;
   const allCandidates: CandidateView[] = reusable ? prior.allCandidates : data.allCandidates;
   const candidates: CandidateView[] = reusable ? prior.candidates :
@@ -353,17 +371,21 @@ export class ImeController {
   private readonly imeLocalDirectory: string;
   private readonly keyboardLayoutStore: KeyboardLayoutStore;
   private readonly toolbarShortcutStore: ToolbarShortcutStore;
+  private readonly traditionalInputStore: TraditionalInputStore;
   private settingsStore: SettingsStore;
   private clipboardStore: ClipboardStore;
   private modelManager: ModelManager;
   private keyboardLayout: number = DEFAULT_KEYBOARD_LAYOUT;
   private toolbarShortcutIds: string[] = DEFAULT_TOOLBAR_SHORTCUT_IDS.slice();
+  private traditionalInput: TraditionalInputSettings =
+    cloneTraditionalInputSettings(DEFAULT_TRADITIONAL_INPUT_SETTINGS);
 
   private handle: number = 0;
   private ready: boolean = false;
   private destroyed: boolean = false;
   private settings: ImeSettings = cloneSettings(DEFAULT_SETTINGS);
   private snapshot: SnapshotView = EMPTY_SNAPSHOT;
+  private snapshotTraditionalMode: number = 0;
   private statusView: StatusView = DEFAULT_STATUS_VIEW;
   private cursor: CursorView = EMPTY_CURSOR;
 
@@ -1061,6 +1083,7 @@ export class ImeController {
     this.imeLocalDirectory = imeLocalDirectory(context.filesDir);
     this.keyboardLayoutStore = new KeyboardLayoutStore(context.filesDir);
     this.toolbarShortcutStore = new ToolbarShortcutStore(context.filesDir);
+    this.traditionalInputStore = new TraditionalInputStore(context.filesDir);
     this.coreDirectory = `${context.filesDir}/core`;
     this.modelsDirectory = `${context.filesDir}/models`;
     this.configDirectory = this.localConfigDirectory;
@@ -1114,6 +1137,7 @@ export class ImeController {
     this.clipboardStore.migrateClipboardFrom(this.localConfigDirectory);
     this.keyboardLayout = this.loadKeyboardLayout();
     this.toolbarShortcutIds = this.loadToolbarShortcutIds();
+    this.traditionalInput = this.loadTraditionalInput();
     this.settings = this.settingsStore.load();
     this.publishSettings();
     this.loadClipboardData();
@@ -1212,6 +1236,14 @@ export class ImeController {
         errorText(error as Error));
     }
     return ids;
+  }
+
+  private loadTraditionalInput(): TraditionalInputSettings {
+    const stored = this.traditionalInputStore.load();
+    if (stored !== null) {
+      return normalizeTraditionalInputSettings(stored);
+    }
+    return cloneTraditionalInputSettings(DEFAULT_TRADITIONAL_INPUT_SETTINGS);
   }
 
   private async loadSavedVoiceHotwords(): Promise<void> {
@@ -2786,7 +2818,7 @@ export class ImeController {
   private isSettingsGroupView(view: string): boolean {
     return view === 'settingsScheme' || view === 'settingsCandidate' ||
       view === 'settingsBehavior' || view === 'settingsKeys' || view === 'settingsLayout' ||
-      view === 'settingsVoice' ||
+      view === 'settingsVoice' || view === 'settingsTraditional' ||
       view === 'settingsSentence' || view === 'settingsComments' || view === 'settingsToolbar';
   }
 
@@ -2816,6 +2848,63 @@ export class ImeController {
     this.toolbarShortcutIds = normalized;
     this.publishSettings();
     return true;
+  }
+
+  toggleTraditionalInput(): boolean {
+    return this.setTraditionalEnabled(!this.traditionalInput.enabled);
+  }
+
+  setTraditionalEnabled(enabled: boolean): boolean {
+    return this.applyTraditionalInputSettings({
+      enabled: enabled,
+      variant: this.traditionalInput.variant
+    });
+  }
+
+  setTraditionalVariant(variant: string): boolean {
+    return this.applyTraditionalInputSettings({
+      enabled: this.traditionalInput.enabled,
+      variant: normalizeTraditionalVariant(variant)
+    });
+  }
+
+  private applyTraditionalInputSettings(input: TraditionalInputSettings): boolean {
+    const next = normalizeTraditionalInputSettings(input);
+    if (next.enabled === this.traditionalInput.enabled && next.variant === this.traditionalInput.variant) {
+      return true;
+    }
+    try {
+      this.traditionalInputStore.save(next);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'save traditional input failed: %{public}s', errorText(error as Error));
+      return false;
+    }
+
+    this.traditionalInput = next;
+    this.publishSettings();
+    if (this.handle > 0) {
+      try {
+        nativeSetTraditionalMode(this.handle, traditionalInputMode(next));
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'set traditional mode failed: %{public}s', errorText(error as Error));
+      }
+    }
+    const view = this.readSnapshotView();
+    this.applyEditorState('', view, true, this.compositionCursor);
+    return true;
+  }
+
+  convertTraditionalLiteral(text: string): string {
+    const mode = traditionalInputMode(this.traditionalInput);
+    if (mode === 0 || text.length === 0) {
+      return text;
+    }
+    try {
+      return nativeConvertTraditionalText(text, mode);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'convert traditional literal failed: %{public}s', errorText(error as Error));
+      return text;
+    }
   }
 
   setTempCommentOrder(order: string[]): void {
@@ -2997,7 +3086,7 @@ export class ImeController {
     if (item === null) {
       return false;
     }
-    this.commitLiteral(item.text);
+    this.commitLiteral(this.convertTraditionalLiteral(item.text));
     return true;
   }
 
@@ -3454,6 +3543,7 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_SETTINGS, cloneSettings(this.settings));
     AppStorage.setOrCreate(STORAGE_KEYBOARD_LAYOUT, this.keyboardLayout);
     AppStorage.setOrCreate(STORAGE_TOOLBAR_SHORTCUT_IDS, this.toolbarShortcutIds.slice());
+    AppStorage.setOrCreate(STORAGE_TRADITIONAL_INPUT, cloneTraditionalInputSettings(this.traditionalInput));
   }
 
   private applyNativeSettings(): void {
@@ -3478,6 +3568,11 @@ export class ImeController {
       configureShortcut(this.handle, options);
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'configureShortcut failed: %{public}s', errorText(error as Error));
+    }
+    try {
+      nativeSetTraditionalMode(this.handle, traditionalInputMode(this.traditionalInput));
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'set traditional mode failed: %{public}s', errorText(error as Error));
     }
     try {
       nativeSetPerformanceDiagnostics(this.handle, this.settings.performanceDiagnostics);
@@ -4033,15 +4128,16 @@ export class ImeController {
           this.cancelVoiceAfterEditorChange();
           return;
         }
-        this.voiceText = text;
-        AppStorage.setOrCreate(STORAGE_VOICE_TEXT, text);
+        const convertedText = this.convertTraditionalLiteral(text);
+        this.voiceText = convertedText;
+        AppStorage.setOrCreate(STORAGE_VOICE_TEXT, convertedText);
         if (AppStorage.get<string>(STORAGE_VOICE_STATE) !== 'finishing') {
           AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'recording');
         }
         if (this.voicePreviewInEditor) {
-          this.updateEditorPreview('', text);
-          this.voicePreviewLength = text.length;
-          this.voicePreviewMaxLength = Math.max(this.voicePreviewMaxLength, text.length);
+          this.updateEditorPreview('', convertedText);
+          this.voicePreviewLength = convertedText.length;
+          this.voicePreviewMaxLength = Math.max(this.voicePreviewMaxLength, convertedText.length);
         }
       },
       (text: string) => {
@@ -4052,8 +4148,9 @@ export class ImeController {
           this.cancelVoiceAfterEditorChange();
           return;
         }
-        this.voiceText = text;
-        this.updateEditorPreview(text, '');
+        const convertedText = this.convertTraditionalLiteral(text);
+        this.voiceText = convertedText;
+        this.updateEditorPreview(convertedText, '');
         this.voice = null;
         this.voiceToolbarTrigger = false;
         this.voicePreviewInEditor = false;
@@ -4867,9 +4964,12 @@ export class ImeController {
       return EMPTY_SNAPSHOT;
     }
     try {
+      const traditionalMode = traditionalInputMode(this.traditionalInput);
+      const traditionalModeUnchanged = traditionalMode === this.snapshotTraditionalMode;
+      this.snapshotTraditionalMode = traditionalMode;
       const data = getSnapshot(this.handle, this.hasActiveCandidatePanel());
       const conversionStart = this.activePerformanceRequest !== null ? performanceNanos() : 0;
-      const view = toSnapshotView(data, this.snapshot);
+      const view = toSnapshotView(data, this.snapshot, traditionalModeUnchanged);
       if (this.activePerformanceRequest !== null) {
         this.activePerformanceRequest.snapshotViewMicros += elapsedMicros(conversionStart);
         this.activePerformanceRequest.snapshotReads++;
@@ -4962,9 +5062,13 @@ export class ImeController {
         ` decode_expand_ms=${metrics.decodeExpandMicros / 1000} decode_emit_ms=${metrics.decodeEmitMicros / 1000}` +
         ` decode_apply_ms=${metrics.decodeApplyMicros / 1000} snapshot_engine_ms=${metrics.snapshotEngineMicros / 1000}` +
         ` snapshot_convert_ms=${metrics.snapshotConvertMicros / 1000} snapshot_napi_ms=${metrics.snapshotNapiMicros / 1000}` +
+        ` snapshot_traditional_ms=${metrics.snapshotTraditionalMicros / 1000}` +
+        ` commit_traditional_ms=${metrics.commitTraditionalMicros / 1000}` +
         ` snapshot_view_ms=${request.snapshotViewMicros / 1000} publish_ms=${publishMicros / 1000}` +
         ` decodes=${metrics.decodeCount} expanded=${metrics.expandedStates} raw_length=${view.raw.length}` +
-        ` candidates=${view.candidates.length} all_candidates=${view.allCandidates.length} snapshot_reads=${request.snapshotReads}`
+        ` candidates=${view.candidates.length} all_candidates=${view.allCandidates.length}` +
+        ` traditional_cache=${metrics.traditionalCacheHits}/${metrics.traditionalCacheHits + metrics.traditionalCacheMisses}` +
+        ` snapshot_reads=${request.snapshotReads}`
       );
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'getPerformanceMetrics failed: %{public}s', errorText(error as Error));

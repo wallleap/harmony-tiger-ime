@@ -1,4 +1,5 @@
 #include "ime_bridge.h"
+#include "traditional_chinese.h"
 
 #include "tigirl/Dictionary.h"
 #include "tigirl/Engine.h"
@@ -85,6 +86,8 @@ struct Session {
     bool autoCommit = true;
     bool selfLearningEnabled = true;
     bool privateInput = false;
+    int traditionalMode = kTraditionalModeOff;
+    TraditionalConverterCache traditionalCache;
 
     std::u16string modelError;
     std::u16string sentenceError;
@@ -126,7 +129,9 @@ void addMetrics(PerformanceMetrics& target, const PerformanceMetrics& source) {
     target.decodeApplyMicros += source.decodeApplyMicros;
     target.snapshotEngineMicros += source.snapshotEngineMicros;
     target.snapshotConvertMicros += source.snapshotConvertMicros;
+    target.snapshotTraditionalMicros += source.snapshotTraditionalMicros;
     target.snapshotNapiMicros += source.snapshotNapiMicros;
+    target.commitTraditionalMicros += source.commitTraditionalMicros;
     target.decodeCount += source.decodeCount;
     target.snapshotCount += source.snapshotCount;
     target.expandedStates += source.expandedStates;
@@ -134,6 +139,8 @@ void addMetrics(PerformanceMetrics& target, const PerformanceMetrics& source) {
     target.candidateCount = source.candidateCount != 0 ? source.candidateCount : target.candidateCount;
     target.allCandidateCount = source.allCandidateCount != 0
         ? source.allCandidateCount : target.allCandidateCount;
+    target.traditionalCacheHits += source.traditionalCacheHits;
+    target.traditionalCacheMisses += source.traditionalCacheMisses;
 }
 
 std::u16string utf8ToUtf16(std::string_view value) {
@@ -416,13 +423,29 @@ tiger::SentencePathQueries makeQueries(tiger::SentenceDecoder* decoder) {
     return queries;
 }
 
-KeyOutcome outcomeFromResult(const tiger::KeyResult& result) {
+KeyOutcome outcomeFromResult(Session& session, const tiger::KeyResult& result) {
     KeyOutcome output;
     output.handled = result.handled;
     output.cancelComposition = result.cancelComposition;
     output.awaitSentenceDecode = result.awaitSentenceDecode;
     output.openAddWord = result.openAddWord;
-    output.commit = result.commit;
+    if (!result.commit.empty() && session.traditionalMode != kTraditionalModeOff) {
+        const bool trace = session.performanceDiagnostics.load(std::memory_order_relaxed);
+        const auto start = trace ? PerfClock::now() : PerfClock::time_point{};
+        bool cacheHit = false;
+        output.commit = session.traditionalCache.convert(
+            result.commit, session.traditionalMode, &cacheHit);
+        if (trace) {
+            addMicros(session.performance.commitTraditionalMicros, start);
+            if (cacheHit) {
+                ++session.performance.traditionalCacheHits;
+            } else {
+                ++session.performance.traditionalCacheMisses;
+            }
+        }
+    } else {
+        output.commit = result.commit;
+    }
     return output;
 }
 
@@ -683,7 +706,7 @@ KeyOutcome processKey(std::intptr_t handle, const KeyInput& input) {
     if (trace) {
         addMicros(session->performance.keyLearningMicros, learningStart);
     }
-    return outcomeFromResult(result);
+    return outcomeFromResult(*session, result);
 }
 
 KeyOutcome processLetterGroup(std::intptr_t handle, const std::u16string& letters) {
@@ -712,7 +735,7 @@ KeyOutcome processLetterGroup(std::intptr_t handle, const std::u16string& letter
     if (trace) {
         addMicros(session->performance.keyLearningMicros, learningStart);
     }
-    return outcomeFromResult(result);
+    return outcomeFromResult(*session, result);
 }
 
 KeyOutcome selectCandidate(std::intptr_t handle, std::uint32_t index) {
@@ -727,7 +750,7 @@ KeyOutcome selectCandidate(std::intptr_t handle, std::uint32_t index) {
     }
     commitUserChanges(*session);
     commitSentenceLearning(*session, *selected);
-    return outcomeFromResult(*selected);
+    return outcomeFromResult(*session, *selected);
 }
 
 KeyOutcome selectCandidateChecked(
@@ -740,25 +763,32 @@ KeyOutcome selectCandidateChecked(
     if (!session->engine) {
         throw std::runtime_error("IME engine is not initialized");
     }
+    const auto commitMatches = [&](const std::u16string& rawCommit) {
+        if (session->traditionalMode == kTraditionalModeOff) {
+            return rawCommit == expectedCommit;
+        }
+        return session->traditionalCache.convert(
+            rawCommit, session->traditionalMode) == expectedCommit;
+    };
     bool valid = false;
     const auto pageView = session->engine->snapshot(true);
     if (pageView.version == version) {
         std::uint32_t localIndex = index;
         if (pageView.mode == tiger::Mode::Sentence) {
             valid = localIndex < pageView.candidates.size() &&
-                pageView.candidates[localIndex].commit == expectedCommit;
+                commitMatches(pageView.candidates[localIndex].commit);
         } else {
             const auto start = static_cast<std::uint32_t>(pageView.page) *
                 static_cast<std::uint32_t>(session->engine->pageSize());
             valid = index >= start;
             localIndex = index - start;
             valid = valid && localIndex < pageView.candidates.size() &&
-                pageView.candidates[localIndex].commit == expectedCommit;
+                commitMatches(pageView.candidates[localIndex].commit);
         }
     } else {
         const auto view = session->engine->snapshot(false);
         valid = view.version == version && index < view.allCandidates.size() &&
-            view.allCandidates[index].commit == expectedCommit;
+            commitMatches(view.allCandidates[index].commit);
     }
     if (!valid) {
         return {};
@@ -769,7 +799,7 @@ KeyOutcome selectCandidateChecked(
     }
     commitUserChanges(*session);
     commitSentenceLearning(*session, *selected);
-    return outcomeFromResult(*selected);
+    return outcomeFromResult(*session, *selected);
 }
 
 KeyOutcome setChinese(std::intptr_t handle, bool chinese) {
@@ -781,7 +811,7 @@ KeyOutcome setChinese(std::intptr_t handle, bool chinese) {
     const auto result = session->engine->setChinese(chinese);
     commitUserChanges(*session);
     commitSentenceLearning(*session, result);
-    return outcomeFromResult(result);
+    return outcomeFromResult(*session, result);
 }
 
 bool setCompositionRaw(std::intptr_t handle, const std::u16string& raw) {
@@ -988,7 +1018,25 @@ SnapshotData snapshot(std::intptr_t handle, bool pageOnly) {
     data.chinese = source.chinese;
     data.mode = static_cast<int>(source.mode);
     data.raw = std::move(source.raw);
-    data.surface = std::move(source.surface);
+    const auto convertText = [&](const std::u16string& text) {
+        if (session->traditionalMode == kTraditionalModeOff || text.empty()) {
+            return text;
+        }
+        const auto traditionalStart = trace ? PerfClock::now() : PerfClock::time_point{};
+        bool cacheHit = false;
+        std::u16string converted = session->traditionalCache.convert(
+            text, session->traditionalMode, &cacheHit);
+        if (trace) {
+            addMicros(session->performance.snapshotTraditionalMicros, traditionalStart);
+            if (cacheHit) {
+                ++session->performance.traditionalCacheHits;
+            } else {
+                ++session->performance.traditionalCacheMisses;
+            }
+        }
+        return converted;
+    };
+    data.surface = convertText(source.surface);
     data.page = source.page;
     data.total = source.total;
     data.selectedCandidate = source.selectedCandidate;
@@ -998,17 +1046,27 @@ SnapshotData snapshot(std::intptr_t handle, bool pageOnly) {
     data.compositionGroups = std::move(source.compositionGroups);
     data.candidates.reserve(source.candidates.size());
     for (auto& candidate : source.candidates) {
+        std::u16string rawDisplay = std::move(candidate.display);
+        std::u16string rawCommit = std::move(candidate.commit);
+        std::u16string display = convertText(rawDisplay);
+        std::u16string commit = rawCommit == rawDisplay
+            ? display : convertText(rawCommit);
         data.candidates.push_back({
-            std::move(candidate.display),
-            std::move(candidate.commit),
+            std::move(display),
+            std::move(commit),
             std::move(candidate.annotation)});
     }
     if (!pageOnly) {
         data.allCandidates.reserve(source.allCandidates.size());
         for (auto& candidate : source.allCandidates) {
+            std::u16string rawDisplay = std::move(candidate.display);
+            std::u16string rawCommit = std::move(candidate.commit);
+            std::u16string display = convertText(rawDisplay);
+            std::u16string commit = rawCommit == rawDisplay
+                ? display : convertText(rawCommit);
             data.allCandidates.push_back({
-                std::move(candidate.display),
-                std::move(candidate.commit),
+                std::move(display),
+                std::move(commit),
                 std::move(candidate.annotation)});
         }
     }
@@ -1142,6 +1200,22 @@ void setPrivateInput(std::intptr_t handle, bool privateInput) {
     auto session = findSession(handle);
     std::lock_guard<std::mutex> lock(session->mutex);
     session->privateInput = privateInput;
+}
+
+bool setTraditionalMode(std::intptr_t handle, int mode) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    const int normalizedMode = normalizeTraditionalMode(mode);
+    if (session->traditionalMode == normalizedMode) {
+        return true;
+    }
+    session->traditionalMode = normalizedMode;
+    session->traditionalCache.clear();
+    return true;
+}
+
+std::u16string convertTraditionalText(const std::u16string& text, int mode) {
+    return convertTraditional(text, normalizeTraditionalMode(mode));
 }
 
 bool clearLearning(std::intptr_t handle) {

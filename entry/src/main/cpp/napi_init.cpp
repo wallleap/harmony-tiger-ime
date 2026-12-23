@@ -400,14 +400,20 @@ napi_value makePerformanceMetrics(napi_env env, const PerformanceMetrics& metric
         static_cast<double>(metrics.snapshotEngineMicros));
     setDouble(env, object, "snapshotConvertMicros",
         static_cast<double>(metrics.snapshotConvertMicros));
+    setDouble(env, object, "snapshotTraditionalMicros",
+        static_cast<double>(metrics.snapshotTraditionalMicros));
     setDouble(env, object, "snapshotNapiMicros",
         static_cast<double>(metrics.snapshotNapiMicros));
+    setDouble(env, object, "commitTraditionalMicros",
+        static_cast<double>(metrics.commitTraditionalMicros));
     setUint(env, object, "decodeCount", metrics.decodeCount);
     setUint(env, object, "snapshotCount", metrics.snapshotCount);
     setUint(env, object, "expandedStates", metrics.expandedStates);
     setUint(env, object, "rawLength", metrics.rawLength);
     setUint(env, object, "candidateCount", metrics.candidateCount);
     setUint(env, object, "allCandidateCount", metrics.allCandidateCount);
+    setUint(env, object, "traditionalCacheHits", metrics.traditionalCacheHits);
+    setUint(env, object, "traditionalCacheMisses", metrics.traditionalCacheMisses);
     return object;
 }
 
@@ -795,6 +801,31 @@ napi_value SetPrivateInput(napi_env env, napi_callback_info info) {
     });
 }
 
+napi_value SetTraditionalMode(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        napi_value result = nullptr;
+        napi_get_boolean(
+            env,
+            setTraditionalMode(
+                handleValue(env, args[0]),
+                static_cast<int>(int64Value(env, args[1], "traditional mode"))),
+            &result);
+        return result;
+    });
+}
+
+napi_value ConvertTraditionalText(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        return utf16String(
+            env,
+            convertTraditionalText(
+                string16FromValue(env, args[0], "text"),
+                static_cast<int>(int64Value(env, args[1], "traditional mode"))));
+    });
+}
+
 napi_value ClearLearning(napi_env env, napi_callback_info info) {
     return guard(env, [&]() {
         const auto args = getArgs(env, info, 1);
@@ -945,6 +976,8 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "getStatus", nullptr, GetStatus, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "configureShortcut", nullptr, ConfigureShortcut, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setPrivateInput", nullptr, SetPrivateInput, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setTraditionalMode", nullptr, SetTraditionalMode, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "convertTraditionalText", nullptr, ConvertTraditionalText, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "clearLearning", nullptr, ClearLearning, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getLearningCount", nullptr, GetLearningCount, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setPerformanceDiagnostics", nullptr, SetPerformanceDiagnostics, nullptr, nullptr, nullptr, napi_default, nullptr },

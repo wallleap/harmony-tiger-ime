@@ -1284,6 +1284,64 @@ void testBridgeUserStorePersistence(const std::filesystem::path& directory) {
     tigerime::destroySession(reopened);
 }
 
+void testBridgeTraditionalInput(const std::filesystem::path& directory) {
+    const auto root = directory / "bridge-traditional";
+    std::filesystem::create_directories(root);
+    const auto dictionaryPath = writeFixture(
+        root,
+        buildImportedLexicon(parseLexiconRows(
+            u"鼠标\tsb\t100\n头发\tfa\t100\n发展\tfa\t90\n皇后\tfa\t80\n",
+            false)),
+        u"traditional.tcd");
+
+    auto handle = tigerime::createSession(
+        dictionaryPath.string(), {}, {}, {}, {});
+    sendBridgeKey(handle, 'S');
+    sendBridgeKey(handle, 'B');
+    const auto simplified = tigerime::snapshot(handle);
+    require(simplified.candidates.size() == 1 &&
+        simplified.candidates[0].display == u"鼠标" &&
+        simplified.candidates[0].commit == u"鼠标", "traditional off keeps simplified");
+
+    require(tigerime::setTraditionalMode(handle, 1), "set general traditional mode");
+    const auto general = tigerime::snapshot(handle);
+    require(general.raw == u"sb", "traditional mode keeps raw code");
+    require(general.candidates.size() == 1 &&
+        general.candidates[0].display == u"鼠標" &&
+        general.candidates[0].commit == u"鼠標", "general snapshot conversion");
+
+    require(tigerime::setTraditionalMode(handle, 2), "set taiwan traditional mode");
+    const auto taiwan = tigerime::snapshot(handle);
+    require(taiwan.candidates.size() == 1 &&
+        taiwan.candidates[0].commit == u"滑鼠", "taiwan snapshot conversion");
+
+    const auto selected = tigerime::selectCandidateChecked(
+        handle, 0, taiwan.version, u"滑鼠");
+    require(selected.handled && selected.commit == u"滑鼠",
+        "checked selection accepts converted commit");
+    const auto afterSelect = tigerime::snapshot(handle);
+    require(afterSelect.raw.empty(), "traditional selection commits composition");
+
+    sendBridgeKey(handle, 'F');
+    sendBridgeKey(handle, 'A');
+    require(tigerime::setTraditionalMode(handle, 1), "switch back to general");
+    const auto phrases = tigerime::snapshot(handle);
+    require(phrases.candidates.size() == 3 &&
+        phrases.candidates[0].commit == u"頭髮" &&
+        phrases.candidates[1].commit == u"發展" &&
+        phrases.candidates[2].commit == u"皇后",
+        "general phrase ambiguity conversion");
+    require(tigerime::convertTraditionalText(u"软件", 2) == u"軟體",
+        "standalone text conversion");
+
+    require(tigerime::setTraditionalMode(handle, 0), "disable traditional mode");
+    const auto offAgain = tigerime::snapshot(handle);
+    require(offAgain.candidates.size() == 3 &&
+        offAgain.candidates[0].commit == u"头发",
+        "disabling traditional restores simplified snapshot");
+    tigerime::destroySession(handle);
+}
+
 void testBridgeGroupedInput(const std::filesystem::path& directory) {
     const auto root = directory / "bridge-grouped";
     std::filesystem::create_directories(root);
@@ -1714,6 +1772,7 @@ int main() {
         testSentenceTicketLifecycle(temp);
         testDirectoryImport(temp);
         testBridgeUserStorePersistence(temp);
+        testBridgeTraditionalInput(temp);
         testBridgeGroupedInput(temp);
         testBridgeSentenceLearningAndPrivacy(temp);
         testBridgeBackgroundDecode(temp);
