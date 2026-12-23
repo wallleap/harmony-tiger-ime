@@ -170,6 +170,11 @@ interface PendingNativeAction {
   text: string;
 }
 
+interface PendingInputStart {
+  keyboardController: inputMethodEngine.KeyboardController;
+  inputClient: inputMethodEngine.InputClient;
+}
+
 function performanceNanos(): number {
   try {
     return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP, true);
@@ -356,6 +361,8 @@ export class ImeController {
   private hasPhysicalKeyboard: boolean = false;
   private temporarySoftKeyboard: boolean = false;
   private panelInitializing: boolean = false;
+  private controllerStarted: boolean = false;
+  private pendingInputStart: PendingInputStart | null = null;
   private toolbarPanelTask: Promise<inputMethodEngine.Panel | null> | null = null;
   private inputDeviceRefreshSequence: number = 0;
   private candidatePanelExpanded: boolean = false;
@@ -442,6 +449,10 @@ export class ImeController {
     keyboardController: inputMethodEngine.KeyboardController,
     inputClient: inputMethodEngine.InputClient
   ): void => {
+    if (!this.controllerStarted) {
+      this.pendingInputStart = { keyboardController: keyboardController, inputClient: inputClient };
+      return;
+    }
     this.cancelVoice();
     this.cancelClipboardPermissionWait();
     this.refreshClipboardPermissionState();
@@ -502,6 +513,7 @@ export class ImeController {
   };
 
   private readonly onInputStopCallback = (): void => {
+    this.pendingInputStart = null;
     hilog.info(DOMAIN, TAG, 'inputStop');
     this.finishInputSession();
   };
@@ -706,6 +718,7 @@ export class ImeController {
 
   onCreate(): void {
     this.destroyed = false;
+    this.registerListeners();
     resolveStorageRoot(this.context).then((storage) => {
       if (this.destroyed) {
         return;
@@ -805,7 +818,6 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
     this.loadSavedVoiceHotwords();
     registerImeController(this);
-    this.registerListeners();
     this.startClipboardMonitor();
     this.initializeEngine();
     this.refreshPhysicalKeyboardState().catch((error: Error) => {
@@ -815,6 +827,12 @@ export class ImeController {
       hilog.error(DOMAIN, TAG, 'panel initialization failed: %{public}s', errorText(error));
     });
     this.refreshSecurityMode();
+    this.controllerStarted = true;
+    const pending = this.pendingInputStart;
+    this.pendingInputStart = null;
+    if (pending !== null && !this.destroyed) {
+      this.onInputStartCallback(pending.keyboardController, pending.inputClient);
+    }
   }
 
   private async loadSavedVoiceHotwords(): Promise<void> {
@@ -833,6 +851,8 @@ export class ImeController {
     this.cancelVoice();
     this.cancelClipboardPermissionWait();
     this.destroyed = true;
+    this.controllerStarted = false;
+    this.pendingInputStart = null;
     this.savedVoiceKey = '';
     this.pastedVoiceKey = '';
     this.voicePermissionAwaitingResult = false;
