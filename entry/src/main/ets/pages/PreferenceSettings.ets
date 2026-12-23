@@ -75,6 +75,9 @@ struct PreferenceSettings {
     if (this.section === 'sentence') {
       return '整句输入';
     }
+    if (this.section === 'lab') {
+      return '实验室';
+    }
     return '输入与候选';
   }
 
@@ -188,7 +191,7 @@ struct PreferenceSettings {
           isOn: this.settings.embedCode,
           onToggle: (value: boolean) => this.saveBoolean('embedCode', value)
         })
-        this.DividerRow()
+      } else if (this.section === 'lab') {
         SettingsSwitchRow({
           title: '性能诊断日志',
           subtitle: '记录按键、解码、快照和候选显示耗时；不记录输入内容，仅用于排查卡顿',
@@ -278,6 +281,9 @@ struct PreferenceSettings {
       return scheme.hasSentence
         ? `当前方案为${scheme.name}，已启用本地整句解码。可在「模型管理」查看或下载模型`
         : `当前方案为${scheme.name}，不使用整句模型。切换到虎码整句或五笔86整句后生效`;
+    }
+    if (this.section === 'lab') {
+      return '性能诊断日志仅用于排查卡顿，不记录输入内容；修改会写入共享设置，并在下一次弹出键盘时生效';
     }
     return '修改会立即保存，键盘在下一次弹出时读取最新配置';
   }

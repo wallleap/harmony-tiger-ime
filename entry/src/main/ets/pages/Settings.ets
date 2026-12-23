@@ -53,6 +53,7 @@ struct Settings {
   @State modelSubtitle: string = '下载、更新与运行状态';
   @State voiceSubtitle: string = 'API Key、实时输出与语音热词';
   @State clipboardSubtitle: string = '读取权限与候选显示';
+  @State labSubtitle: string = '性能诊断日志与实验功能';
   @State permissionSubtitle: string = '查看麦克风与剪贴板授权状态';
   @State pasteboardGranted: boolean = false;
   @StorageLink(STORAGE_PERMISSION_REVISION) @Watch('onPermissionRevisionChanged')
@@ -122,6 +123,8 @@ struct Settings {
       this.voiceSubtitle = voiceKeySaved
         ? `API Key 已配置${words.length > 0 ? ` · ${words.length} 个热词` : ''}`
         : (words.length > 0 ? `未配置 API Key · ${words.length} 个热词` : 'API Key、实时输出与语音热词');
+      this.labSubtitle = settings.performanceDiagnostics
+        ? '性能诊断日志已开启' : '性能诊断日志与实验功能';
     } catch (_error) {
       this.showToast('设置读取失败，请稍后重试');
     } finally {
@@ -459,6 +462,15 @@ struct Settings {
         onTap: () => {
           this.onClipboardTap();
         }
+      })
+      this.RowDivider()
+      SettingsLinkRow({
+        title: '实验室',
+        subtitle: this.labSubtitle,
+        icon: $r('app.media.ic_lab_line'),
+        tint: $r('app.color.settings_orange_fg'),
+        iconBackground: $r('app.color.settings_orange_bg'),
+        onTap: () => this.openRoute('pages/PreferenceSettings', { section: 'lab' })
       })
     }
     .width('100%')
