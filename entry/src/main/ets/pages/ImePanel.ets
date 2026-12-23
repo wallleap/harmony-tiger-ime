@@ -123,6 +123,7 @@ const TOOLBAR_AUTO_SCROLL_MIN_STEP = 1.5;
 const TOOLBAR_AUTO_SCROLL_MAX_STEP = 5;
 const CANDIDATE_PAGE_SWIPE_DISTANCE = 32;
 const PHRASE_CANDIDATE_LIMIT = 5;
+const EMPTY_PHRASE_CANDIDATES: PhraseItemView[] = [];
 const KEY_RADIUS = 7;
 const KEY_SWIPE_THRESHOLD = 10;
 const KEY_FAST_SWIPE_SPEED = 300;
@@ -1410,6 +1411,8 @@ struct ImePanel {
   private annotationCacheMode: number = -1;
   private annotationCacheSettings: ImeSettings | null = null;
   private readonly annotationCache: Map<string, string> = new Map<string, string>();
+  private phraseCodeIndexSource: PhraseItemView[] | null = null;
+  private phraseCodeIndex: Map<string, PhraseItemView[]> = new Map<string, PhraseItemView[]>();
   private panelCursorTouchStartX: number = 0;
   private panelCursorTouchStartY: number = 0;
   private panelCursorTouchStartTime: number = 0;
@@ -2108,6 +2111,7 @@ struct ImePanel {
   }
 
   onPhraseItemsChanged(): void {
+    this.phraseCodeIndexSource = null;
     this.refreshPhraseCandidates();
   }
 
@@ -2263,21 +2267,38 @@ struct ImePanel {
   }
 
   private refreshPhraseCandidates(): void {
-    const raw = this.snapshot.raw.trim().toLowerCase();
-    const matches: PhraseItemView[] = [];
-    if (raw.length > 0 && !this.privateInput) {
-      for (let index = 0; index < this.phraseItems.length && matches.length < PHRASE_CANDIDATE_LIMIT; index++) {
-        const item = this.phraseItems[index];
-        const code = item.code.trim().toLowerCase();
-        if (code.length > 0 && code === raw) {
-          matches.push(item);
-        }
-      }
+    if (this.phraseCodeIndexSource !== this.phraseItems) {
+      this.rebuildPhraseCodeIndex();
     }
+    const raw = this.snapshot.raw.trim().toLowerCase();
+    const matches = raw.length > 0 && !this.privateInput
+      ? (this.phraseCodeIndex.get(raw) ?? EMPTY_PHRASE_CANDIDATES)
+      : EMPTY_PHRASE_CANDIDATES;
     if (this.samePhraseCandidates(matches)) {
       return;
     }
     this.phraseCandidates = matches;
+  }
+
+  private rebuildPhraseCodeIndex(): void {
+    const index = new Map<string, PhraseItemView[]>();
+    for (let itemIndex = 0; itemIndex < this.phraseItems.length; itemIndex++) {
+      const item = this.phraseItems[itemIndex];
+      const code = item.code.trim().toLowerCase();
+      if (code.length === 0) {
+        continue;
+      }
+      let bucket = index.get(code);
+      if (bucket === undefined) {
+        bucket = [];
+        index.set(code, bucket);
+      }
+      if (bucket.length < PHRASE_CANDIDATE_LIMIT) {
+        bucket.push(item);
+      }
+    }
+    this.phraseCodeIndex = index;
+    this.phraseCodeIndexSource = this.phraseItems;
   }
 
   private samePhraseCandidates(matches: PhraseItemView[]): boolean {
