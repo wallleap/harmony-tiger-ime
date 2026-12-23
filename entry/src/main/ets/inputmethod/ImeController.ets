@@ -892,11 +892,11 @@ export class ImeController {
       hilog.info(
         DOMAIN,
         TAG,
-        'perf-display request_id=%{public}d source=%{public}s layout=%{public}d first_candidate_ms=%{public}f raw_length=%{public}d candidates=%{public}d',
+        'perf-display request_id=%{public}d source=%{public}s layout=%{public}d first_candidate_ms=%{public}s raw_length=%{public}d candidates=%{public}d',
         current.requestId,
         current.source,
         this.settings.keyboardLayout,
-        elapsedMicros(current.startedNanos) / 1000,
+        (elapsedMicros(current.startedNanos) / 1000).toFixed(3),
         rawLength,
         candidateCount
       );
@@ -4206,36 +4206,21 @@ export class ImeController {
       hilog.info(
         DOMAIN,
         TAG,
-        'perf-input request_id=%{public}d source=%{public}s layout=%{public}d total_ms=%{public}f key_lock_ms=%{public}f engine_ms=%{public}f key_commit_ms=%{public}f key_learning_ms=%{public}f decode_session_lock_ms=%{public}f decode_lock_ms=%{public}f decode_request_ms=%{public}f decode_learning_ms=%{public}f decode_compute_ms=%{public}f decoder_lock_ms=%{public}f decoder_total_ms=%{public}f decode_expand_ms=%{public}f decode_emit_ms=%{public}f decode_apply_ms=%{public}f snapshot_engine_ms=%{public}f snapshot_convert_ms=%{public}f snapshot_napi_ms=%{public}f snapshot_view_ms=%{public}f publish_ms=%{public}f decodes=%{public}d expanded=%{public}d raw_length=%{public}d candidates=%{public}d all_candidates=%{public}d snapshot_reads=%{public}d',
-        request.requestId,
-        request.source,
-        this.settings.keyboardLayout,
-        elapsedMicros(request.startedNanos) / 1000,
-        metrics.keyLockWaitMicros / 1000,
-        metrics.keyEngineMicros / 1000,
-        metrics.keyCommitMicros / 1000,
-        metrics.keyLearningMicros / 1000,
-        metrics.decodeSessionLockWaitMicros / 1000,
-        metrics.decodeLockWaitMicros / 1000,
-        metrics.decodeRequestMicros / 1000,
-        metrics.decodeLearningMicros / 1000,
-        metrics.decodeComputeMicros / 1000,
-        metrics.decoderLockWaitMicros / 1000,
-        metrics.decoderTotalMicros / 1000,
-        metrics.decodeExpandMicros / 1000,
-        metrics.decodeEmitMicros / 1000,
-        metrics.decodeApplyMicros / 1000,
-        metrics.snapshotEngineMicros / 1000,
-        metrics.snapshotConvertMicros / 1000,
-        metrics.snapshotNapiMicros / 1000,
-        request.snapshotViewMicros / 1000,
-        publishMicros / 1000,
-        metrics.decodeCount,
-        metrics.expandedStates,
-        view.raw.length,
-        view.candidates.length,
-        view.allCandidates.length,
-        request.snapshotReads
+        '%{public}s',
+        `perf-input request_id=${request.requestId} source=${request.source} layout=${this.settings.keyboardLayout}` +
+        ` total_ms=${elapsedMicros(request.startedNanos) / 1000}` +
+        ` key_lock_ms=${metrics.keyLockWaitMicros / 1000} engine_ms=${metrics.keyEngineMicros / 1000}` +
+        ` key_commit_ms=${metrics.keyCommitMicros / 1000} key_learning_ms=${metrics.keyLearningMicros / 1000}` +
+        ` decode_session_lock_ms=${metrics.decodeSessionLockWaitMicros / 1000}` +
+        ` decode_lock_ms=${metrics.decodeLockWaitMicros / 1000} decode_request_ms=${metrics.decodeRequestMicros / 1000}` +
+        ` decode_learning_ms=${metrics.decodeLearningMicros / 1000} decode_compute_ms=${metrics.decodeComputeMicros / 1000}` +
+        ` decoder_lock_ms=${metrics.decoderLockWaitMicros / 1000} decoder_total_ms=${metrics.decoderTotalMicros / 1000}` +
+        ` decode_expand_ms=${metrics.decodeExpandMicros / 1000} decode_emit_ms=${metrics.decodeEmitMicros / 1000}` +
+        ` decode_apply_ms=${metrics.decodeApplyMicros / 1000} snapshot_engine_ms=${metrics.snapshotEngineMicros / 1000}` +
+        ` snapshot_convert_ms=${metrics.snapshotConvertMicros / 1000} snapshot_napi_ms=${metrics.snapshotNapiMicros / 1000}` +
+        ` snapshot_view_ms=${request.snapshotViewMicros / 1000} publish_ms=${publishMicros / 1000}` +
+        ` decodes=${metrics.decodeCount} expanded=${metrics.expandedStates} raw_length=${view.raw.length}` +
+        ` candidates=${view.candidates.length} all_candidates=${view.allCandidates.length} snapshot_reads=${request.snapshotReads}`
       );
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'getPerformanceMetrics failed: %{public}s', errorText(error as Error));
