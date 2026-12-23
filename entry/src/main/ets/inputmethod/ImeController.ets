@@ -204,6 +204,15 @@ const LANDSCAPE_SOFT_KEYBOARD_HEIGHT = 238;
 const IMMERSIVE_GRADIENT_SCREEN_RATIO = 0.15;
 const SHIFT_DOUBLE_TAP_MS = 350;
 const EDITOR_HOST_READ_TIMEOUT_MS = 60;
+const FOCUS_PROBE_TIMEOUT_MS = 120;
+const FOCUS_WATCHDOG_INTERVAL_MS = 600;
+const FOCUS_LOSS_CONFIRM_DELAY_MS = 120;
+const INPUT_METHOD_CLIENT_ERROR_CODE = 12800003;
+const INPUT_METHOD_CLIENT_DETACHED_ERROR_CODE = 12800009;
+const INPUT_METHOD_CLIENT_NOT_EDITABLE_ERROR_CODE = 12800016;
+const FOCUS_PROBE_UNKNOWN = 0;
+const FOCUS_PROBE_FOCUSED = 1;
+const FOCUS_PROBE_UNFOCUSED = 2;
 const EDITOR_MIRROR_UNKNOWN = '\uFFFC';
 const DELETE_UNDO_MAX_ENTRIES = 50;
 const DELETE_UNDO_MAX_CHARS = 32 * 1024;
@@ -234,6 +243,13 @@ function errorText(error: Error): string {
   } catch (_error) {
     return 'unknown error';
   }
+}
+
+function inputFocusLostError(error: Error): boolean {
+  const code = (error as BusinessError).code;
+  return code === INPUT_METHOD_CLIENT_ERROR_CODE ||
+    code === INPUT_METHOD_CLIENT_DETACHED_ERROR_CODE ||
+    code === INPUT_METHOD_CLIENT_NOT_EDITABLE_ERROR_CODE;
 }
 
 function emptyOutcome(): NativeKeyOutcome {
@@ -395,6 +411,8 @@ export class ImeController {
   private toolbarRequestSequence: number = 0;
   private toolbarRecoverSequence: number = 0;
   private focusReconcileSequence: number = 0;
+  private focusWatchdogSequence: number = 0;
+  private focusWatchdogTimer: number = -1;
   private previewSupported: boolean = false;
   private previewActive: boolean = false;
   private fallbackPreviewLength: number = 0;
@@ -789,15 +807,100 @@ export class ImeController {
     }
     const generation = this.editorSessionGeneration;
     this.hostCallWithTimeout<number>(
-      () => client.getEditorAttribute().then((_attribute: inputMethodEngine.EditorAttribute) => 1),
+      () => client.getTextIndexAtCursor(),
       -1,
-      'getEditorAttribute'
-    ).then((result: number) => {
+      'getTextIndexAtCursor'
+    ).then((index: number) => {
       if (this.destroyed || generation !== this.editorSessionGeneration || this.inputClient !== client) {
         return;
       }
-      onResult(result === 1);
+      onResult(index >= 0);
     });
+  }
+
+  private probeInputFocus(
+    client: inputMethodEngine.InputClient,
+    generation: number,
+    onResult: (state: number) => void
+  ): void {
+    let settled = false;
+    let timer = -1;
+    const finish = (state: number): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timer >= 0) {
+        clearTimeout(timer);
+      }
+      if (this.destroyed || generation !== this.editorSessionGeneration || this.inputClient !== client) {
+        return;
+      }
+      onResult(state);
+    };
+    timer = setTimeout(() => {
+      finish(FOCUS_PROBE_UNKNOWN);
+    }, FOCUS_PROBE_TIMEOUT_MS);
+    try {
+      client.getTextIndexAtCursor().then((_index: number) => {
+        finish(FOCUS_PROBE_FOCUSED);
+      }).catch((error: Error) => {
+        finish(inputFocusLostError(error) ? FOCUS_PROBE_UNFOCUSED : FOCUS_PROBE_UNKNOWN);
+      });
+    } catch (error) {
+      finish(inputFocusLostError(error as Error) ? FOCUS_PROBE_UNFOCUSED : FOCUS_PROBE_UNKNOWN);
+    }
+  }
+
+  private stopFocusWatchdog(): void {
+    this.focusWatchdogSequence++;
+    if (this.focusWatchdogTimer >= 0) {
+      clearTimeout(this.focusWatchdogTimer);
+      this.focusWatchdogTimer = -1;
+    }
+  }
+
+  private armFocusWatchdog(
+    delayMs: number = FOCUS_WATCHDOG_INTERVAL_MS,
+    confirmUnfocused: boolean = false
+  ): void {
+    if (this.destroyed || !this.canShowFloatingToolbar()) {
+      this.stopFocusWatchdog();
+      return;
+    }
+    const sequence = ++this.focusWatchdogSequence;
+    if (this.focusWatchdogTimer >= 0) {
+      clearTimeout(this.focusWatchdogTimer);
+    }
+    this.focusWatchdogTimer = setTimeout(() => {
+      this.focusWatchdogTimer = -1;
+      if (this.destroyed || sequence !== this.focusWatchdogSequence || !this.canShowFloatingToolbar()) {
+        return;
+      }
+      const client = this.inputClient;
+      if (client === null) {
+        this.finishInputSession();
+        return;
+      }
+      const generation = this.editorSessionGeneration;
+      this.probeInputFocus(client, generation, (state: number) => {
+        if (this.destroyed || sequence !== this.focusWatchdogSequence ||
+          !this.canShowFloatingToolbar() || generation !== this.editorSessionGeneration ||
+          this.inputClient !== client) {
+          return;
+        }
+        if (state === FOCUS_PROBE_UNFOCUSED) {
+          if (!confirmUnfocused) {
+            this.armFocusWatchdog(FOCUS_LOSS_CONFIRM_DELAY_MS, true);
+            return;
+          }
+          hilog.info(DOMAIN, TAG, 'input focus lost, hide floating toolbar');
+          this.finishInputSession();
+          return;
+        }
+        this.armFocusWatchdog();
+      });
+    }, delayMs);
   }
 
   private reconcileInputFocus(delayMs: number): void {
@@ -895,6 +998,7 @@ export class ImeController {
   private readonly onToolbarPanelHide = (): void => {
     hilog.info(DOMAIN, TAG, 'toolbar panel hide');
     this.toolbarShown = false;
+    this.stopFocusWatchdog();
     if (this.destroyed || !this.canShowFloatingToolbar()) {
       return;
     }
@@ -1134,6 +1238,7 @@ export class ImeController {
       this.voicePermissionTimer = -1;
     }
     this.focusReconcileSequence++;
+    this.stopFocusWatchdog();
     this.stopClipboardMonitor();
     this.unregisterListeners();
     this.queuedNativeActions = [];
@@ -5629,6 +5734,7 @@ export class ImeController {
       return;
     }
     if (this.toolbarPanel !== null && this.toolbarShown) {
+      this.armFocusWatchdog();
       return;
     }
     this.showFloatingToolbarIfNeeded().then((shown: boolean) => {
@@ -5755,6 +5861,7 @@ export class ImeController {
       try {
         hilog.info(DOMAIN, TAG, 'show floating toolbar');
         await panel.show();
+        this.armFocusWatchdog();
       } catch (error) {
         this.toolbarShown = false;
         hilog.warn(DOMAIN, TAG, 'show floating toolbar failed: %{public}s', errorText(error as Error));
@@ -5767,6 +5874,7 @@ export class ImeController {
   private async hideFloatingToolbar(): Promise<void> {
     this.toolbarRecoverSequence++;
     this.toolbarSyncSequence++;
+    this.stopFocusWatchdog();
     const panel = this.toolbarPanel;
     if (panel === null || !this.toolbarShown) {
       return;
