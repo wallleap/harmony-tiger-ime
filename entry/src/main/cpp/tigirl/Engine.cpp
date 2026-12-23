@@ -801,8 +801,10 @@ Snapshot Engine::snapshot() {
         result.raw=sentence_.liveRaw();result.surface=groupedCodeDisplay(sentence_.displayCode());
         for(int i=0;i<static_cast<int>(sentence_.result().candidates.size());++i)
             if(!sentence_.candidateText(i).empty())++result.total;
-        for(std::uint32_t i=0;i<std::min(result.total,static_cast<std::uint32_t>(config_.pageSize));++i)result.candidates.push_back(candidateAt(i));
+        result.allCandidates.reserve(result.total);
         for(std::uint32_t i=0;i<result.total;++i)result.allCandidates.push_back(candidateAt(i));
+        const auto pageCount=std::min(result.total,static_cast<std::uint32_t>(config_.pageSize));
+        result.candidates.assign(result.allCandidates.begin(),result.allCandidates.begin()+pageCount);
         result.selectedCandidate=sentence_.selectedIndex()<static_cast<int>(result.candidates.size())?sentence_.selectedIndex():-1;
         result.compositionGroups=groupedCodeLetters(result.raw);
         finishVersion();

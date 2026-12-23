@@ -282,10 +282,21 @@ napi_value makeSnapshot(napi_env env, const SnapshotData& data) {
         }
         return candidates;
     };
-    napi_value candidates = makeCandidates(data.candidates);
-    napi_set_named_property(env, object, "candidates", candidates);
     napi_value allCandidates = makeCandidates(data.allCandidates);
     napi_set_named_property(env, object, "allCandidates", allCandidates);
+    napi_value candidates = nullptr;
+    if (data.page == 0 && data.candidates.size() <= data.allCandidates.size()) {
+        napi_create_array_with_length(env, data.candidates.size(), &candidates);
+        for (std::uint32_t i = 0; i < data.candidates.size(); ++i) {
+            napi_value item = nullptr;
+            if (napi_get_element(env, allCandidates, i, &item) == napi_ok) {
+                napi_set_element(env, candidates, i, item);
+            }
+        }
+    } else {
+        candidates = makeCandidates(data.candidates);
+    }
+    napi_set_named_property(env, object, "candidates", candidates);
     return object;
 }
 
