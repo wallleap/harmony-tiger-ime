@@ -380,6 +380,11 @@ export class ImeController {
   private inputDeviceRefreshSequence: number = 0;
   private candidatePanelExpanded: boolean = false;
   private candidateShown: boolean = false;
+  private candidatePanelPositionTask: Promise<void> | null = null;
+  private candidatePanelPositionPending: boolean = false;
+  private candidatePanelSizeKey: string = '';
+  private candidatePanelX: number = -1;
+  private candidatePanelY: number = -1;
   private toolbarShown: boolean = false;
   private toolbarPositionX: number = -1;
   private toolbarPositionY: number = -1;
@@ -925,6 +930,9 @@ export class ImeController {
   private readonly onCursorContextChanged = (x: number, y: number, height: number): void => {
     if (this.voice !== null) {
       this.voiceCheckCursorOnContextChange();
+    }
+    if (this.cursor.valid && this.cursor.x === x && this.cursor.y === y && this.cursor.height === height) {
+      return;
     }
     this.cursor = { x: x, y: y, height: height, valid: true };
     if (this.hasActiveCandidatePanel() && this.panelView === 'candidate') {
@@ -2574,6 +2582,7 @@ export class ImeController {
     if (this.panel === null || this.panelFlag === inputMethodEngine.PanelFlag.FLAG_CANDIDATE) {
       return;
     }
+    this.invalidateCandidatePanelGeometry();
     try {
       this.panel.changeFlag(inputMethodEngine.PanelFlag.FLAG_CANDIDATE);
       this.panelFlag = inputMethodEngine.PanelFlag.FLAG_CANDIDATE;
@@ -5137,6 +5146,7 @@ export class ImeController {
       this.panel = panel;
       this.panelSized = false;
       this.panelFlag = panelFlag;
+      this.invalidateCandidatePanelGeometry();
       try {
         panel.on('hide', this.onPanelHide);
       } catch (error) {
@@ -5432,6 +5442,7 @@ export class ImeController {
     if (this.panel === null) {
       return;
     }
+    this.invalidateCandidatePanelGeometry();
     AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, EMPTY_KEYBOARD_INSETS);
     const flagChanged = this.panelFlag !== inputMethodEngine.PanelFlag.FLAG_CANDIDATE;
     if (flagChanged) {
@@ -5451,8 +5462,43 @@ export class ImeController {
     }
   }
 
-  private async positionCandidatePanel(): Promise<void> {
-    if (this.panel === null) {
+  private positionCandidatePanel(): Promise<void> {
+    if (this.panel === null || this.destroyed) {
+      return Promise.resolve();
+    }
+    if (this.candidatePanelPositionTask !== null) {
+      this.candidatePanelPositionPending = true;
+      return this.candidatePanelPositionTask;
+    }
+    const task = this.flushCandidatePanelPosition();
+    this.candidatePanelPositionTask = task;
+    return task;
+  }
+
+  private async flushCandidatePanelPosition(): Promise<void> {
+    await Promise.resolve();
+    try {
+      while (!this.destroyed && this.panel !== null) {
+        this.candidatePanelPositionPending = false;
+        await this.applyCandidatePanelPosition();
+        if (!this.candidatePanelPositionPending || this.destroyed || this.panel === null) {
+          return;
+        }
+      }
+    } finally {
+      this.candidatePanelPositionTask = null;
+    }
+  }
+
+  private invalidateCandidatePanelGeometry(): void {
+    this.candidatePanelSizeKey = '';
+    this.candidatePanelX = -1;
+    this.candidatePanelY = -1;
+  }
+
+  private async applyCandidatePanelPosition(): Promise<void> {
+    const panel = this.panel;
+    if (panel === null) {
       return;
     }
     const screen = display.getDefaultDisplaySync();
@@ -5487,14 +5533,32 @@ export class ImeController {
         y = Math.max(margin, screen.height - height - margin);
       }
     }
-    await this.panel.resize(width, height);
-    await this.panel.moveTo(Math.round(x), Math.round(y));
+    const sizeKey = `${this.panelFlag}:${width}:${height}`;
+    if (this.candidatePanelSizeKey !== sizeKey) {
+      await panel.resize(width, height);
+      if (this.panel !== panel) {
+        return;
+      }
+      this.candidatePanelSizeKey = sizeKey;
+    }
+    const nextX = Math.round(x);
+    const nextY = Math.round(y);
+    if (this.candidatePanelX === nextX && this.candidatePanelY === nextY) {
+      return;
+    }
+    await panel.moveTo(nextX, nextY);
+    if (this.panel !== panel) {
+      return;
+    }
+    this.candidatePanelX = nextX;
+    this.candidatePanelY = nextY;
   }
 
   private async showPcManagementPanel(): Promise<void> {
     if (this.panel === null) {
       return;
     }
+    this.invalidateCandidatePanelGeometry();
     await this.hideFloatingToolbar();
     if (this.panelFlag !== inputMethodEngine.PanelFlag.FLG_FLOATING) {
       this.panel.changeFlag(inputMethodEngine.PanelFlag.FLG_FLOATING);
@@ -5517,6 +5581,7 @@ export class ImeController {
     if (panel === null) {
       return;
     }
+    this.invalidateCandidatePanelGeometry();
     await this.hideFloatingToolbar();
     if (this.panelFlag !== inputMethodEngine.PanelFlag.FLG_FIXED) {
       panel.changeFlag(inputMethodEngine.PanelFlag.FLG_FIXED);
