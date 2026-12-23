@@ -410,6 +410,7 @@ export class ImeController {
   private performanceDisplayTimer: number = -1;
   private queuedNativeActions: PendingNativeAction[] = [];
   private decodeListenerHandle: number = 0;
+  private latestDecodeRequestSequence: number = 0;
   private localTarget: LocalTextTarget | null = null;
   private localLiteralMode: boolean = false;
   private voice: VoiceAsr | null = null;
@@ -969,6 +970,7 @@ export class ImeController {
       return;
     }
     this.beginPerformanceRequest('composition-edit');
+    this.queuedNativeActions = [];
     const minimum = raw.startsWith('·') ? 1 : 0;
     if (raw.length <= minimum) {
       try {
@@ -984,7 +986,7 @@ export class ImeController {
     this.compositionCursor = Math.max(minimum, Math.min(cursor, raw.length));
     try {
       nativeSetCompositionRaw(this.handle, raw);
-      this.ensureSentenceDecoded();
+      this.ensureSentenceDecodedAsync();
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'set composition raw failed: %{public}s', errorText(error as Error));
       return;
@@ -998,6 +1000,7 @@ export class ImeController {
       return;
     }
     this.beginPerformanceRequest('composition-edit');
+    this.queuedNativeActions = [];
     if (groups.length === 0) {
       try {
         nativeCancel(this.handle);
@@ -1012,7 +1015,7 @@ export class ImeController {
     this.compositionCursor = Math.max(0, Math.min(cursor, groups.length));
     try {
       nativeSetCompositionGroups(this.handle, groups);
-      this.ensureSentenceDecoded();
+      this.ensureSentenceDecodedAsync();
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'set composition groups failed: %{public}s', errorText(error as Error));
       return;
@@ -1313,8 +1316,19 @@ export class ImeController {
         return;
       }
     }
-    const cursorBefore = this.readEditorCursorIndex();
-    const deletedText = composing ? '' : this.readLastCharacterBeforeCursor();
+    this.beginPerformanceRequest('backspace');
+    const requestId = this.activePerformanceRequest?.requestId ?? 0;
+    const backspaceStart = this.performanceStageStart();
+    let cursorBefore = 0;
+    let deletedText = '';
+    if (!composing) {
+      const cursorStart = this.performanceStageStart();
+      cursorBefore = this.readEditorCursorIndex();
+      this.logPerformanceStage('backspace-cursor', cursorStart, requestId);
+      const readStart = this.performanceStageStart();
+      deletedText = this.readLastCharacterBeforeCursor(cursorBefore);
+      this.logPerformanceStage('backspace-read', readStart, requestId);
+    }
     this.pressMappedKey(8, false, false, false, '', false, false);
     if (deletedText.length > 0) {
       const cursorAfter = Math.max(0, cursorBefore - deletedText.length);
@@ -1326,6 +1340,7 @@ export class ImeController {
       this.selectionBegin = cursorAfter;
       this.selectionEnd = cursorAfter;
     }
+    this.logPerformanceStage('backspace-total', backspaceStart, requestId);
   }
 
   beginDeleteRun(): void {
@@ -3723,6 +3738,7 @@ export class ImeController {
     clearUndo: boolean
   ): void {
     this.beginPerformanceRequest('mapped-key');
+    const requestId = this.activePerformanceRequest?.requestId ?? 0;
     const downInput: NativeKeyInput = {
       vk: vk,
       down: true,
@@ -3764,6 +3780,9 @@ export class ImeController {
       return;
     }
     const view = this.readSnapshotView();
+    if (view.sentenceDecodePending) {
+      this.ensureSentenceDecodedAsync();
+    }
     if (combined.handled) {
       this.applyEditorState(combined.commit, view, true);
       if (combined.commit.length > 0 || combined.openAddWord) {
@@ -3772,18 +3791,21 @@ export class ImeController {
       return;
     }
     this.applyEditorState('', view, true);
-    this.applyMappedFallback(vk, fallback);
+    this.applyMappedFallback(vk, fallback, requestId);
   }
 
-  private applyMappedFallback(vk: number, fallback: string): void {
+  private applyMappedFallback(vk: number, fallback: string, requestId: number = 0): void {
     if (vk === 8) {
       if (this.localTarget !== null) {
         this.localTarget.deleteBackward(1);
       } else if (this.inputClient !== null) {
+        const deleteStart = this.performanceStageStart();
         try {
           this.inputClient.deleteForwardSync(1);
         } catch (error) {
           hilog.warn(DOMAIN, TAG, 'deleteForwardSync failed: %{public}s', errorText(error as Error));
+        } finally {
+          this.logPerformanceStage('backspace-delete', deleteStart, requestId);
         }
       }
     } else if (vk === 13) {
@@ -3832,15 +3854,11 @@ export class ImeController {
     }
   }
 
-  private readLastCharacterBeforeCursor(): string {
-    if (this.inputClient === null) {
+  private readLastCharacterBeforeCursor(index: number): string {
+    if (this.inputClient === null || index <= 0) {
       return '';
     }
     try {
-      const index = this.readEditorCursorIndex();
-      if (index <= 0) {
-        return '';
-      }
       const tail = this.inputClient.getForwardSync(index >= 2 ? 2 : 1);
       if (tail.length === 0) {
         return '';
@@ -3937,7 +3955,11 @@ export class ImeController {
     }
     try {
       if (nativeSentenceDecodePending(this.handle)) {
-        return nativeRequestSentenceDecode(this.handle);
+        const sequence = nativeRequestSentenceDecode(this.handle);
+        if (sequence > 0) {
+          this.latestDecodeRequestSequence = sequence;
+        }
+        return sequence;
       }
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'request sentence decode failed: %{public}s', errorText(error as Error));
@@ -3978,19 +4000,6 @@ export class ImeController {
     return outcome;
   }
 
-  private ensureSentenceDecoded(): void {
-    if (this.handle <= 0) {
-      return;
-    }
-    try {
-      if (nativeSentenceDecodePending(this.handle)) {
-        decodeSentence(this.handle);
-      }
-    } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'sentence decode failed: %{public}s', errorText(error as Error));
-    }
-  }
-
   private attachDecodeListener(): void {
     if (this.handle <= 0 || this.decodeListenerHandle === this.handle) {
       return;
@@ -4000,8 +4009,12 @@ export class ImeController {
       this.decodeListenerHandle = 0;
     }
     try {
-      setSentenceDecodeListener(this.handle, (sequence: number, applied: boolean) => {
-        this.handleSentenceDecodeCompletion(sequence, applied);
+      const handle = this.handle;
+      this.latestDecodeRequestSequence = 0;
+      setSentenceDecodeListener(handle, (sequence: number, applied: boolean) => {
+        if (this.handle === handle) {
+          this.handleSentenceDecodeCompletion(sequence, applied);
+        }
       });
       this.decodeListenerHandle = this.handle;
     } catch (error) {
@@ -4022,7 +4035,8 @@ export class ImeController {
   }
 
   private handleSentenceDecodeCompletion(sequence: number, applied: boolean): void {
-    if (this.destroyed || this.handle <= 0) {
+    if (this.destroyed || this.handle <= 0 || this.inputClient === null ||
+      sequence < this.latestDecodeRequestSequence) {
       return;
     }
     const hadQueuedInputs = this.queuedNativeActions.length > 0;
@@ -4030,8 +4044,13 @@ export class ImeController {
     try {
       queuedOutcomeTotal = this.flushNativeActions();
       if (this.queuedNativeActions.length === 0) {
-        if (!applied && nativeSentenceDecodePending(this.handle)) {
-          decodeSentence(this.handle);
+        if (!applied && sequence === this.latestDecodeRequestSequence && nativeSentenceDecodePending(this.handle)) {
+          const decodeStart = this.performanceStageStart();
+          try {
+            decodeSentence(this.handle);
+          } finally {
+            this.logPerformanceStage('sync-decode-fallback', decodeStart);
+          }
         }
         this.ensureSentenceDecodedAsync();
       }
@@ -4042,7 +4061,8 @@ export class ImeController {
           this.refreshStatus();
         }
       } else {
-        this.applyEditorState('', view, true);
+        const previewChanged = view.raw !== this.snapshot.raw || view.surface !== this.snapshot.surface;
+        this.applyEditorState('', view, previewChanged);
       }
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'decode completion failed: %{public}s', errorText(error as Error));
@@ -4227,6 +4247,21 @@ export class ImeController {
     }
   }
 
+  private performanceStageStart(): number {
+    return this.settings.performanceDiagnostics ? performanceNanos() : 0;
+  }
+
+  private logPerformanceStage(stage: string, startedNanos: number, requestId: number = 0): void {
+    if (startedNanos > 0) {
+      hilog.info(
+        DOMAIN,
+        TAG,
+        '%{public}s',
+        `perf-stage request_id=${requestId} stage=${stage} elapsed_ms=${elapsedMicros(startedNanos) / 1000}`
+      );
+    }
+  }
+
   private applyEditorState(
     commit: string,
     view: SnapshotView,
@@ -4268,10 +4303,20 @@ export class ImeController {
       this.previewStart = -1;
       return;
     }
-    if (this.previewSupported) {
-      this.updatePreviewText(commit, nextPreview);
-    } else {
-      this.updateFallbackText(commit, nextPreview);
+    if (commit.length === 0 && nextPreview.length === 0 &&
+      !this.previewActive && this.fallbackPreviewLength === 0) {
+      return;
+    }
+    const editorStart = this.performanceStageStart();
+    const requestId = this.activePerformanceRequest?.requestId ?? 0;
+    try {
+      if (this.previewSupported) {
+        this.updatePreviewText(commit, nextPreview);
+      } else {
+        this.updateFallbackText(commit, nextPreview);
+      }
+    } finally {
+      this.logPerformanceStage('editor-update', editorStart, requestId);
     }
   }
 
@@ -4279,6 +4324,7 @@ export class ImeController {
     if (this.inputClient === null) {
       return;
     }
+    let canFallbackToNewPreview = commit.length === 0 && !this.previewActive;
     try {
       let cursor = this.readEditorCursorIndex();
       if (commit.length > 0) {
@@ -4298,6 +4344,7 @@ export class ImeController {
           this.recordInsertedText(commit, position);
           cursor = position + commit.length;
         }
+        canFallbackToNewPreview = true;
       }
       if (nextPreview.length > 0) {
         if (!this.previewActive) {
@@ -4315,12 +4362,16 @@ export class ImeController {
         this.selectionEnd = cursor;
       }
     } catch (error) {
-      hilog.warn(DOMAIN, TAG, 'preview update failed, using fallback: %{public}s',
-        errorText(error as Error));
-      this.previewSupported = false;
+      const previewUnsupported = (error as BusinessError).code === 12800011;
+      hilog.warn(DOMAIN, TAG, 'editor preview update failed: %{public}s', errorText(error as Error));
+      if (previewUnsupported) {
+        this.previewSupported = false;
+      }
       this.previewActive = false;
       this.previewStart = -1;
-      this.updateFallbackText(commit, nextPreview);
+      if (previewUnsupported && canFallbackToNewPreview && nextPreview.length > 0) {
+        this.updateFallbackText('', nextPreview);
+      }
     }
   }
 

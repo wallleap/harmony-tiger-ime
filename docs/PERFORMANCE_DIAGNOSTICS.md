@@ -13,13 +13,16 @@
 日志标签为 `TigerController`，可用以下命令过滤：
 
 ```sh
-hdc hilog | grep -E 'perf-input|perf-display'
+hdc hilog | grep -E 'perf-input|perf-display|perf-stage'
 ```
 
 同一进程内用 `request_id` 关联按键和候选回调。跨进程采样时加上 PID，进程重启后请求编号从头开始。
 
 - `perf-input`：ArkTS 按键总耗时，以及原生按键、提交、学习、解码、快照转换和发布耗时。
 - `perf-display`：从开始处理按键，到首批候选的 UI 快照回调之后的下一项任务。
+- `perf-stage`：单段同步操作耗时。`editor-update` 是宿主预览或提交，`backspace-cursor` 是取光标位置，
+  `backspace-read` 是取撤销所需的文字，`backspace-delete` 是宿主删除，`backspace-total` 是软退格单键总耗时。
+  `sync-decode-fallback` 记录当前后台任务失败后触发的同步回退。`request_id=0` 表示该段未关联单次按键。
 
 日志只包含耗时、布局、编码长度、候选数量、展开路径数量和取消/缓存相关计数，不包含原始编码、候选文本、剪贴板或应用内容。
 
@@ -42,6 +45,13 @@ hdc hilog | grep -E 'perf-input|perf-display'
 | `first_candidate_ms` | 到 UI 快照回调后下一任务的时间 |
 
 `first_candidate_ms` 用 UI 回调估计候选响应耗时。屏幕合成耗时需另测，系统阻塞事件单独统计。
+
+出现 `editor preview update failed` 时，日志记录宿主返回的错误。提交过程中出错时，输入法只发送一次候选，
+避免宿主已处理写入后再次插入。只有宿主明确返回不支持预览、且下一段预览可以独立写入时，才回退写入这段预览。
+
+排查卓易通时，在同一输入框分别连续打字、删未上屏编码、删已上屏文字。比较 `editor-update` 和
+`backspace-read`、`backspace-delete` 是否占据主要时间。软退格的 `total_ms` 截止到快照发布，
+完整一次按键包括宿主删除，见 `backspace-total`。整句编码的中间编辑和末尾软退格会刷新后台解码请求。
 
 ## 基线记录
 
