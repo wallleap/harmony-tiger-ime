@@ -708,8 +708,7 @@ export class ImeController {
       if (this.destroyed) {
         return;
       }
-      if (storage.shared) {
-        migrateLegacyStorage(this.context.filesDir, storage.root, true);
+      if (storage.shared && this.prepareSharedStorage(storage.root)) {
         this.configureStorage(storage.root);
       }
       this.startController();
@@ -719,6 +718,33 @@ export class ImeController {
         this.startController();
       }
     });
+  }
+
+  private prepareSharedStorage(root: string): boolean {
+    try {
+      migrateLegacyStorage(this.context.filesDir, root, true);
+      const directories: string[] = [
+        `${root}/core`,
+        `${root}/models`,
+        configDirectory(root),
+        `${root}/learning`,
+        `${root}/tmp`
+      ];
+      for (let index = 0; index < directories.length; index++) {
+        if (!fs.accessSync(directories[index])) {
+          fs.mkdirSync(directories[index], true);
+        }
+      }
+      return true;
+    } catch (error) {
+      hilog.warn(
+        DOMAIN,
+        TAG,
+        'shared storage unavailable, fall back to local storage: %{public}s',
+        errorText(error as Error)
+      );
+      return false;
+    }
   }
 
   private configureStorage(root: string): void {
@@ -2963,8 +2989,18 @@ export class ImeController {
     ];
     for (let index = 0; index < directories.length; index++) {
       const directory = directories[index];
-      if (!fs.accessSync(directory)) {
-        fs.mkdirSync(directory, true);
+      try {
+        if (!fs.accessSync(directory)) {
+          fs.mkdirSync(directory, true);
+        }
+      } catch (error) {
+        hilog.warn(
+          DOMAIN,
+          TAG,
+          'ensure directory failed: %{public}s (%{public}s)',
+          directory,
+          errorText(error as Error)
+        );
       }
     }
   }
