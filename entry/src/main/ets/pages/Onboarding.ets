@@ -3,6 +3,8 @@ import { drawing } from '@kit.ArkGraphics2D';
 import { deviceInfo, settings } from '@kit.BasicServicesKit';
 import { window } from '@kit.ArkUI';
 import { checkImeSetup } from '../inputmethod/ImeSetup';
+import { ensureAllBuiltInSchemeResources } from '../inputmethod/SchemeResources';
+import { resolveStorageRoot } from '../inputmethod/SharedStorage';
 
 function createIconColorFilter(alpha: number, red: number, green: number, blue: number): drawing.ColorFilter {
   return drawing.ColorFilter.createBlendModeColorFilter({
@@ -333,6 +335,7 @@ struct Onboarding {
     this.notice = '';
     this.noticeIsError = false;
     try {
+      await this.prepareSchemeResources();
       const opened = await this.openSystemInputMethodSettings();
       if (!opened) {
         this.showNotice(`系统未打开输入法设置，请前往“${this.inputMethodSettingPath()}”中启用并选择“寅虎输入法”。`, true);
@@ -341,6 +344,16 @@ struct Onboarding {
       this.showNotice(`无法自动打开输入法设置，请前往“${this.inputMethodSettingPath()}”中启用并选择“寅虎输入法”。`, true);
     } finally {
       this.opening = false;
+    }
+  }
+
+  private async prepareSchemeResources(): Promise<void> {
+    try {
+      const context = this.uiContext();
+      const storage = await resolveStorageRoot(context);
+      await ensureAllBuiltInSchemeResources(context, storage.root);
+    } catch (_error) {
+      // Continue to settings; the keyboard reports missing scheme resources if preparation failed.
     }
   }
 

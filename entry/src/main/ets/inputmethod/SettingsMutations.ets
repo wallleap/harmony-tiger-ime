@@ -48,12 +48,6 @@ export function withBooleanSetting(current: ImeSettings, name: string, value: bo
   return normalizeSettings(next);
 }
 
-export function withKeyboardLayout(current: ImeSettings, value: number): ImeSettings {
-  const next = cloneSettings(current);
-  next.keyboardLayout = value;
-  return normalizeSettings(next);
-}
-
 export function withNumberSetting(current: ImeSettings, name: string, value: number): ImeSettings | null {
   const next = cloneSettings(current);
   if (name === 'maxCodeLength') {

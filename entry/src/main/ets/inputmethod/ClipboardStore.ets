@@ -11,6 +11,8 @@ const DOMAIN: number = 0x0001;
 const TAG: string = 'TigerClipboardStore';
 
 export class ClipboardStore {
+  private readonly clipboardDirectory: string;
+  private readonly phraseDirectory: string;
   private readonly clipboardPath: string;
   private readonly clipboardTemporaryPath: string;
   private readonly clipboardShownPath: string;
@@ -18,13 +20,15 @@ export class ClipboardStore {
   private readonly phrasePath: string;
   private readonly phraseTemporaryPath: string;
 
-  constructor(configDirectory: string) {
-    this.clipboardPath = `${configDirectory}/clipboard.json`;
-    this.clipboardTemporaryPath = `${configDirectory}/clipboard.json.tmp`;
-    this.clipboardShownPath = `${configDirectory}/clipboard-shown.json`;
-    this.clipboardShownTemporaryPath = `${configDirectory}/clipboard-shown.json.tmp`;
-    this.phrasePath = `${configDirectory}/phrases.json`;
-    this.phraseTemporaryPath = `${configDirectory}/phrases.json.tmp`;
+  constructor(phraseDirectory: string, clipboardDirectory: string = phraseDirectory) {
+    this.phraseDirectory = phraseDirectory;
+    this.clipboardDirectory = clipboardDirectory;
+    this.clipboardPath = `${clipboardDirectory}/clipboard.json`;
+    this.clipboardTemporaryPath = `${clipboardDirectory}/clipboard.json.tmp`;
+    this.clipboardShownPath = `${clipboardDirectory}/clipboard-shown.json`;
+    this.clipboardShownTemporaryPath = `${clipboardDirectory}/clipboard-shown.json.tmp`;
+    this.phrasePath = `${phraseDirectory}/phrases.json`;
+    this.phraseTemporaryPath = `${phraseDirectory}/phrases.json.tmp`;
   }
 
   loadClipboard(): ClipboardItemView[] {
@@ -56,6 +60,7 @@ export class ClipboardStore {
   }
 
   saveClipboard(items: ClipboardItemView[]): void {
+    this.ensureDirectory(this.clipboardDirectory);
     this.writeAtomically(this.clipboardTemporaryPath, this.clipboardPath, JSON.stringify(items));
   }
 
@@ -83,6 +88,7 @@ export class ClipboardStore {
   }
 
   saveShownClipboardIds(ids: string[]): void {
+    this.ensureDirectory(this.clipboardDirectory);
     this.writeAtomically(this.clipboardShownTemporaryPath, this.clipboardShownPath, JSON.stringify(ids));
   }
 
@@ -116,7 +122,31 @@ export class ClipboardStore {
   }
 
   savePhrases(items: PhraseItemView[]): void {
+    this.ensureDirectory(this.phraseDirectory);
     this.writeAtomically(this.phraseTemporaryPath, this.phrasePath, JSON.stringify(items));
+  }
+
+  migrateClipboardFrom(legacyDirectory: string): void {
+    this.copyFileIfMissing(`${legacyDirectory}/clipboard.json`, this.clipboardPath);
+    this.copyFileIfMissing(`${legacyDirectory}/clipboard-shown.json`, this.clipboardShownPath);
+  }
+
+  private copyFileIfMissing(sourcePath: string, targetPath: string): void {
+    if (sourcePath === targetPath || fs.accessSync(targetPath) || !fs.accessSync(sourcePath)) {
+      return;
+    }
+    try {
+      this.ensureDirectory(this.clipboardDirectory);
+      fs.copyFileSync(sourcePath, targetPath);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'migrate clipboard history failed: %{public}s', JSON.stringify(error));
+    }
+  }
+
+  private ensureDirectory(directory: string): void {
+    if (!fs.accessSync(directory)) {
+      fs.mkdirSync(directory, true);
+    }
   }
 
   private writeAtomically(temporaryPath: string, targetPath: string, content: string): void {

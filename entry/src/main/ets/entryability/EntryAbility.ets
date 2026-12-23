@@ -1,5 +1,6 @@
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { checkImeSetup } from '../inputmethod/ImeSetup';
 import { requestClipboardPermissionWithGuide } from '../inputmethod/ClipboardPermission';
 import {
@@ -8,6 +9,8 @@ import {
   stopPermissionStateMonitoring
 } from '../inputmethod/PermissionRefresh';
 import { requestMicrophonePermissionWithGuide } from '../inputmethod/VoicePermission';
+import { ensureAllBuiltInSchemeResources } from '../inputmethod/SchemeResources';
+import { resolveStorageRoot } from '../inputmethod/SharedStorage';
 
 export default class EntryAbility extends UIAbility {
   private voicePermissionRequestPending: boolean = false;
@@ -15,8 +18,10 @@ export default class EntryAbility extends UIAbility {
   private clipboardPermissionRequestPending: boolean = false;
   private clipboardPermissionRequesting: boolean = false;
   private windowStage: window.WindowStage | undefined = undefined;
+  private schemeResourcesPromise: Promise<void> | undefined = undefined;
 
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    this.prepareSchemeResources();
     startPermissionStateMonitoring();
     this.voicePermissionRequestPending = want.parameters?.voiceMicrophoneRequest === true;
     this.clipboardPermissionRequestPending = want.parameters?.clipboardPermissionRequest === true;
@@ -28,6 +33,17 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     stopPermissionStateMonitoring();
+  }
+
+  private prepareSchemeResources(): Promise<void> {
+    if (this.schemeResourcesPromise === undefined) {
+      this.schemeResourcesPromise = resolveStorageRoot(this.context).then(async (storage) => {
+        await ensureAllBuiltInSchemeResources(this.context, storage.root);
+      }).catch((error: Error) => {
+        hilog.warn(0x0001, 'TigerMain', 'prepare scheme resources failed: %{public}s', error.message);
+      });
+    }
+    return this.schemeResourcesPromise;
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {

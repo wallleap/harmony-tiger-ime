@@ -40,6 +40,7 @@ import {
   DEFAULT_MODEL_VIEW,
   DEFAULT_SETTINGS,
   DEFAULT_STATUS_VIEW,
+  DEFAULT_TOOLBAR_SHORTCUT_IDS,
   EMPTY_FLOATING_TOOL_REQUEST,
   EMPTY_SNAPSHOT,
   FLOATING_CANDIDATE_BAR_HEIGHT,
@@ -58,8 +59,10 @@ import {
   STORAGE_FLOATING_CANDIDATES_EXPANDED,
   STORAGE_FLOATING_TOOL_REQUEST,
   STORAGE_HAS_PHYSICAL_KEYBOARD,
+  STORAGE_KEYBOARD_LAYOUT,
   STORAGE_PHRASE_ITEMS,
   STORAGE_TEMPORARY_SOFT_KEYBOARD,
+  STORAGE_TOOLBAR_SHORTCUT_IDS,
   STORAGE_VOICE_TEXT,
   STORAGE_VOICE_STATE,
   STORAGE_VOICE_KEY_SAVED,
@@ -1252,6 +1255,8 @@ class CandidateListDataSource implements IDataSource {
 struct ImePanel {
   @StorageLink('imeSnapshot') @Watch('onCandidateSnapshotChanged') snapshot: SnapshotView = EMPTY_SNAPSHOT;
   @StorageLink('imeSettings') settings: ImeSettings = cloneSettings(DEFAULT_SETTINGS);
+  @StorageLink(STORAGE_KEYBOARD_LAYOUT) keyboardLayout: number = 26;
+  @StorageLink(STORAGE_TOOLBAR_SHORTCUT_IDS) toolbarShortcutIds: string[] = DEFAULT_TOOLBAR_SHORTCUT_IDS.slice();
   @StorageLink('imeModel') @Watch('onModelChanged') model: ModelView = DEFAULT_MODEL_VIEW;
   @StorageLink('imeStatus') status: StatusView = DEFAULT_STATUS_VIEW;
   @StorageLink('imeReady') @Watch('onReadyChanged') ready: boolean = false;
@@ -1996,7 +2001,7 @@ struct ImePanel {
     this.previousPanelView = this.panelView;
     if (leavingToolbarCustomization) {
       this.resetToolbarDrag();
-      this.toolbarDraftIds = normalizeToolbarShortcutIds(this.settings.toolbarShortcutIds);
+      this.toolbarDraftIds = normalizeToolbarShortcutIds(this.toolbarShortcutIds);
     }
     if (returningToSettings && this.settingsScrollOffset > 0) {
       this.settingsScrollRestoreOffset = this.settingsScrollOffset;
@@ -2296,7 +2301,7 @@ struct ImePanel {
   }
 
   private toolbarShortcuts(): KeyboardShortcut[] {
-    const ids = normalizeToolbarShortcutIds(this.settings.toolbarShortcutIds);
+    const ids = normalizeToolbarShortcutIds(this.toolbarShortcutIds);
     const shortcuts: KeyboardShortcut[] = [];
     for (let index = 0; index < ids.length; index++) {
       const shortcut = this.toolbarShortcutById(ids[index]);
@@ -2352,7 +2357,7 @@ struct ImePanel {
 
   private openToolbarCustomization(): void {
     this.resetToolbarDrag();
-    this.toolbarDraftIds = normalizeToolbarShortcutIds(this.settings.toolbarShortcutIds);
+    this.toolbarDraftIds = normalizeToolbarShortcutIds(this.toolbarShortcutIds);
     this.openPanel('settingsToolbar');
     setTimeout(() => {
       if (this.panelView === 'settingsToolbar') {
@@ -2363,7 +2368,7 @@ struct ImePanel {
   }
 
   private toolbarDraftDirty(): boolean {
-    const saved = normalizeToolbarShortcutIds(this.settings.toolbarShortcutIds);
+    const saved = normalizeToolbarShortcutIds(this.toolbarShortcutIds);
     return this.toolbarDraftIds.join('|') !== saved.join('|');
   }
 
@@ -3266,7 +3271,7 @@ struct ImePanel {
     if (!this.snapshot.chinese || this.softShift || this.shiftLocked) {
       return 26;
     }
-    return this.settings.keyboardLayout;
+    return this.keyboardLayout;
   }
 
   private groupedDigit(group: string, row: number): string {
@@ -9124,26 +9129,26 @@ struct ImePanel {
     Column({ space: 4 }) {
       KeyboardIcon({
         icon: icon,
-        tint: this.settings.keyboardLayout === layout ? $r('app.color.brand_primary') : $r('app.color.text_secondary'),
+        tint: this.keyboardLayout === layout ? $r('app.color.brand_primary') : $r('app.color.text_secondary'),
         iconSize: 44
       })
       Text(label)
         .fontSize(13)
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.settings.keyboardLayout === layout ? $r('app.color.brand_primary') : $r('app.color.text_primary'))
+        .fontColor(this.keyboardLayout === layout ? $r('app.color.brand_primary') : $r('app.color.text_primary'))
         .maxLines(1)
     }
     .justifyContent(FlexAlign.Center)
     .layoutWeight(1)
     .height(86)
-    .backgroundColor(this.settings.keyboardLayout === layout ? $r('app.color.brand_soft') : $r('app.color.bg_surface'))
+    .backgroundColor(this.keyboardLayout === layout ? $r('app.color.brand_soft') : $r('app.color.bg_surface'))
     .borderRadius(12)
     .border({
       width: 1,
-      color: this.settings.keyboardLayout === layout ? $r('app.color.brand_primary') : Color.Transparent
+      color: this.keyboardLayout === layout ? $r('app.color.brand_primary') : Color.Transparent
     })
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-    .accessibilityText(this.settings.keyboardLayout === layout ? `${label}，已选中` : label)
+    .accessibilityText(this.keyboardLayout === layout ? `${label}，已选中` : label)
     .onClick(() => {
       this.controller()?.setKeyboardLayout(layout);
       this.goBack();

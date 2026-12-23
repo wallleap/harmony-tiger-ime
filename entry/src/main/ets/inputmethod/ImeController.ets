@@ -17,11 +17,9 @@ import {
   decodeSentence,
   destroyEngine,
   focusChanged,
-  gzipRawFileSize,
   getSnapshot,
   getPerformanceMetrics,
   getStatus,
-  inflateRawFile,
   processKey,
   processLetterGroup as nativeProcessLetterGroup,
   requestSentenceDecode as nativeRequestSentenceDecode,
@@ -48,9 +46,11 @@ import {
   clonePhraseItems,
   cloneSettings,
   CursorView,
+  DEFAULT_KEYBOARD_LAYOUT,
   DEFAULT_MODEL_VIEW,
   DEFAULT_SETTINGS,
   DEFAULT_STATUS_VIEW,
+  DEFAULT_TOOLBAR_SHORTCUT_IDS,
   EMPTY_FLOATING_TOOL_REQUEST,
   EMPTY_CURSOR,
   EMPTY_SNAPSHOT,
@@ -63,6 +63,7 @@ import {
   FloatingToolbarPosition,
   ImeSettings,
   ModelView,
+  normalizeKeyboardLayout,
   normalizeSettings,
   normalizeToolbarShortcutIds,
   PhraseItemView,
@@ -82,6 +83,7 @@ import {
   STORAGE_INIT_ERROR,
   STORAGE_INPUT_PATTERN,
   STORAGE_IS_2IN1,
+  STORAGE_KEYBOARD_LAYOUT,
   STORAGE_MODEL,
   STORAGE_PANEL_VIEW,
   STORAGE_PHRASE_ITEMS,
@@ -95,6 +97,7 @@ import {
   STORAGE_SOFT_SHIFT,
   STORAGE_STATUS,
   STORAGE_TEMPORARY_SOFT_KEYBOARD,
+  STORAGE_TOOLBAR_SHORTCUT_IDS,
   STORAGE_VOICE_TEXT,
   STORAGE_VOICE_STATE,
   STORAGE_VOICE_KEY_SAVED,
@@ -105,13 +108,15 @@ import {
 } from './ImeTypes';
 import { hasClipboardPermission } from './ClipboardPermission';
 import { ClipboardStore } from './ClipboardStore';
+import { imeLocalDirectory, KeyboardLayoutStore, ToolbarShortcutStore } from './ImeLocalStore';
 import { openInputMethodSettings } from './InputMethodSettingsGuide';
 import { LearningCommandStore } from './LearningStore';
 import { ModelManager } from './ModelManager';
 import { findScheme, ImeScheme, normalizeSchemeId, schemeName } from './SchemeCatalog';
+import { verifySchemeResources } from './SchemeResources';
 import { SettingsStore } from './SettingsStore';
 import { configDirectory, migrateLegacyStorage, resolveStorageRoot } from './SharedStorage';
-import { withBooleanSetting, withCommentOrder, withKeyboardLayout, withNumberSetting } from './SettingsMutations';
+import { withBooleanSetting, withCommentOrder, withNumberSetting } from './SettingsMutations';
 import { validateVoiceApiKeyConnection, VoiceAsr } from './VoiceAsr';
 import { hasMicrophonePermission } from './VoicePermission';
 import { VoiceSettingsStore } from './VoiceSettingsStore';
@@ -327,14 +332,20 @@ function enterActionLabel(enterKeyType: number): string {
 
 export class ImeController {
   private readonly context: InputMethodExtensionContext;
-  private readonly coreDirectory: string;
+  private coreDirectory: string;
   private modelsDirectory: string;
   private configDirectory: string;
   private learningDirectory: string;
-  private readonly tmpDirectory: string;
+  private tmpDirectory: string;
+  private readonly localConfigDirectory: string;
+  private readonly imeLocalDirectory: string;
+  private readonly keyboardLayoutStore: KeyboardLayoutStore;
+  private readonly toolbarShortcutStore: ToolbarShortcutStore;
   private settingsStore: SettingsStore;
   private clipboardStore: ClipboardStore;
   private modelManager: ModelManager;
+  private keyboardLayout: number = DEFAULT_KEYBOARD_LAYOUT;
+  private toolbarShortcutIds: string[] = DEFAULT_TOOLBAR_SHORTCUT_IDS.slice();
 
   private handle: number = 0;
   private ready: boolean = false;
@@ -703,14 +714,18 @@ export class ImeController {
 
   constructor(context: InputMethodExtensionContext) {
     this.context = context;
+    this.localConfigDirectory = configDirectory(context.filesDir);
+    this.imeLocalDirectory = imeLocalDirectory(context.filesDir);
+    this.keyboardLayoutStore = new KeyboardLayoutStore(context.filesDir);
+    this.toolbarShortcutStore = new ToolbarShortcutStore(context.filesDir);
     this.coreDirectory = `${context.filesDir}/core`;
     this.modelsDirectory = `${context.filesDir}/models`;
-    this.configDirectory = configDirectory(context.filesDir);
+    this.configDirectory = this.localConfigDirectory;
     this.voiceKeyStore = new VoiceSettingsStore(this.configDirectory);
     this.learningDirectory = `${context.filesDir}/learning`;
     this.tmpDirectory = `${context.filesDir}/tmp`;
     this.settingsStore = new SettingsStore(this.configDirectory);
-    this.clipboardStore = new ClipboardStore(this.configDirectory);
+    this.clipboardStore = new ClipboardStore(this.configDirectory, this.imeLocalDirectory);
     this.modelManager = new ModelManager(context.filesDir, (view: ModelView) => {
       AppStorage.setOrCreate(STORAGE_MODEL, view);
     });
@@ -723,7 +738,8 @@ export class ImeController {
       if (this.destroyed) {
         return;
       }
-      if (storage.shared && this.prepareSharedStorage(storage.root)) {
+      if (storage.shared) {
+        migrateLegacyStorage(this.context.filesDir, storage.root, true);
         this.configureStorage(storage.root);
       }
       this.startController();
@@ -735,40 +751,15 @@ export class ImeController {
     });
   }
 
-  private prepareSharedStorage(root: string): boolean {
-    try {
-      migrateLegacyStorage(this.context.filesDir, root, true);
-      const directories: string[] = [
-        `${root}/core`,
-        `${root}/models`,
-        configDirectory(root),
-        `${root}/learning`,
-        `${root}/tmp`
-      ];
-      for (let index = 0; index < directories.length; index++) {
-        if (!fs.accessSync(directories[index])) {
-          fs.mkdirSync(directories[index], true);
-        }
-      }
-      return true;
-    } catch (error) {
-      hilog.warn(
-        DOMAIN,
-        TAG,
-        'shared storage unavailable, fall back to local storage: %{public}s',
-        errorText(error as Error)
-      );
-      return false;
-    }
-  }
-
   private configureStorage(root: string): void {
+    this.coreDirectory = `${root}/core`;
     this.modelsDirectory = `${root}/models`;
     this.configDirectory = configDirectory(root);
     this.learningDirectory = `${root}/learning`;
+    this.tmpDirectory = `${root}/tmp`;
     this.voiceKeyStore = new VoiceSettingsStore(this.configDirectory);
     this.settingsStore = new SettingsStore(this.configDirectory);
-    this.clipboardStore = new ClipboardStore(this.configDirectory);
+    this.clipboardStore = new ClipboardStore(this.configDirectory, this.imeLocalDirectory);
     this.modelManager = new ModelManager(root, (view: ModelView) => {
       AppStorage.setOrCreate(STORAGE_MODEL, view);
     });
@@ -776,6 +767,10 @@ export class ImeController {
 
   private startController(): void {
     this.ensureDirectories();
+    this.clipboardStore.migrateClipboardFrom(this.configDirectory);
+    this.clipboardStore.migrateClipboardFrom(this.localConfigDirectory);
+    this.keyboardLayout = this.loadKeyboardLayout();
+    this.toolbarShortcutIds = this.loadToolbarShortcutIds();
     this.settings = this.settingsStore.load();
     this.publishSettings();
     this.loadClipboardData();
@@ -833,6 +828,44 @@ export class ImeController {
     if (pending !== null && !this.destroyed) {
       this.onInputStartCallback(pending.keyboardController, pending.inputClient);
     }
+  }
+
+  private loadKeyboardLayout(): number {
+    const localLayout = this.keyboardLayoutStore.load();
+    if (localLayout !== null) {
+      return localLayout;
+    }
+    let legacyLayout = this.settingsStore.loadLegacyKeyboardLayout();
+    if (legacyLayout === null) {
+      legacyLayout = new SettingsStore(this.localConfigDirectory).loadLegacyKeyboardLayout();
+    }
+    const layout = legacyLayout !== null ? legacyLayout : DEFAULT_KEYBOARD_LAYOUT;
+    try {
+      this.keyboardLayoutStore.save(layout);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'save keyboard layout migration failed: %{public}s',
+        errorText(error as Error));
+    }
+    return layout;
+  }
+
+  private loadToolbarShortcutIds(): string[] {
+    const localIds = this.toolbarShortcutStore.load();
+    if (localIds !== null) {
+      return localIds;
+    }
+    let legacyIds = this.settingsStore.loadLegacyToolbarShortcutIds();
+    if (legacyIds === null) {
+      legacyIds = new SettingsStore(this.localConfigDirectory).loadLegacyToolbarShortcutIds();
+    }
+    const ids = legacyIds !== null ? legacyIds : DEFAULT_TOOLBAR_SHORTCUT_IDS.slice();
+    try {
+      this.toolbarShortcutStore.save(ids);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'save toolbar shortcut migration failed: %{public}s',
+        errorText(error as Error));
+    }
+    return ids;
   }
 
   private async loadSavedVoiceHotwords(): Promise<void> {
@@ -945,7 +978,7 @@ export class ImeController {
         'perf-display request_id=%{public}d source=%{public}s layout=%{public}d first_candidate_ms=%{public}s raw_length=%{public}d candidates=%{public}d',
         current.requestId,
         current.source,
-        this.settings.keyboardLayout,
+        this.keyboardLayout,
         (elapsedMicros(current.startedNanos) / 1000).toFixed(3),
         rawLength,
         candidateCount
@@ -2302,15 +2335,14 @@ export class ImeController {
   }
 
   saveToolbarShortcutIds(ids: string[]): boolean {
-    const next = cloneSettings(this.settings);
-    next.toolbarShortcutIds = normalizeToolbarShortcutIds(ids);
+    const normalized = normalizeToolbarShortcutIds(ids);
     try {
-      this.settingsStore.save(next);
+      this.toolbarShortcutStore.save(normalized);
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'save toolbar shortcut settings failed: %{public}s', errorText(error as Error));
       return false;
     }
-    this.settings = normalizeSettings(next);
+    this.toolbarShortcutIds = normalized;
     this.publishSettings();
     return true;
   }
@@ -2328,7 +2360,14 @@ export class ImeController {
   }
 
   setKeyboardLayout(value: number): void {
-    this.applySettings(withKeyboardLayout(this.settings, value));
+    this.keyboardLayout = normalizeKeyboardLayout(value);
+    try {
+      this.keyboardLayoutStore.save(this.keyboardLayout);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'save keyboard layout failed: %{public}s', errorText(error as Error));
+    }
+    AppStorage.setOrCreate(STORAGE_KEYBOARD_LAYOUT, this.keyboardLayout);
+    this.applyNativeSettings();
   }
 
   switchScheme(id: string): boolean {
@@ -2342,7 +2381,7 @@ export class ImeController {
     let newHandle = 0;
     try {
       const wasChinese = this.snapshot.chinese;
-      this.ensureCoreResources(target);
+      this.verifyCoreResources(target);
       const dictionaryPath = `${this.schemeDirectory(target)}/main.tcd`;
       const sentencePath = target.hasSentence
         ? `${this.schemeDirectory(target)}/main.tcd.sentence.tcd`
@@ -2942,6 +2981,8 @@ export class ImeController {
 
   private publishSettings(): void {
     AppStorage.setOrCreate(STORAGE_SETTINGS, cloneSettings(this.settings));
+    AppStorage.setOrCreate(STORAGE_KEYBOARD_LAYOUT, this.keyboardLayout);
+    AppStorage.setOrCreate(STORAGE_TOOLBAR_SHORTCUT_IDS, this.toolbarShortcutIds.slice());
   }
 
   private applyNativeSettings(): void {
@@ -2982,7 +3023,7 @@ export class ImeController {
     try {
       this.settings = this.settingsStore.load();
       const scheme = findScheme(this.settings.schemeId);
-      this.ensureCoreResources(scheme);
+      this.verifyCoreResources(scheme);
       this.publishSettings();
       const installedModel = scheme.hasSentence && this.modelManager.hasInstalledModel()
         ? this.modelManager.getModelPath()
@@ -3031,7 +3072,8 @@ export class ImeController {
       this.modelsDirectory,
       this.configDirectory,
       this.learningDirectory,
-      this.tmpDirectory
+      this.tmpDirectory,
+      this.imeLocalDirectory
     ];
     for (let index = 0; index < directories.length; index++) {
       const directory = directories[index];
@@ -3059,73 +3101,18 @@ export class ImeController {
     if (scheme.id === LEGACY_DATA_SCHEME_ID) {
       return `${this.configDirectory}/user-journal.txt`;
     }
-    const directory = `${this.configDirectory}/schemes/${scheme.id}`;
-    if (!fs.accessSync(directory)) {
-      fs.mkdirSync(directory, true);
-    }
-    return `${directory}/user-journal.txt`;
+    return `${this.configDirectory}/schemes/${scheme.id}/user-journal.txt`;
   }
 
   private learningPathFor(scheme: ImeScheme): string {
     if (scheme.id === LEGACY_DATA_SCHEME_ID) {
       return `${this.learningDirectory}/sentence-learning.tsv`;
     }
-    const directory = `${this.learningDirectory}/schemes/${scheme.id}`;
-    if (!fs.accessSync(directory)) {
-      fs.mkdirSync(directory, true);
-    }
-    return `${directory}/sentence-learning.tsv`;
+    return `${this.learningDirectory}/schemes/${scheme.id}/sentence-learning.tsv`;
   }
 
-  private ensureCoreResources(scheme: ImeScheme): void {
-    const schemeDirectory = this.schemeDirectory(scheme);
-    if (!fs.accessSync(schemeDirectory)) {
-      fs.mkdirSync(schemeDirectory, true);
-    }
-    for (let index = 0; index < scheme.resources.length; index++) {
-      const name = scheme.resources[index];
-      const rawName = `schemes/${scheme.id}/${name}.gz`;
-      const destination = `${schemeDirectory}/${name}`;
-      const raw = this.context.resourceManager.getRawFdSync(rawName);
-      try {
-        const expectedSize = gzipRawFileSize(raw.fd, raw.offset, raw.length);
-        if (expectedSize < 0) {
-          throw new Error(`内置码表格式无效：${scheme.name}/${name}`);
-        }
-        let needsCopy = !fs.accessSync(destination);
-        if (!needsCopy) {
-          try {
-            needsCopy = fs.statSync(destination).size !== expectedSize;
-          } catch (error) {
-            needsCopy = true;
-          }
-        }
-        if (needsCopy) {
-          const temporary = `${this.tmpDirectory}/${scheme.id}-${name}.copy`;
-          const inflated = inflateRawFile(raw.fd, raw.offset, raw.length, temporary);
-          if (inflated !== expectedSize) {
-            try {
-              if (fs.accessSync(temporary)) {
-                fs.unlinkSync(temporary);
-              }
-            } catch (error) {
-              hilog.warn(DOMAIN, TAG, 'remove failed scheme copy: %{public}s', errorText(error as Error));
-            }
-            throw new Error(`复制内置码表失败：${scheme.name}/${name}`);
-          }
-          if (fs.accessSync(destination)) {
-            fs.unlinkSync(destination);
-          }
-          fs.renameSync(temporary, destination);
-        }
-      } finally {
-        try {
-          this.context.resourceManager.closeRawFdSync(rawName);
-        } catch (error) {
-          hilog.warn(DOMAIN, TAG, 'closeRawFdSync failed: %{public}s', errorText(error as Error));
-        }
-      }
-    }
+  private verifyCoreResources(scheme: ImeScheme): void {
+    verifySchemeResources(this.context, this.coreDirectory, scheme);
   }
 
   private registerListeners(): void {
@@ -4385,7 +4372,7 @@ export class ImeController {
         DOMAIN,
         TAG,
         '%{public}s',
-        `perf-input request_id=${request.requestId} source=${request.source} layout=${this.settings.keyboardLayout}` +
+        `perf-input request_id=${request.requestId} source=${request.source} layout=${this.keyboardLayout}` +
         ` total_ms=${elapsedMicros(request.startedNanos) / 1000}` +
         ` key_lock_ms=${metrics.keyLockWaitMicros / 1000} engine_ms=${metrics.keyEngineMicros / 1000}` +
         ` key_commit_ms=${metrics.keyCommitMicros / 1000} key_learning_ms=${metrics.keyLearningMicros / 1000}` +
