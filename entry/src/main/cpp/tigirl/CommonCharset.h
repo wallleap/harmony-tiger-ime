@@ -26,7 +26,10 @@ inline bool filteredByCommonCharset(std::u16string_view text) {
     } else {
         return false;
     }
-    if (codepoint < 0x4e00) return false;
+    // Kangxi/CJK radicals (U+2E80-U+2FDF) are glyph components, not everyday
+    // characters; ideographs start at U+4E00. 〇 and symbols below 2E80 pass.
+    const bool radical = codepoint >= 0x2e80 && codepoint <= 0x2fdf;
+    if (!radical && codepoint < 0x4e00) return false;
     return !detail::commonCharsetContains(codepoint);
 }
 }

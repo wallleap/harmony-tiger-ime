@@ -29,9 +29,11 @@ public:
         friend class Lexicon;
         Dictionary::Entry entry;
         const std::vector<std::u16string>* edited = nullptr;
-        // Materialized values when the common-charset filter is active; they
-        // fully replace both the base and overlay views.
-        std::shared_ptr<const std::vector<std::u16string>> filtered;
+        // Index remapping when the common-charset filter is active. Indices
+        // reference the base entry, or the overlay vector when filteredEdited
+        // is set, so value() keeps returning views into stable storage.
+        std::shared_ptr<const std::vector<std::uint32_t>> filteredIndices;
+        std::shared_ptr<const std::vector<std::u16string>> filteredEdited;
     };
     Match find(Section section, std::u16string_view key) const;
     std::u16string_view value(const Match& match, std::uint32_t index) const;

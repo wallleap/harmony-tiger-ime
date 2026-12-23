@@ -60,22 +60,24 @@ Lexicon::Match Lexicon::find(Section section, std::u16string_view key) const {
         // the Main section; other sections never carry an overlay.
         const auto edited = section == Section::Main ? edits_.find(key) : edits_.end();
         if (edited != edits_.end()) {
-            auto filtered = std::make_shared<std::vector<std::u16string>>();
-            for (const auto& item : *edited->second)
-                if (!filteredByCommonCharset(commitText(item))) filtered->push_back(item);
-            match.filtered = std::move(filtered);
+            auto indices = std::make_shared<std::vector<std::uint32_t>>();
+            const auto size = static_cast<std::uint32_t>(edited->second->size());
+            for (std::uint32_t i = 0; i < size; ++i)
+                if (!filteredByCommonCharset(commitText((*edited->second)[i]))) indices->push_back(i);
+            match.filteredIndices = std::move(indices);
+            match.filteredEdited = edited->second;
         } else if (match.count) {
-            auto filtered = std::make_shared<std::vector<std::u16string>>();
-            filtered->reserve(match.count);
+            auto indices = std::make_shared<std::vector<std::uint32_t>>();
+            indices->reserve(match.count);
             for (std::uint32_t i = 0; i < match.count; ++i) {
                 const auto item = dictionary_->value(match.entry, i);
-                if (!filteredByCommonCharset(commitText(item))) filtered->emplace_back(item);
+                if (!filteredByCommonCharset(commitText(item))) indices->push_back(i);
             }
-            match.filtered = std::move(filtered);
+            match.filteredIndices = std::move(indices);
         } else {
-            match.filtered = std::make_shared<std::vector<std::u16string>>();
+            match.filteredIndices = std::make_shared<std::vector<std::uint32_t>>();
         }
-        match.count = static_cast<std::uint32_t>(match.filtered->size());
+        match.count = static_cast<std::uint32_t>(match.filteredIndices->size());
         match.flags = hasLonger(section,key,false) ? 2u : 0u;
         if (match.count == 1 && !(match.flags & 2)) match.flags |= 1;
         if (section == Section::Main && !key.empty() && match.count == 1) {
@@ -109,7 +111,11 @@ Lexicon::Match Lexicon::find(Section section, std::u16string_view key) const {
 }
 std::u16string_view Lexicon::value(const Match& match, std::uint32_t index) const {
     if (index >= match.count) return {};
-    if (match.filtered) return std::u16string_view((*match.filtered)[index]);
+    if (match.filteredIndices) {
+        const auto source = (*match.filteredIndices)[index];
+        if (match.filteredEdited) return std::u16string_view((*match.filteredEdited)[source]);
+        return dictionary_->value(match.entry, source);
+    }
     return match.edited ? std::u16string_view((*match.edited)[index]) : dictionary_->value(match.entry,index);
 }
 Lexicon::GroupedMatch Lexicon::findGrouped(std::u16string_view key) const {

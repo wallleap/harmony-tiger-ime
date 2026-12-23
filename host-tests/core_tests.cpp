@@ -177,8 +177,12 @@ void testDictionaryRoundTripAndTyping(const std::filesystem::path& directory) {
 }
 
 void testCommonCharsetFilter(const std::filesystem::path& directory) {
-    const auto path = writeFixture(directory, buildImportedLexicon(parseLexiconRows(
-        u"丁\tq\t100\n龘\tq\t90\n龘丁\tqd\t80\n", false)), u"charset.tcd");
+    auto imported = buildImportedLexicon(parseLexiconRows(
+        u"丁\tq\t100\n龘\tq\t90\n龘丁\tqd\t80\n", false));
+    imported.comments[u"丁"] = u"dīng 基本";
+    imported.comments[u"龘"] = u"dá 基本";
+    imported.comments[u"龘丁"] = u"dádīng 基本";
+    const auto path = writeFixture(directory, imported, u"charset.tcd");
     auto dictionary = Dictionary::Open(path);
     Config config;
     config.defaultChinese = true;
@@ -207,6 +211,8 @@ void testCommonCharsetFilter(const std::filesystem::path& directory) {
     auto filtered = common.snapshot();
     require(filtered.candidates.size() == 1 && filtered.candidates[0].commit == u"丁",
         "common charset filters rare single char");
+    require(filtered.candidates[0].annotation == u"dīng 基本",
+        "common charset keeps candidate annotations");
     tap(common, 'D', none);
     auto phraseCommon = common.snapshot();
     require(phraseCommon.candidates.size() == 1 && phraseCommon.candidates[0].commit == u"龘丁",
