@@ -760,7 +760,8 @@ Candidate Engine::candidateAt(std::uint32_t index) const {
         const int candidate = sentenceCandidateIndex(index);
         if (candidate < 0) return {};
         const auto text = sentence_.candidateText(candidate);
-        return {convert(text),convert(text),annotation(text)};
+        auto converted = convert(text);
+        return {converted, converted, annotation(text)};
     }
     const auto& all = currentEntry();
     if (index >= all.count) return {};
@@ -768,8 +769,11 @@ Candidate Engine::candidateAt(std::uint32_t index) const {
 }
 
 Candidate Engine::makeCandidate(std::u16string_view packed) const {
-    return {packed.find(u'\x1e') == std::u16string_view::npos ? convert(packed) : std::u16string(display(packed)),
-        convert(output(packed)), annotation(packed)};
+    if (packed.find(u'\x1e') == std::u16string_view::npos) {
+        auto converted = convert(packed);
+        return {converted, converted, annotation(packed)};
+    }
+    return {std::u16string(display(packed)), convert(output(packed)), annotation(packed)};
 }
 void Engine::setPage(int page) { refreshPage(); page_ = page; refreshPage(); }
 Snapshot Engine::snapshot() {
@@ -794,9 +798,10 @@ Snapshot Engine::snapshot() {
         if (mode_ == Mode::Sentence) mix(sentence_.stateVersion());
         text(result.raw);
         text(result.surface);
+        const bool sharedCommit = mode_ == Mode::Sentence;
         for (const auto& candidate : result.allCandidates) {
             text(candidate.display);
-            text(candidate.commit);
+            if (!sharedCommit) text(candidate.commit);
             text(candidate.annotation);
         }
         result.version = hash & 0xFFFFFFFFFFFFULL;
@@ -813,7 +818,8 @@ Snapshot Engine::snapshot() {
         for(int i=0;i<static_cast<int>(sentenceCandidates.size());++i) {
             const auto text=sentence_.candidateText(i);
             if(text.empty())continue;
-            result.allCandidates.push_back({convert(text),convert(text),annotation(text)});
+            auto converted=convert(text);
+            result.allCandidates.push_back({converted,converted,annotation(text)});
         }
         result.total=static_cast<std::uint32_t>(result.allCandidates.size());
         const auto pageCount=std::min(result.total,static_cast<std::uint32_t>(config_.pageSize));
