@@ -115,7 +115,8 @@ const TOOLBAR_ICON_SIZE = 24;
 const TOOLBAR_FADE_ICON_GAP = 3;
 const TOOLBAR_LEFT_FADE_START = TOOLBAR_EDGE_ICON_INSET + TOOLBAR_APP_ICON_SIZE / 2 + TOOLBAR_FADE_ICON_GAP;
 const TOOLBAR_RIGHT_FADE_START = TOOLBAR_EDGE_ICON_INSET + TOOLBAR_ICON_SIZE / 2 + TOOLBAR_FADE_ICON_GAP;
-const TOOLBAR_VISIBLE_SHORTCUTS = 5;
+const TOOLBAR_VISIBLE_SHORTCUTS = 6;
+const EMOJI_VISIBLE_CATEGORIES = 5;
 const TOOLBAR_CUSTOMIZE_SLOT_WIDTH = 60;
 const TOOLBAR_CUSTOMIZE_SLOT_GAP = 2;
 const TOOLBAR_CUSTOMIZE_ANIM_MS = 200;
@@ -2911,7 +2912,7 @@ struct ImePanel {
     }
     this.emojiCategoryIndex = index;
     const slotWidth = this.emojiCategorySlotWidth();
-    const visibleWidth = slotWidth * TOOLBAR_VISIBLE_SHORTCUTS;
+    const visibleWidth = slotWidth * EMOJI_VISIBLE_CATEGORIES;
     const offset = this.emojiCategoryScroller.currentOffset().xOffset;
     const slotStart = index * slotWidth;
     const closestOffset = Math.max(slotStart + slotWidth - visibleWidth, Math.min(offset, slotStart));
@@ -5546,7 +5547,7 @@ struct ImePanel {
 
   private emojiCategorySlotWidth(): number {
     const width = Number(this.keyboardArea?.width ?? 336);
-    return Math.max(1, (width - TOOLBAR_EDGE_WIDTH) / TOOLBAR_VISIBLE_SHORTCUTS);
+    return Math.max(1, (width - TOOLBAR_EDGE_WIDTH) / EMOJI_VISIBLE_CATEGORIES);
   }
 
   @Builder
@@ -5818,37 +5819,42 @@ struct ImePanel {
   @Builder
   KeyboardToolbar() {
     Stack({ alignContent: Alignment.TopStart }) {
-      Scroll() {
-        Row() {
-          ForEach(this.toolbarShortcuts(), (shortcut: KeyboardShortcut) => {
-            Row() {
-              KeyboardIcon({
-                icon: shortcut.icon,
-                iconSize: TOOLBAR_ICON_SIZE,
-                tint: shortcut.id === 'annotation' && this.hasEnabledComment()
-                  ? $r('app.color.brand_primary') : $r('app.color.text_secondary')
+      Row() {
+        Scroll() {
+          Row() {
+            ForEach(this.toolbarShortcuts(), (shortcut: KeyboardShortcut) => {
+              Row() {
+                KeyboardIcon({
+                  icon: shortcut.icon,
+                  iconSize: TOOLBAR_ICON_SIZE,
+                  tint: shortcut.id === 'annotation' && this.hasEnabledComment()
+                    ? $r('app.color.brand_primary') : $r('app.color.text_secondary')
+                })
+              }
+              .width(this.toolbarSlotWidth())
+              .height(KEYBOARD_BAR_HEIGHT)
+              .justifyContent(FlexAlign.Center)
+              .enabled(shortcut.enabled !== false)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .accessibilityText(shortcut.label)
+              .onClick(() => {
+                this.runKeyboardShortcut(shortcut.id);
               })
-            }
-            .width(this.toolbarSlotWidth())
-            .height(KEYBOARD_BAR_HEIGHT)
-            .justifyContent(FlexAlign.Center)
-            .enabled(shortcut.enabled !== false)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-            .accessibilityText(shortcut.label)
-            .onClick(() => {
-              this.runKeyboardShortcut(shortcut.id);
-            })
-          }, (shortcut: KeyboardShortcut) => shortcut.id)
+            }, (shortcut: KeyboardShortcut) => shortcut.id)
+          }
+          .width(this.toolbarShortcuts().length * this.toolbarSlotWidth())
+          .height(KEYBOARD_BAR_HEIGHT)
         }
-        .width(2 * TOOLBAR_EDGE_WIDTH + this.toolbarShortcuts().length * this.toolbarSlotWidth())
+        .layoutWeight(1)
         .height(KEYBOARD_BAR_HEIGHT)
-        .padding({ left: TOOLBAR_EDGE_WIDTH, right: TOOLBAR_EDGE_WIDTH })
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.None)
+        .clip(true)
       }
       .width('100%')
       .height(KEYBOARD_BAR_HEIGHT)
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.None)
+      .padding({ left: TOOLBAR_EDGE_WIDTH, right: TOOLBAR_EDGE_WIDTH })
 
       this.KeyboardEdgeFade(true, 0, KEYBOARD_BAR_HEIGHT, false)
       this.KeyboardEdgeFade(false, 0, KEYBOARD_BAR_HEIGHT, false)
