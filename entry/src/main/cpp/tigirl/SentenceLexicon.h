@@ -25,6 +25,10 @@ class SentenceLexicon {
 public:
     using Characters=std::set<std::u16string,std::less<>>;
     SentenceLexicon(std::shared_ptr<const Dictionary> dictionary,Characters common={},Characters whitelist={});
+    // Immutable view with rare single-character candidates hidden. Phrases and
+    // symbols are unaffected, matching the ordinary Lexicon charset filter.
+    std::shared_ptr<const SentenceLexicon> filtered(bool enabled) const;
+    bool charsetFiltered() const {return charsetFiltered_;}
     std::vector<SentenceLexiconCandidate> candidates(std::u16string_view code) const;
     // Immutable shared metadata; bounded to 256 codes / 1 MiB estimated payload.
     // Oversized entries bypass caching. Public value-returning API stays compatible.
@@ -40,11 +44,13 @@ public:
     // This does not change the existing primary-code lexicon filter.
     bool restrictedWholeSingleReward(std::u16string_view text) const {return common_.count(text) && !whitelist_.count(text);}
 private:
+    SentenceLexicon(const SentenceLexicon& source,bool charsetFiltered);
     bool allowed(std::u16string_view code,std::u16string_view text) const;
     bool hasAllowed(const Dictionary::Entry& entry) const;
     std::shared_ptr<const Dictionary> dictionary_;
     Characters common_,whitelist_;
     std::vector<int> codeLengths_;
+    bool charsetFiltered_=false;
     struct CachedCandidates {
         std::shared_ptr<const std::vector<SentenceLexiconCandidate>> values;
         std::size_t bytes=0;

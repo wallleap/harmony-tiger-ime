@@ -3402,6 +3402,9 @@ export class ImeController {
         this.updateEditorPreview('', preview);
       }
       this.publishSnapshot(view);
+      if (view.sentenceDecodePending) {
+        this.ensureSentenceDecodedAsync();
+      }
     }
   }
 
@@ -5340,7 +5343,11 @@ export class ImeController {
     if (this.destroyed || !this.ready || this.handle <= 0) {
       return;
     }
-    this.publishSnapshot(this.readSnapshotView());
+    const view = this.readSnapshotView();
+    this.publishSnapshot(view);
+    if (view.sentenceDecodePending) {
+      this.ensureSentenceDecodedAsync();
+    }
   }
 
   private isPhysicalKeyboard(deviceId: number, device: inputDevice.InputDeviceData): boolean {

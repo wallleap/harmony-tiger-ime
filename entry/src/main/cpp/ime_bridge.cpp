@@ -1135,6 +1135,22 @@ bool configureShortcut(
     config.pageKeys = 0;
     session->autoCommit = autoCommit;
     session->selfLearningEnabled = selfLearning;
+    if (session->sentenceLexicon &&
+        session->sentenceLexicon->charsetFiltered() != commonCharsetOnly) {
+        session->sentenceLexicon = session->sentenceLexicon->filtered(commonCharsetOnly);
+        ++session->sentenceResources;
+        session->decoder.reset();
+        session->decoderResources = 0;
+        if (session->queryDecoder) {
+            session->queryDecoder = std::make_unique<tiger::SentenceDecoder>(
+                session->sentenceLexicon,
+                nullptr,
+                sentenceDecoderOptions(),
+                session->supplement,
+                session->lexicalPrior);
+            session->queries = makeQueries(session->queryDecoder.get());
+        }
+    }
     session->engine->refreshConfiguration(config);
     rebuildSentenceResources(*session);
     return true;
