@@ -122,7 +122,7 @@ const KEY_RADIUS = 7;
 const KEY_SWIPE_THRESHOLD = 10;
 const KEY_FAST_SWIPE_SPEED = 300;
 const KEY_SWIPE_SPEED_SAMPLE_MS = 80;
-const KEY_CURSOR_SWIPE_STEP = 12;
+const HORIZONTAL_SWIPE_STEP = 12;
 const KEY_LONG_PRESS_PREVIEW_MS = 350;
 const KEY_LABEL_SINGLE_HINT_OFFSET = 3;
 const KEY_LABEL_BOTH_HINTS_FONT_REDUCTION = 2;
@@ -424,17 +424,18 @@ struct KeyCap {
   @Prop pressedSkin: string = '';
   @Prop sharedSurface: boolean = false;
   @Prop iconRotation: number = 0;
-  @Prop cursorSwipeEnabled: boolean = true;
+  @Prop horizontalSwipeEnabled: boolean = false;
   @State pressed: boolean = false;
   @Consume('keyboardGestureBubble') gestureBubble: KeyGestureBubble | null;
+  @Consume('keyboardKeyContentHidden') hideContent: boolean;
   private readonly keyId: number = nextKeyId++;
   private touchStartX: number = 0;
   private touchStartY: number = 0;
   private touchArea?: Area;
   private gestureHandled: boolean = false;
   private repeatTriggered: boolean = false;
-  private cursorSwipeActive: boolean = false;
-  private cursorLastStepX: number = 0;
+  private horizontalSwipeActive: boolean = false;
+  private horizontalLastStepX: number = 0;
   private activeSwipeDirection: string = '';
   private previewMode: string = '';
   private touchSamples: KeyTouchSample[] = [];
@@ -445,12 +446,9 @@ struct KeyCap {
   onTap: () => void = () => {};
   onSwipeUp: () => void = () => {};
   onSwipeDown: () => void = () => {};
-  onCursorMove: (direction: number) => void = (direction: number) => {
-    const controller = getImeController();
-    if (controller !== null) {
-      controller.moveCursor(direction);
-    }
-  };
+  onHorizontalSwipeStart: () => void = () => {};
+  onHorizontalSwipeEnd: () => void = () => {};
+  onHorizontalSwipe: (direction: number) => void = () => {};
   onRepeatStart: () => void = () => {};
   onRepeat: () => void = () => {};
   onRepeatEnd: () => void = () => {};
@@ -663,6 +661,10 @@ struct KeyCap {
   }
 
   aboutToDisappear(): void {
+    if (this.horizontalSwipeActive) {
+      this.horizontalSwipeActive = false;
+      this.onHorizontalSwipeEnd();
+    }
     if (this.repeatTriggered) {
       if (this.longPressActionEnabled) {
         this.onLongPressCancel();
@@ -676,72 +678,74 @@ struct KeyCap {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.languageToggle) {
-        LanguageSwitchIcon({ chinese: this.active })
-      } else if (this.icon !== undefined) {
-        KeyboardIcon({ icon: this.icon, tint: this.capTextColor() })
-          .rotate({ angle: this.iconRotation })
-      } else if (this.secondaryLabel.length > 0) {
-        Column() {
-          Text(this.secondaryLabel)
-            .width('100%')
-            .fontSize(9)
-            .lineHeight(11)
-            .height(11)
-            .fontColor($r('app.color.text_tertiary'))
-            .textAlign(TextAlign.Center)
-            .maxLines(1)
+      if (!this.hideContent) {
+        if (this.languageToggle) {
+          LanguageSwitchIcon({ chinese: this.active })
+        } else if (this.icon !== undefined) {
+          KeyboardIcon({ icon: this.icon, tint: this.capTextColor() })
+            .rotate({ angle: this.iconRotation })
+        } else if (this.secondaryLabel.length > 0) {
+          Column() {
+            Text(this.secondaryLabel)
+              .width('100%')
+              .fontSize(9)
+              .lineHeight(11)
+              .height(11)
+              .fontColor($r('app.color.text_tertiary'))
+              .textAlign(TextAlign.Center)
+              .maxLines(1)
+            Text(this.label)
+              .width('100%')
+              .fontSize(this.mainLabelFontSize())
+              .lineHeight(20)
+              .height(20)
+              .fontWeight(FontWeight.Regular)
+              .fontColor(this.capTextColor())
+              .textAlign(TextAlign.Center)
+              .translate({ x: this.labelOffsetX, y: this.mainLabelOffsetY() })
+              .maxLines(1)
+          }
+          .width('100%')
+          .height('100%')
+          .justifyContent(FlexAlign.Center)
+          .alignItems(HorizontalAlign.Center)
+        } else {
           Text(this.label)
-            .width('100%')
             .fontSize(this.mainLabelFontSize())
-            .lineHeight(20)
-            .height(20)
             .fontWeight(FontWeight.Regular)
             .fontColor(this.capTextColor())
             .textAlign(TextAlign.Center)
             .translate({ x: this.labelOffsetX, y: this.mainLabelOffsetY() })
             .maxLines(1)
         }
-        .width('100%')
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
-      } else {
-        Text(this.label)
-          .fontSize(this.mainLabelFontSize())
-          .fontWeight(FontWeight.Regular)
-          .fontColor(this.capTextColor())
-          .textAlign(TextAlign.Center)
-          .translate({ x: this.labelOffsetX, y: this.mainLabelOffsetY() })
-          .maxLines(1)
-      }
-      if (this.swipeUpHint.length > 0) {
-        Stack({ alignContent: Alignment.Top }) {
-          Text(this.swipeUpHint)
-            .fontSize(8)
-            .lineHeight(10)
-            .height(10)
-            .fontColor($r('app.color.text_tertiary'))
-            .maxLines(1)
-            .margin({ top: 2 })
+        if (this.swipeUpHint.length > 0) {
+          Stack({ alignContent: Alignment.Top }) {
+            Text(this.swipeUpHint)
+              .fontSize(8)
+              .lineHeight(10)
+              .height(10)
+              .fontColor($r('app.color.text_tertiary'))
+              .maxLines(1)
+              .margin({ top: 2 })
+          }
+          .width('100%')
+          .height('100%')
+          .hitTestBehavior(HitTestMode.None)
         }
-        .width('100%')
-        .height('100%')
-        .hitTestBehavior(HitTestMode.None)
-      }
-      if (this.swipeDownHint.length > 0) {
-        Stack({ alignContent: Alignment.Bottom }) {
-          Text(this.swipeDownHint)
-            .fontSize(8)
-            .lineHeight(10)
-            .height(10)
-            .fontColor($r('app.color.text_tertiary'))
-            .maxLines(1)
-            .margin({ bottom: 2 })
+        if (this.swipeDownHint.length > 0) {
+          Stack({ alignContent: Alignment.Bottom }) {
+            Text(this.swipeDownHint)
+              .fontSize(8)
+              .lineHeight(10)
+              .height(10)
+              .fontColor($r('app.color.text_tertiary'))
+              .maxLines(1)
+              .margin({ bottom: 2 })
+          }
+          .width('100%')
+          .height('100%')
+          .hitTestBehavior(HitTestMode.None)
         }
-        .width('100%')
-        .height('100%')
-        .hitTestBehavior(HitTestMode.None)
       }
     }
       .width('100%')
@@ -765,6 +769,9 @@ struct KeyCap {
         `${this.swipeDownHint.length > 0 ? ' ' + this.swipeDownHint : ''}`
       )
       .onTouch((event: TouchEvent) => {
+        if (this.horizontalSwipeEnabled) {
+          event.stopPropagation();
+        }
         if (event.type === TouchType.Down && event.touches.length > 0) {
           this.pressed = true;
           this.touchStartX = event.touches[0].x;
@@ -776,8 +783,8 @@ struct KeyCap {
           this.recordTouchSample(this.touchStartY, Date.now());
           this.gestureHandled = false;
           this.repeatTriggered = false;
-          this.cursorSwipeActive = false;
-          this.cursorLastStepX = this.touchStartX;
+          this.horizontalSwipeActive = false;
+          this.horizontalLastStepX = this.touchStartX;
           this.activeSwipeDirection = '';
           this.hideGestureBubble();
           triggerKeyHaptic();
@@ -789,7 +796,8 @@ struct KeyCap {
             this.onLongPressMove(this.lastWindowX, this.lastWindowY);
             return;
           }
-          if (!this.pressed || (this.gestureHandled && !this.cursorSwipeActive) || this.repeatTriggered) {
+          if ((!this.pressed && !this.horizontalSwipeActive) ||
+            (this.gestureHandled && !this.horizontalSwipeActive) || this.repeatTriggered) {
             return;
           }
           const moveTime = Date.now();
@@ -797,25 +805,30 @@ struct KeyCap {
           const deltaX = event.touches[0].x - this.touchStartX;
           const deltaY = event.touches[0].y - this.touchStartY;
           const verticalDistance = Math.abs(deltaY);
-          if (this.cursorSwipeActive) {
-            while (Math.abs(event.touches[0].x - this.cursorLastStepX) >= KEY_CURSOR_SWIPE_STEP) {
-              const direction = event.touches[0].x > this.cursorLastStepX ? 1 : -1;
-              this.cursorLastStepX += direction * KEY_CURSOR_SWIPE_STEP;
-              this.onCursorMove(direction);
+          if (this.horizontalSwipeActive) {
+            while (Math.abs(event.touches[0].x - this.horizontalLastStepX) >= HORIZONTAL_SWIPE_STEP) {
+              const direction = event.touches[0].x > this.horizontalLastStepX ? 1 : -1;
+              this.horizontalLastStepX += direction * HORIZONTAL_SWIPE_STEP;
+              this.onHorizontalSwipe(direction);
+              triggerKeyHaptic();
             }
             return;
           }
-          if (this.cursorSwipeEnabled && Math.abs(deltaX) >= KEY_SWIPE_THRESHOLD &&
+          if (Math.abs(deltaX) >= KEY_SWIPE_THRESHOLD &&
             Math.abs(deltaX) > verticalDistance) {
             this.cancelRepeatTimers();
             this.activeSwipeDirection = '';
             this.hideGestureBubble();
-            this.cursorSwipeActive = true;
             this.gestureHandled = true;
-            const direction = deltaX > 0 ? 1 : -1;
-            this.cursorLastStepX = this.touchStartX + direction * KEY_CURSOR_SWIPE_STEP;
-            this.onCursorMove(direction);
-            triggerKeyHaptic();
+            this.pressed = false;
+            if (this.horizontalSwipeEnabled) {
+              this.horizontalSwipeActive = true;
+              this.onHorizontalSwipeStart();
+              const direction = deltaX > 0 ? 1 : -1;
+              this.horizontalLastStepX = this.touchStartX + direction * HORIZONTAL_SWIPE_STEP;
+              this.onHorizontalSwipe(direction);
+              triggerKeyHaptic();
+            }
             return;
           }
           if (verticalDistance >= KEY_SWIPE_THRESHOLD &&
@@ -853,7 +866,11 @@ struct KeyCap {
           this.cancelRepeatTimers();
           const swipeDirection = this.activeSwipeDirection;
           const longPress = this.previewMode === 'longPress';
-          this.cursorSwipeActive = false;
+          const horizontalSwipe = this.horizontalSwipeActive;
+          this.horizontalSwipeActive = false;
+          if (horizontalSwipe) {
+            this.onHorizontalSwipeEnd();
+          }
           this.activeSwipeDirection = '';
           this.hideGestureBubble();
           if (this.repeatTriggered) {
@@ -873,9 +890,13 @@ struct KeyCap {
             this.onTap();
           }
         } else if (event.type === TouchType.Cancel) {
+          const horizontalSwipe = this.horizontalSwipeActive;
           this.pressed = false;
           this.gestureHandled = true;
-          this.cursorSwipeActive = false;
+          this.horizontalSwipeActive = false;
+          if (horizontalSwipe) {
+            this.onHorizontalSwipeEnd();
+          }
           this.activeSwipeDirection = '';
           this.touchSamples = [];
           this.cancelRepeatTimers();
@@ -1344,8 +1365,12 @@ struct ImePanel {
   @State letterSelectionIndex: number = 0;
   private letterSelectionStartX: number = 0;
   private letterSelectionStartY: number = 0;
+  @State swipeFeedbackActive: boolean = false;
+  @State swipeFeedbackText: string = '';
+  @State swipeFeedbackArrowLit: boolean = true;
   @Provide('keyboardGestureBubble') gestureBubble: KeyGestureBubble | null = null;
   @Provide('keyboardDarkMode') darkSkin: boolean = false;
+  @Provide('keyboardKeyContentHidden') keyContentHidden: boolean = false;
   private readonly candidateScroller: Scroller = new Scroller();
   private readonly candidateListSource: CandidateListDataSource = new CandidateListDataSource();
   private readonly expandedCandidateScroller: Scroller = new Scroller();
@@ -1363,6 +1388,12 @@ struct ImePanel {
   private readonly symbolPanelRowsCache: Map<number, string[][]> = new Map<number, string[][]>();
   private candidateSwipeStart?: CandidateSwipeStart;
   private candidatePageGestureHandled: boolean = false;
+  private panelCursorTouchStartX: number = 0;
+  private panelCursorTouchStartY: number = 0;
+  private panelCursorTouchStartTime: number = 0;
+  private panelCursorLastStepX: number = 0;
+  private panelCursorSwipeActive: boolean = false;
+  private swipeFeedbackBlinkTimer: number = -1;
   private settingsScrollOffset: number = 0;
   private settingsScrollRestoreOffset: number = -1;
   private previousPanelView: string = 'keyboard';
@@ -1423,6 +1454,7 @@ struct ImePanel {
     this.cancelVoiceKeyFeedback();
     this.cancelModelReadyAnimation();
     this.stopVoiceWaveTimer();
+    this.stopSwipeFeedback();
     this.resetCommentDrag();
   }
 
@@ -1467,6 +1499,86 @@ struct ImePanel {
   private isVoiceCaptureState(): boolean {
     return this.voiceState === 'connecting' || this.voiceState === 'recording' ||
       this.voiceState === 'finishing';
+  }
+
+  private startSwipeFeedback(text: string): void {
+    if (this.swipeFeedbackActive && this.swipeFeedbackText === text) {
+      return;
+    }
+    if (this.swipeFeedbackBlinkTimer >= 0) {
+      clearInterval(this.swipeFeedbackBlinkTimer);
+      this.swipeFeedbackBlinkTimer = -1;
+    }
+    this.swipeFeedbackText = text;
+    this.swipeFeedbackActive = true;
+    this.keyContentHidden = true;
+    this.swipeFeedbackArrowLit = true;
+    this.swipeFeedbackBlinkTimer = setInterval(() => {
+      this.swipeFeedbackArrowLit = !this.swipeFeedbackArrowLit;
+    }, 450);
+  }
+
+  private stopSwipeFeedback(): void {
+    if (this.swipeFeedbackBlinkTimer >= 0) {
+      clearInterval(this.swipeFeedbackBlinkTimer);
+      this.swipeFeedbackBlinkTimer = -1;
+    }
+    if (this.swipeFeedbackActive) {
+      this.swipeFeedbackActive = false;
+    }
+    if (this.keyContentHidden) {
+      this.keyContentHidden = false;
+    }
+    this.swipeFeedbackText = '';
+    this.swipeFeedbackArrowLit = true;
+  }
+
+  private handlePanelCursorTouch(event: TouchEvent): void {
+    if (event.type === TouchType.Down) {
+      this.stopSwipeFeedback();
+      if (event.touches.length === 0) {
+        return;
+      }
+      this.panelCursorTouchStartX = event.touches[0].x;
+      this.panelCursorTouchStartY = event.touches[0].y;
+      this.panelCursorTouchStartTime = Date.now();
+      this.panelCursorLastStepX = this.panelCursorTouchStartX;
+      this.panelCursorSwipeActive = false;
+      return;
+    }
+    if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      this.stopSwipeFeedback();
+      this.panelCursorSwipeActive = false;
+      return;
+    }
+    if (event.type !== TouchType.Move || event.touches.length === 0) {
+      return;
+    }
+    const x = event.touches[0].x;
+    if (this.panelCursorSwipeActive) {
+      while (Math.abs(x - this.panelCursorLastStepX) >= HORIZONTAL_SWIPE_STEP) {
+        const direction = x > this.panelCursorLastStepX ? 1 : -1;
+        this.panelCursorLastStepX += direction * HORIZONTAL_SWIPE_STEP;
+        this.controller()?.moveCursor(direction);
+        triggerKeyHaptic();
+      }
+      return;
+    }
+    if (this.voiceContinuous || this.isVoiceCaptureState() ||
+      Date.now() - this.panelCursorTouchStartTime >= KEY_LONG_PRESS_PREVIEW_MS) {
+      return;
+    }
+    const deltaX = x - this.panelCursorTouchStartX;
+    const deltaY = event.touches[0].y - this.panelCursorTouchStartY;
+    if (Math.abs(deltaX) < KEY_SWIPE_THRESHOLD || Math.abs(deltaX) <= Math.abs(deltaY)) {
+      return;
+    }
+    this.panelCursorSwipeActive = true;
+    this.startSwipeFeedback('滑动移动光标');
+    const direction = deltaX > 0 ? 1 : -1;
+    this.panelCursorLastStepX = this.panelCursorTouchStartX + direction * HORIZONTAL_SWIPE_STEP;
+    this.controller()?.moveCursor(direction);
+    triggerKeyHaptic();
   }
 
   private voiceOverlayHeight(): number {
@@ -5042,6 +5154,38 @@ struct ImePanel {
   }
 
   @Builder
+  SwipeFeedbackBar() {
+    Row({ space: 8 }) {
+      KeyboardIcon({
+        icon: $r('app.media.ic_chevron_left_line'),
+        iconSize: 22,
+        tint: $r('app.color.brand_primary')
+      })
+        .opacity(this.swipeFeedbackArrowLit ? 1 : 0.25)
+      Text(this.swipeFeedbackText)
+        .fontSize(16)
+        .lineHeight(24)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+        .maxLines(1)
+      KeyboardIcon({
+        icon: $r('app.media.ic_chevron_right_line'),
+        iconSize: 22,
+        tint: $r('app.color.brand_primary')
+      })
+        .opacity(this.swipeFeedbackArrowLit ? 1 : 0.25)
+    }
+    .width('100%')
+    .height(KEYBOARD_BAR_HEIGHT)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor(this.keyboardBarColor(true, false))
+    .hitTestBehavior(HitTestMode.None)
+    .zIndex(20)
+    .accessibilityText(this.swipeFeedbackText)
+  }
+
+  @Builder
   SoftKeyboard() {
     Stack({ alignContent: Alignment.TopStart }) {
       Column() {
@@ -5102,6 +5246,10 @@ struct ImePanel {
       .width('100%')
       .height('100%')
       .enabled(!this.voiceContinuous)
+
+      if (this.swipeFeedbackActive) {
+        this.SwipeFeedbackBar()
+      }
 
       if (this.voiceState !== 'idle' && !this.isVoiceCaptureState()) {
         this.VoiceStatusBar()
@@ -7018,15 +7166,8 @@ struct ImePanel {
       swipeDownHint: this.settings.keySwipeDownEnabled ? this.letterSwipeDownHint(letter) : '',
       swipeUpPreview: this.settings.keySwipeUpEnabled ? this.letterSwipeUpPreview(letter) : '',
       swipeDownPreview: this.settings.keySwipeDownEnabled ? this.letterSwipeDownHint(letter) : '',
-      cursorSwipeEnabled: true,
       normalSkin: this.skinPath(`${letter.toLowerCase()}_normal`),
       pressedSkin: this.skinPath(`${letter.toLowerCase()}_pressed`),
-      onCursorMove: (direction: number) => {
-        const controller = this.controller();
-        if (controller !== null) {
-          controller.moveCursor(direction);
-        }
-      },
       onSwipeUp: () => {
         this.runLetterSwipeUp(letter);
       },
@@ -7060,10 +7201,6 @@ struct ImePanel {
       swipeDownPreview: this.settings.keySwipeDownEnabled
         ? this.letterSwipeDownHint(this.groupedFirstLetter(group)) : '',
       longPressActionEnabled: this.groupedLetterSelectionEnabled(group),
-      cursorSwipeEnabled: true,
-      onCursorMove: (direction: number) => {
-        this.controller()?.moveCursor(direction);
-      },
       onSwipeUp: () => {
         const controller = this.controller();
         if (controller === null) {
@@ -7100,7 +7237,7 @@ struct ImePanel {
   @Builder
   LayoutBackspaceKey(weight: number) {
     KeyCap({
-      label: '退格，上滑清空光标前后内容，下滑撤销删除',
+      label: '退格，左右滑动逐个删除或恢复，上滑清空光标前后内容，下滑撤销删除',
       icon: $r('app.media.ic_backspace_line'),
       muted: true,
       swipeUpEnabled: true,
@@ -7113,6 +7250,20 @@ struct ImePanel {
       swipeUpPreviewIcon: $r('app.media.ic_backspace_line'),
       swipeDownPreviewIcon: $r('app.media.ic_undo_line'),
       repeatEnabled: true,
+      horizontalSwipeEnabled: true,
+      onHorizontalSwipeStart: () => this.startSwipeFeedback('滑动删除或恢复'),
+      onHorizontalSwipeEnd: () => this.stopSwipeFeedback(),
+      onHorizontalSwipe: (direction: number) => {
+        const controller = this.controller();
+        if (controller === null) {
+          return;
+        }
+        if (direction < 0) {
+          controller.backspace();
+        } else {
+          controller.undoClear();
+        }
+      },
       onTap: () => {
         this.controller()?.backspace();
       },
@@ -7358,7 +7509,7 @@ struct ImePanel {
           this.LetterKey(letter)
         }, (letter: string) => letter)
         KeyCap({
-          label: '退格，上滑清空光标前后内容，下滑撤销删除',
+          label: '退格，左右滑动逐个删除或恢复，上滑清空光标前后内容，下滑撤销删除',
           icon: $r('app.media.ic_backspace_line'),
           muted: true,
           swipeUpEnabled: true,
@@ -7371,6 +7522,20 @@ struct ImePanel {
           swipeUpPreviewIcon: $r('app.media.ic_backspace_line'),
           swipeDownPreviewIcon: $r('app.media.ic_undo_line'),
           repeatEnabled: true,
+          horizontalSwipeEnabled: true,
+          onHorizontalSwipeStart: () => this.startSwipeFeedback('滑动删除或恢复'),
+          onHorizontalSwipeEnd: () => this.stopSwipeFeedback(),
+          onHorizontalSwipe: (direction: number) => {
+            const controller = this.controller();
+            if (controller === null) {
+              return;
+            }
+            if (direction < 0) {
+              controller.backspace();
+            } else {
+              controller.undoClear();
+            }
+          },
           onTap: () => {
             const controller = this.controller();
             if (controller !== null) {
@@ -7549,6 +7714,7 @@ struct ImePanel {
       if (event.type === TouchType.Down && this.nineKeyQuickSymbolsVisible) {
         this.nineKeyQuickSymbolsVisible = false;
       }
+      this.handlePanelCursorTouch(event);
     })
   }
 
@@ -7704,7 +7870,7 @@ struct ImePanel {
           }
         }).layoutWeight(1)
         KeyCap({
-          label: '退格，上滑清空，下滑撤销',
+          label: '退格，左右滑动逐个删除或恢复，上滑清空，下滑撤销',
           icon: $r('app.media.ic_backspace_line'),
           muted: true,
           swipeUpEnabled: true,
@@ -7717,6 +7883,20 @@ struct ImePanel {
           swipeUpPreviewIcon: $r('app.media.ic_backspace_line'),
           swipeDownPreviewIcon: $r('app.media.ic_undo_line'),
           repeatEnabled: true,
+          horizontalSwipeEnabled: true,
+          onHorizontalSwipeStart: () => this.startSwipeFeedback('滑动删除或恢复'),
+          onHorizontalSwipeEnd: () => this.stopSwipeFeedback(),
+          onHorizontalSwipe: (direction: number) => {
+            const controller = this.controller();
+            if (controller === null) {
+              return;
+            }
+            if (direction < 0) {
+              controller.backspace();
+            } else {
+              controller.undoClear();
+            }
+          },
           onTap: () => {
             const controller = this.controller();
             if (controller !== null) {
@@ -7762,6 +7942,9 @@ struct ImePanel {
     .layoutWeight(1)
     .padding({ left: KEY_COLUMN_GAP, right: KEY_COLUMN_GAP, top: SYMBOL_GRID_TOP_GAP,
       bottom: KEYBOARD_GRID_BOTTOM_GAP })
+    .onTouch((event: TouchEvent) => {
+      this.handlePanelCursorTouch(event);
+    })
   }
 
   @Builder
@@ -7820,7 +8003,7 @@ struct ImePanel {
         }, (symbol: string) => symbol)
 
         KeyCap({
-          label: '退格，上滑清空光标前后内容，下滑撤销删除',
+          label: '退格，左右滑动逐个删除或恢复，上滑清空光标前后内容，下滑撤销删除',
           icon: $r('app.media.ic_backspace_line'),
           muted: true,
           swipeUpEnabled: true,
@@ -7833,6 +8016,20 @@ struct ImePanel {
           swipeUpPreviewIcon: $r('app.media.ic_backspace_line'),
           swipeDownPreviewIcon: $r('app.media.ic_undo_line'),
           repeatEnabled: true,
+          horizontalSwipeEnabled: true,
+          onHorizontalSwipeStart: () => this.startSwipeFeedback('滑动删除或恢复'),
+          onHorizontalSwipeEnd: () => this.stopSwipeFeedback(),
+          onHorizontalSwipe: (direction: number) => {
+            const controller = this.controller();
+            if (controller === null) {
+              return;
+            }
+            if (direction < 0) {
+              controller.backspace();
+            } else {
+              controller.undoClear();
+            }
+          },
           onTap: () => {
             const controller = this.controller();
             if (controller !== null) {
@@ -7952,6 +8149,9 @@ struct ImePanel {
       top: this.symbolRecommendationsVisible && !this.privateInput ? SYMBOL_GRID_TOP_GAP : KEYBOARD_BAR_GRID_GAP,
       bottom: 7
     })
+    .onTouch((event: TouchEvent) => {
+      this.handlePanelCursorTouch(event);
+    })
   }
 
   @Builder
@@ -7972,7 +8172,7 @@ struct ImePanel {
               }).layoutWeight(1)
             }, (digit: string) => digit)
             KeyCap({
-              label: '退格，长按连续删除，上滑清空，下滑撤销',
+              label: '退格，左右滑动逐个删除或恢复，长按连续删除，上滑清空，下滑撤销',
               icon: $r('app.media.ic_backspace_line'),
               muted: true,
               swipeUpEnabled: true,
@@ -7985,6 +8185,20 @@ struct ImePanel {
               swipeUpPreviewIcon: $r('app.media.ic_backspace_line'),
               swipeDownPreviewIcon: $r('app.media.ic_undo_line'),
               repeatEnabled: true,
+              horizontalSwipeEnabled: true,
+              onHorizontalSwipeStart: () => this.startSwipeFeedback('滑动删除或恢复'),
+              onHorizontalSwipeEnd: () => this.stopSwipeFeedback(),
+              onHorizontalSwipe: (direction: number) => {
+                const controller = this.controller();
+                if (controller === null) {
+                  return;
+                }
+                if (direction < 0) {
+                  controller.backspace();
+                } else {
+                  controller.undoClear();
+                }
+              },
               onTap: () => {
                 const controller = this.controller();
                 if (controller !== null) {
@@ -8144,6 +8358,9 @@ struct ImePanel {
     .layoutWeight(1)
     .padding({
       left: KEY_COLUMN_GAP, right: KEY_COLUMN_GAP, top: KEYBOARD_BAR_GRID_GAP, bottom: 7
+    })
+    .onTouch((event: TouchEvent) => {
+      this.handlePanelCursorTouch(event);
     })
   }
 
