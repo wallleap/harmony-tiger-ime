@@ -23,6 +23,7 @@ export const STORAGE_SCHEME_NAME: string = 'imeSchemeName';
 export const STORAGE_IS_2IN1: string = 'imeIs2in1';
 export const STORAGE_HAS_PHYSICAL_KEYBOARD: string = 'imeHasPhysicalKeyboard';
 export const STORAGE_TEMPORARY_SOFT_KEYBOARD: string = 'imeTemporarySoftKeyboard';
+export const STORAGE_TEMP_CHARSET: string = 'imeTempCharset';
 export const STORAGE_VOICE_TEXT: string = 'imeVoiceText';
 export const STORAGE_VOICE_STATE: string = 'imeVoiceState';
 export const STORAGE_VOICE_KEY_SAVED: string = 'imeVoiceKeySaved';
@@ -64,6 +65,7 @@ export const TOOLBAR_SHORTCUT_IDS: string[] = [
   'learning',
   'skin',
   'traditional',
+  'charset',
   'feedback',
   'keyboardLayout'
 ];
@@ -141,6 +143,7 @@ export interface ImeSettings {
   keySwipeUpEnabled: boolean;
   keySwipeDownEnabled: boolean;
   performanceDiagnostics: boolean;
+  commonCharsetOnly: boolean;
 }
 
 export interface ModelView {
@@ -241,7 +244,8 @@ export const DEFAULT_SETTINGS: ImeSettings = {
   clipboardCandidateDisplay: true,
   keySwipeUpEnabled: true,
   keySwipeDownEnabled: false,
-  performanceDiagnostics: false
+  performanceDiagnostics: false,
+  commonCharsetOnly: false
 };
 
 export const DEFAULT_MODEL_VIEW: ModelView = {
@@ -322,7 +326,8 @@ export function cloneSettings(source: ImeSettings): ImeSettings {
     clipboardCandidateDisplay: source.clipboardCandidateDisplay,
     keySwipeUpEnabled: source.keySwipeUpEnabled,
     keySwipeDownEnabled: source.keySwipeDownEnabled,
-    performanceDiagnostics: source.performanceDiagnostics
+    performanceDiagnostics: source.performanceDiagnostics,
+    commonCharsetOnly: source.commonCharsetOnly
   };
 }
 
@@ -429,6 +434,7 @@ export function normalizeSettings(input: ImeSettings): ImeSettings {
     clipboardCandidateDisplay: input.clipboardCandidateDisplay !== false,
     keySwipeUpEnabled: input.keySwipeUpEnabled !== false,
     keySwipeDownEnabled: input.keySwipeDownEnabled === true,
-    performanceDiagnostics: input.performanceDiagnostics === true
+    performanceDiagnostics: input.performanceDiagnostics === true,
+    commonCharsetOnly: input.commonCharsetOnly === true
   };
 }

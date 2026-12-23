@@ -29,6 +29,11 @@ public:
         friend class Lexicon;
         Dictionary::Entry entry;
         const std::vector<std::u16string>* edited = nullptr;
+        // Index remapping when the common-charset filter is active. Indices
+        // reference the base entry, or the overlay vector when filteredEdited
+        // is set, so value() keeps returning views into stable storage.
+        std::shared_ptr<const std::vector<std::uint32_t>> filteredIndices;
+        std::shared_ptr<const std::vector<std::u16string>> filteredEdited;
     };
     Match find(Section section, std::u16string_view key) const;
     std::u16string_view value(const Match& match, std::uint32_t index) const;
@@ -50,6 +55,9 @@ public:
     GroupedMatch findGrouped(std::u16string_view key) const;
     GroupedMatch findGrouped(Section section, std::u16string_view key) const;
     std::shared_ptr<const Lexicon> changed(const UserChange& change, bool* didChange = nullptr) const;
+    // Immutable copy with the common-charset candidate filter switched on/off.
+    std::shared_ptr<const Lexicon> filtered(bool enabled) const;
+    bool charsetFiltered() const { return charsetFiltered_; }
     std::uint32_t quickSymbols() const;
     std::size_t editedCodes() const { return edits_.size(); }
     // Exact codes introduced by user operations, in first-insertion order.
@@ -79,5 +87,6 @@ private:
     std::vector<std::u16string> addedCodes_;
     std::uint32_t quick_ = 0;
     bool quickReady_ = false, hasA_ = false, zInside_ = false;
+    bool charsetFiltered_ = false;
 };
 }

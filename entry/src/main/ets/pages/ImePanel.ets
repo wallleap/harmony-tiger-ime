@@ -67,6 +67,7 @@ import {
   STORAGE_HAS_PHYSICAL_KEYBOARD,
   STORAGE_KEYBOARD_LAYOUT,
   STORAGE_PHRASE_ITEMS,
+  STORAGE_TEMP_CHARSET,
   STORAGE_TEMPORARY_SOFT_KEYBOARD,
   STORAGE_TOOLBAR_SHORTCUT_IDS,
   STORAGE_TRADITIONAL_INPUT,
@@ -253,6 +254,7 @@ const KEYBOARD_SHORTCUTS: KeyboardShortcut[] = [
   { id: 'learning', label: '学习管理', icon: $r('app.media.ic_learning_line') },
   { id: 'skin', label: '皮肤', icon: $r('app.media.ic_skin_line') },
   { id: 'traditional', label: '繁体输入', icon: $r('app.media.ic_traditional_line') },
+  { id: 'charset', label: '检索字集', icon: $r('app.media.ic_charset_line') },
   { id: 'feedback', label: '音效振动', icon: $r('app.media.ic_feedback_line') },
   { id: 'keyboardLayout', label: '键盘布局', icon: $r('app.media.ic_keyboard_line') }
 ];
@@ -1355,6 +1357,7 @@ struct ImePanel {
   @StorageProp('imeSchemeName') schemeName: string = DEFAULT_SCHEME_NAME;
   @StorageLink(STORAGE_HAS_PHYSICAL_KEYBOARD) hasPhysicalKeyboard: boolean = false;
   @StorageLink(STORAGE_TEMPORARY_SOFT_KEYBOARD) temporarySoftKeyboard: boolean = false;
+  @StorageLink(STORAGE_TEMP_CHARSET) tempCharsetCommonOnly: boolean = false;
   @StorageLink('imeSoftShift') softShift: boolean = false;
   @StorageLink('imeShiftLocked') shiftLocked: boolean = false;
   @StorageLink('imePrivateInput') privateInput: boolean = false;
@@ -3837,6 +3840,16 @@ struct ImePanel {
     }
   }
 
+  private toggleTempCharset(): void {
+    const controller = this.controller();
+    if (controller === null) {
+      this.showToast('输入法尚未就绪，请稍后重试');
+      return;
+    }
+    controller.toggleTempCharset();
+    this.showToast(this.tempCharsetCommonOnly ? '已临时切换为常用字集' : '已临时切换为全字集');
+  }
+
   private openEntry(id: string, fromFloatingToolbar: boolean = false): void {
     let entryId = id;
     if (entryId === 'annotation') {
@@ -3892,6 +3905,9 @@ struct ImePanel {
           }
           this.showToast(enabled ? '已开启繁体输入' : '已关闭繁体输入');
         }
+        break;
+      case 'charset':
+        this.toggleTempCharset();
         break;
       case 'feedback':
         this.showToast('音效振动功能开发中');
@@ -4064,14 +4080,19 @@ struct ImePanel {
     return false;
   }
 
-  private keyboardShortcutTint(id: string): Resource {
-    if (id === 'annotation' && this.hasEnabledComment()) {
-      return $r('app.color.brand_primary');
+  private shortcutActive(shortcutId: string): boolean {
+    if (shortcutId === 'annotation') {
+      return this.hasEnabledComment();
     }
-    if (id === 'traditional' && this.traditionalInput.enabled) {
-      return $r('app.color.brand_primary');
+    if (shortcutId === 'traditional') {
+      return this.traditionalInput.enabled;
     }
-    return $r('app.color.text_secondary');
+    return shortcutId === 'charset' && this.tempCharsetCommonOnly;
+  }
+
+  private shortcutTint(shortcutId: string): Resource {
+    return this.shortcutActive(shortcutId)
+      ? $r('app.color.brand_primary') : $r('app.color.text_secondary');
   }
 
   private candidateAnnotation(item: CandidateView): string {
@@ -5905,7 +5926,7 @@ struct ImePanel {
                 KeyboardIcon({
                   icon: shortcut.icon,
                   iconSize: TOOLBAR_ICON_SIZE,
-                  tint: this.keyboardShortcutTint(shortcut.id)
+                  tint: this.shortcutTint(shortcut.id)
                 })
               }
               .width(this.toolbarSlotWidth())
@@ -8975,7 +8996,7 @@ struct ImePanel {
         KeyboardIcon({
           icon: shortcut.icon,
           iconSize: 24,
-          tint: this.keyboardShortcutTint(shortcut.id)
+          tint: this.shortcutTint(shortcut.id)
         })
       }
       .width(44)

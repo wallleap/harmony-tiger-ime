@@ -92,6 +92,7 @@ export interface ConfigureOptions {
   mixedInput: boolean;
   autoCommit: boolean;
   selfLearning: boolean;
+  commonCharsetOnly: boolean;
 }
 
 export interface LoadModelResult {

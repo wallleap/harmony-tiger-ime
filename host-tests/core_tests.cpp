@@ -176,6 +176,97 @@ void testDictionaryRoundTripAndTyping(const std::filesystem::path& directory) {
     require(committed.commit == u"我", "space commits candidate");
 }
 
+void testCommonCharsetFilter(const std::filesystem::path& directory) {
+    auto imported = buildImportedLexicon(parseLexiconRows(
+        u"丁\tq\t100\n龘\tq\t90\n龘丁\tqd\t80\n", false));
+    imported.comments[u"丁"] = u"dīng 基本";
+    imported.comments[u"龘"] = u"dá 基本";
+    imported.comments[u"龘丁"] = u"dádīng 基本";
+    const auto path = writeFixture(directory, imported, u"charset.tcd");
+    auto dictionary = Dictionary::Open(path);
+    Config config;
+    config.defaultChinese = true;
+    config.maxCodeLength = 4;
+    config.pageSize = 10;
+    SentencePathQueries none;
+
+    Engine full(dictionary, config);
+    tap(full, 'Q', none);
+    auto all = full.snapshot();
+    require(all.candidates.size() == 2 && all.candidates[0].commit == u"丁" &&
+        all.candidates[1].commit == u"龘", "full charset keeps rare single char");
+    tap(full, 'D', none);
+    auto phrase = full.snapshot();
+    require(phrase.candidates.size() == 1 && phrase.candidates[0].commit == u"龘丁",
+        "full charset keeps phrase with rare char");
+
+    Engine common(dictionary, config);
+    common.cancel();
+    require(common.refreshConfiguration([&] {
+        Config next = config;
+        next.commonCharsetOnly = true;
+        return next;
+    }()), "charset configuration change detected");
+    tap(common, 'Q', none);
+    auto filtered = common.snapshot();
+    require(filtered.candidates.size() == 1 && filtered.candidates[0].commit == u"丁",
+        "common charset filters rare single char");
+    require(filtered.candidates[0].annotation == u"dīng 基本",
+        "common charset keeps candidate annotations");
+    tap(common, 'D', none);
+    auto phraseCommon = common.snapshot();
+    require(phraseCommon.candidates.size() == 1 && phraseCommon.candidates[0].commit == u"龘丁",
+        "common charset keeps multi-char phrase");
+
+    full.cancel();
+    require(full.refreshConfiguration([&] {
+        Config next = config;
+        next.commonCharsetOnly = true;
+        return next;
+    }()), "live charset toggle detected");
+    tap(full, 'Q', none);
+    auto live = full.snapshot();
+    require(live.candidates.size() == 1 && live.candidates[0].commit == u"丁",
+        "live charset toggle filters existing lexicon");
+}
+
+void testSentenceLexiconCharsetFilter(const std::filesystem::path& directory) {
+    const auto path = writeFixture(directory, prepareSentenceLexicon({
+        {u"ab", {u"丁", u"龘"}},
+        {u"cd", {u"龘丁"}}
+    }), u"sentence-charset.tcd");
+    auto dictionary = Dictionary::Open(path);
+    auto full = std::make_shared<SentenceLexicon>(dictionary);
+    require(!full->charsetFiltered(), "sentence lexicon starts unfiltered");
+    auto fullCandidates = full->candidates(u"ab");
+    require(fullCandidates.size() == 2, "sentence full charset keeps rare single char");
+
+    auto common = full->filtered(true);
+    require(common->charsetFiltered(), "sentence filtered view reports filtered state");
+    auto commonCandidates = common->candidates(u"ab");
+    require(commonCandidates.size() == 1 &&
+        std::u16string(commonCandidates[0].text) == u"丁",
+        "sentence common charset filters rare single char");
+    auto phraseCandidates = common->candidates(u"cd");
+    require(phraseCandidates.size() == 1 &&
+        std::u16string(phraseCandidates[0].text) == u"龘丁",
+        "sentence common charset keeps phrase with rare char");
+    require(common->isProperCodePrefix(u"a"), "sentence filtered view keeps valid prefixes");
+
+    SentenceDecoder decoder(common);
+    auto decoded = decoder.decode(u"ab", 20, false);
+    require(decoded.candidates.size() == 1 && decoded.candidates[0].text == u"丁",
+        "sentence decoder uses filtered lexicon");
+    auto decodedPhrase = decoder.decode(u"cd", 20, false);
+    require(decodedPhrase.candidates.size() == 1 && decodedPhrase.candidates[0].text == u"龘丁",
+        "sentence decoder keeps phrase with rare char");
+
+    auto restored = common->filtered(false);
+    require(!restored->charsetFiltered(), "sentence filtered view restores full charset");
+    require(restored->candidates(u"ab").size() == 2,
+        "sentence restored view keeps rare single char");
+}
+
 void testCompositionEditingAndSelectionSymbols(const std::filesystem::path& directory) {
     const auto path = writeFixture(directory, buildImportedLexicon(parseLexiconRows(
         u"我\two\t100\n窝\two\t90\n握\two\t80\n我们\twom\t70\n", false)), u"editing.tcd");
@@ -1244,7 +1335,7 @@ void testBridgeUserStorePersistence(const std::filesystem::path& directory) {
     require(persisted.candidates.size() == 2, "persisted candidates present");
     require(persisted.candidates[0].commit == u"握", "user store persisted ordering");
     require(tigerime::configureShortcut(
-        reopened, 4, 1, true, false, true, true, true, false, true, true),
+        reopened, 4, 1, true, false, true, true, true, false, true, true, false),
         "bridge configure shortcut");
     auto compact = tigerime::snapshot(reopened);
     require(compact.candidates.size() == 1, "external keyboard page size applied");
@@ -1442,6 +1533,60 @@ void testBridgeSentenceLearningAndPrivacy(const std::filesystem::path& directory
     require(destroyedSessionRejected, "destroyed session rejects late access");
 }
 
+void testBridgeSentenceCharsetToggle(const std::filesystem::path& directory) {
+    const auto root = directory / "bridge-sentence-charset";
+    std::filesystem::create_directories(root);
+    const auto dictionaryPath = writeFixture(
+        root,
+        buildImportedLexicon(parseLexiconRows(u"我\two\t100\n", false)),
+        u"tiger.tcd");
+    const auto sentencePath = writeFixture(
+        root,
+        prepareSentenceLexicon({
+            {u"ab", {u"丁", u"龘"}},
+            {u"cd", {u"龘丁"}}
+        }),
+        u"sentence.tcd");
+    auto handle = tigerime::createSession(
+        dictionaryPath.string(), sentencePath.string(), {}, {}, {});
+    require(tigerime::configureShortcut(
+        handle, 4, 5, true, false, true, true, true, false, false, false, false),
+        "sentence charset full configuration");
+    sendBridgeKey(handle, 'A');
+    sendBridgeKey(handle, 'B');
+    auto full = tigerime::snapshot(handle);
+    require(full.raw == u"ab" && full.candidates.size() == 2,
+        "bridge sentence full charset includes rare single");
+
+    require(tigerime::configureShortcut(
+        handle, 4, 5, true, false, true, true, true, false, false, false, true),
+        "sentence charset common configuration");
+    auto pending = tigerime::snapshot(handle);
+    require(pending.raw == u"ab", "sentence charset toggle preserves raw input");
+    require(pending.sentenceDecodePending, "sentence charset toggle requests re-decode");
+    require(tigerime::decodeSentence(handle), "sentence charset toggle decodes");
+    auto common = tigerime::snapshot(handle);
+    require(common.raw == u"ab" && common.candidates.size() == 1 &&
+        common.candidates[0].commit == u"丁",
+        "bridge sentence common charset filters rare single");
+
+    require(tigerime::setCompositionRaw(handle, u"cd"), "bridge sentence phrase raw");
+    require(tigerime::decodeSentence(handle), "bridge sentence phrase decode");
+    auto phrase = tigerime::snapshot(handle);
+    require(phrase.candidates.size() == 1 && phrase.candidates[0].commit == u"龘丁",
+        "bridge sentence common charset keeps rare-containing phrase");
+
+    require(tigerime::configureShortcut(
+        handle, 4, 5, true, false, true, true, true, false, false, false, false),
+        "sentence charset full reconfiguration");
+    require(tigerime::decodeSentence(handle), "sentence charset restore decode");
+    require(tigerime::setCompositionRaw(handle, u"ab"), "bridge sentence restored raw");
+    require(tigerime::decodeSentence(handle), "bridge sentence restored decode");
+    require(tigerime::snapshot(handle).candidates.size() == 2,
+        "bridge sentence restored full charset");
+    tigerime::destroySession(handle);
+}
+
 void testBridgeBackgroundDecode(const std::filesystem::path& directory) {
     const auto root = directory / "bridge-background";
     std::filesystem::create_directories(root);
@@ -1460,7 +1605,7 @@ void testBridgeBackgroundDecode(const std::filesystem::path& directory) {
         u"sentence.tcd");
     const auto configure = [&](std::intptr_t handle) {
         require(tigerime::configureShortcut(
-            handle, 4, 5, true, false, true, true, true, false, false, false),
+            handle, 4, 5, true, false, true, true, true, false, false, false, false),
             "background decode configuration");
     };
 
@@ -1756,6 +1901,8 @@ int main() {
         testImporterMergesRows();
         testUppercaseAndTimerParsing();
         testDictionaryRoundTripAndTyping(temp);
+        testCommonCharsetFilter(temp);
+        testSentenceLexiconCharsetFilter(temp);
         testCompositionEditingAndSelectionSymbols(temp);
         testGroupedOrdinaryInput(temp);
         testTemporaryPinyinGroupedInput(temp);
@@ -1775,6 +1922,7 @@ int main() {
         testBridgeTraditionalInput(temp);
         testBridgeGroupedInput(temp);
         testBridgeSentenceLearningAndPrivacy(temp);
+        testBridgeSentenceCharsetToggle(temp);
         testBridgeBackgroundDecode(temp);
         testBridgePerformanceMetrics(temp);
         testBridgeRawCopy(temp);

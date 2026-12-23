@@ -234,6 +234,83 @@ export struct SettingsSwitchRow {
 }
 
 @Component
+struct CharsetSegment {
+  @Prop label: string = '';
+  @Prop selected: boolean = false;
+  onSelect: () => void = () => {};
+
+  build() {
+    Row({ space: 4 }) {
+      if (this.selected) {
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(14)
+          .fontColor([Color.White])
+      }
+      Text(this.label)
+        .fontSize(14)
+        .fontColor(this.selected ? Color.White : $r('app.color.text_primary'))
+    }
+    .layoutWeight(1)
+    .height(36)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .borderRadius(18)
+    .backgroundColor(this.selected ? $r('app.color.brand_primary') : $r('app.color.bg_control'))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+    .accessibilityText(this.label)
+    .onClick(() => {
+      if (!this.selected) {
+        this.onSelect();
+      }
+    })
+  }
+}
+
+@Component
+export struct SettingsCharsetRow {
+  @Prop title: string = '';
+  @Prop subtitle: string = '';
+  @Prop commonOnly: boolean = false;
+  onSelect: (commonOnly: boolean) => void = (_commonOnly: boolean) => {};
+
+  build() {
+    Column({ space: 8 }) {
+      Column({ space: 2 }) {
+        Text(this.title)
+          .fontSize(16)
+          .lineHeight(24)
+          .fontColor($r('app.color.text_primary'))
+        if (this.subtitle.length > 0) {
+          Text(this.subtitle)
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor($r('app.color.text_secondary'))
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      Row({ space: 8 }) {
+        CharsetSegment({
+          label: '常用字集',
+          selected: this.commonOnly,
+          onSelect: () => this.onSelect(true)
+        })
+        CharsetSegment({
+          label: '全字集',
+          selected: !this.commonOnly,
+          onSelect: () => this.onSelect(false)
+        })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+    .alignItems(HorizontalAlign.Start)
+  }
+}
+
+@Component
 export struct SettingsNumberRow {
   @Prop title: string = '';
   @Prop subtitle: string = '';

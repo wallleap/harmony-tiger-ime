@@ -43,7 +43,7 @@ bool Config::operator==(const Config& other) const {
             c.showComment,c.showSplit,c.addWordEnabled,c.mixedInput,c.recentSchemaEnabled,
             c.recentSchemaShortcut.vk,c.recentSchemaShortcut.ctrl,c.recentSchemaShortcut.alt,c.recentSchemaShortcut.shift,
             c.addWordShortcut.vk,c.addWordShortcut.ctrl,c.addWordShortcut.alt,c.addWordShortcut.shift,
-            c.maxCodeLength,c.pageSize,c.pageKeys,c.selection);
+            c.maxCodeLength,c.pageSize,c.pageKeys,c.selection,c.commonCharsetOnly);
     };
     return fields(*this)==fields(other);
 }
@@ -82,6 +82,8 @@ void Engine::switchSchema(std::shared_ptr<const Lexicon> lexicon,Config config) 
     cancel(); mixedDecoder_.clear();
     configure(std::move(config));
     lexicon_=std::move(lexicon); ++lexiconRevision_;
+    if (lexicon_->charsetFiltered() != config_.commonCharsetOnly)
+        lexicon_ = lexicon_->filtered(config_.commonCharsetOnly);
     if(reload)return;
     mode_=previousMode; raw_=code; pageRaw_.clear(); page_=0;
     if(mode_==Mode::Sentence) {sentence_.start(code,sentenceResources_);syncSentenceRaw();}
@@ -98,6 +100,9 @@ void Engine::configure(Config config) {
     config.maxCodeLength = std::clamp(config.maxCodeLength, 1, 16);
     config.pageSize = std::clamp(config.pageSize, 1, 10);
     config_ = std::move(config);
+    if (lexicon_ && lexicon_->charsetFiltered() != config_.commonCharsetOnly) {
+        setLexicon(lexicon_->filtered(config_.commonCharsetOnly));
+    }
     if(reload) {
         // Match ResetCompositionForConfigChange followed by SetChinese:
         // discard raw input, preserve history/held keys, reset digit punctuation.

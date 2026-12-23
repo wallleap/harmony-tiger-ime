@@ -1167,7 +1167,8 @@ bool configureShortcut(
     bool clearOnNoCode,
     bool mixedInput,
     bool autoCommit,
-    bool selfLearning) {
+    bool selfLearning,
+    bool commonCharsetOnly) {
     auto session = findSession(handle);
     std::lock_guard<std::mutex> lock(session->mutex);
     cancelDecodeLocked(*session);
@@ -1187,10 +1188,27 @@ bool configureShortcut(
     config.tabClear = tabClear;
     config.clearOnNoCode = clearOnNoCode;
     config.mixedInput = mixedInput;
+    config.commonCharsetOnly = commonCharsetOnly;
     // PC-style paging uses - / =; [ / ] stay available for Chinese brackets.
     config.pageKeys = 0;
     session->autoCommit = autoCommit;
     session->selfLearningEnabled = selfLearning;
+    if (session->sentenceLexicon &&
+        session->sentenceLexicon->charsetFiltered() != commonCharsetOnly) {
+        session->sentenceLexicon = session->sentenceLexicon->filtered(commonCharsetOnly);
+        ++session->sentenceResources;
+        session->decoder.reset();
+        session->decoderResources = 0;
+        if (session->queryDecoder) {
+            session->queryDecoder = std::make_unique<tiger::SentenceDecoder>(
+                session->sentenceLexicon,
+                nullptr,
+                sentenceDecoderOptions(),
+                session->supplement,
+                session->lexicalPrior);
+            session->queries = makeQueries(session->queryDecoder.get());
+        }
+    }
     session->engine->refreshConfiguration(config);
     rebuildSentenceResources(*session);
     return true;

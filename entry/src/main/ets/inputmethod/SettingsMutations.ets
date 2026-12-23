@@ -42,6 +42,8 @@ export function withBooleanSetting(current: ImeSettings, name: string, value: bo
     next.keySwipeDownEnabled = value;
   } else if (name === 'performanceDiagnostics') {
     next.performanceDiagnostics = value;
+  } else if (name === 'commonCharsetOnly') {
+    next.commonCharsetOnly = value;
   } else {
     return null;
   }

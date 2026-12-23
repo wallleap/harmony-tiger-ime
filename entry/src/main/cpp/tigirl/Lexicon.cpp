@@ -1,4 +1,5 @@
 #include "Lexicon.h"
+#include "CommonCharset.h"
 #include "Text.h"
 #include <algorithm>
 #include <stdexcept>
@@ -54,6 +55,39 @@ Lexicon::Match Lexicon::find(Section section, std::u16string_view key) const {
     Match match;
     match.entry = dictionary_->find(section,key);
     match.count = match.entry.count; match.flags = match.entry.flags;
+    if (charsetFiltered_) {
+        // User edits fully replace the base candidates for the same code in
+        // the Main section; other sections never carry an overlay.
+        const auto edited = section == Section::Main ? edits_.find(key) : edits_.end();
+        if (edited != edits_.end()) {
+            auto indices = std::make_shared<std::vector<std::uint32_t>>();
+            const auto size = static_cast<std::uint32_t>(edited->second->size());
+            for (std::uint32_t i = 0; i < size; ++i)
+                if (!filteredByCommonCharset(commitText((*edited->second)[i]))) indices->push_back(i);
+            match.filteredIndices = std::move(indices);
+            match.filteredEdited = edited->second;
+        } else if (match.count) {
+            auto indices = std::make_shared<std::vector<std::uint32_t>>();
+            indices->reserve(match.count);
+            for (std::uint32_t i = 0; i < match.count; ++i) {
+                const auto item = dictionary_->value(match.entry, i);
+                if (!filteredByCommonCharset(commitText(item))) indices->push_back(i);
+            }
+            match.filteredIndices = std::move(indices);
+        } else {
+            match.filteredIndices = std::make_shared<std::vector<std::uint32_t>>();
+        }
+        match.count = static_cast<std::uint32_t>(match.filteredIndices->size());
+        match.flags = hasLonger(section,key,false) ? 2u : 0u;
+        if (match.count == 1 && !(match.flags & 2)) match.flags |= 1;
+        if (section == Section::Main && !key.empty() && match.count == 1) {
+            const auto head = key.front();
+            const bool quick = (head==u';' && (quick_&1)) || (head==u'/' && (quick_&2)) ||
+                (head==u'[' && (quick_&4)) || (head==u'z' && (quick_&8));
+            if (quick && !hasLonger(Section::Main,key,true)) match.flags |= 4;
+        }
+        return match;
+    }
     if (section != Section::Main) {
         match.flags = hasLonger(section,key,false) ? 2u : 0u;
         if (match.count == 1 && !(match.flags & 2)) match.flags |= 1;
@@ -77,6 +111,11 @@ Lexicon::Match Lexicon::find(Section section, std::u16string_view key) const {
 }
 std::u16string_view Lexicon::value(const Match& match, std::uint32_t index) const {
     if (index >= match.count) return {};
+    if (match.filteredIndices) {
+        const auto source = (*match.filteredIndices)[index];
+        if (match.filteredEdited) return std::u16string_view((*match.filteredEdited)[source]);
+        return dictionary_->value(match.entry, source);
+    }
     return match.edited ? std::u16string_view((*match.edited)[index]) : dictionary_->value(match.entry,index);
 }
 Lexicon::GroupedMatch Lexicon::findGrouped(std::u16string_view key) const {
@@ -154,6 +193,11 @@ Lexicon::GroupedMatch Lexicon::findGrouped(Section section, std::u16string_view 
     return result;
 }
 std::uint32_t Lexicon::quickSymbols() const { return quick_; }
+std::shared_ptr<const Lexicon> Lexicon::filtered(bool enabled) const {
+    auto result = std::make_shared<Lexicon>(*this);
+    result->charsetFiltered_ = enabled;
+    return result;
+}
 void Lexicon::rebuildQuickSymbols(std::u16string_view addedKey) {
     auto observe = [&](std::u16string_view key) {
         if (key.empty()) return;

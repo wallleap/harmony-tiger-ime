@@ -107,6 +107,7 @@ import {
   STORAGE_CHINESE,
   STORAGE_SOFT_SHIFT,
   STORAGE_STATUS,
+  STORAGE_TEMP_CHARSET,
   STORAGE_TEMPORARY_SOFT_KEYBOARD,
   STORAGE_TOOLBAR_SHORTCUT_IDS,
   STORAGE_TRADITIONAL_INPUT,
@@ -405,6 +406,9 @@ export class ImeController {
   private is2in1: boolean = false;
   private hasPhysicalKeyboard: boolean = false;
   private temporarySoftKeyboard: boolean = false;
+  // Session-scoped override of the persistent commonCharsetOnly setting. Null
+  // means "follow settings"; reset whenever the input session ends.
+  private tempCharsetOverride: boolean | null = null;
   private panelInitializing: boolean = false;
   private controllerStarted: boolean = false;
   private pendingInputStart: PendingInputStart | null = null;
@@ -622,6 +626,7 @@ export class ImeController {
     this.deleteRunActive = false;
     this.deleteRunStartCursor = -1;
     this.setTemporarySoftKeyboard(false);
+    this.clearTempCharset();
     this.hideFloatingToolbar().catch((error: Error) => {
       hilog.warn(DOMAIN, TAG, 'hide floating toolbar failed: %{public}s', errorText(error));
     });
@@ -3486,6 +3491,9 @@ export class ImeController {
         this.updateEditorPreview('', preview);
       }
       this.publishSnapshot(view);
+      if (view.sentenceDecodePending) {
+        this.ensureSentenceDecodedAsync();
+      }
     }
   }
 
@@ -3544,6 +3552,7 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_KEYBOARD_LAYOUT, this.keyboardLayout);
     AppStorage.setOrCreate(STORAGE_TOOLBAR_SHORTCUT_IDS, this.toolbarShortcutIds.slice());
     AppStorage.setOrCreate(STORAGE_TRADITIONAL_INPUT, cloneTraditionalInputSettings(this.traditionalInput));
+    this.publishTempCharset();
   }
 
   private applyNativeSettings(): void {
@@ -3562,7 +3571,8 @@ export class ImeController {
       clearOnNoCode: this.settings.clearOnNoCode,
       mixedInput: this.settings.mixedInput,
       autoCommit: this.settings.autoCommit,
-      selfLearning: this.settings.selfLearning
+      selfLearning: this.settings.selfLearning,
+      commonCharsetOnly: this.effectiveCharsetCommonOnly()
     };
     try {
       configureShortcut(this.handle, options);
@@ -5395,6 +5405,35 @@ export class ImeController {
     return this.hasPhysicalKeyboard && !this.temporarySoftKeyboard;
   }
 
+  private effectiveCharsetCommonOnly(): boolean {
+    return this.tempCharsetOverride !== null ? this.tempCharsetOverride : this.settings.commonCharsetOnly;
+  }
+
+  toggleTempCharset(): void {
+    if (this.tempCharsetOverride === null) {
+      this.tempCharsetOverride = !this.settings.commonCharsetOnly;
+    } else {
+      this.tempCharsetOverride = !this.tempCharsetOverride;
+    }
+    this.publishTempCharset();
+    this.applyNativeSettings();
+    this.refreshSnapshotScope();
+  }
+
+  private publishTempCharset(): void {
+    AppStorage.setOrCreate(STORAGE_TEMP_CHARSET, this.effectiveCharsetCommonOnly());
+  }
+
+  private clearTempCharset(): void {
+    if (this.tempCharsetOverride === null) {
+      return;
+    }
+    this.tempCharsetOverride = null;
+    this.publishTempCharset();
+    this.applyNativeSettings();
+    this.refreshSnapshotScope();
+  }
+
   private setTemporarySoftKeyboard(value: boolean): void {
     if (this.temporarySoftKeyboard === value) {
       return;
@@ -5408,7 +5447,11 @@ export class ImeController {
     if (this.destroyed || !this.ready || this.handle <= 0) {
       return;
     }
-    this.publishSnapshot(this.readSnapshotView());
+    const view = this.readSnapshotView();
+    this.publishSnapshot(view);
+    if (view.sentenceDecodePending) {
+      this.ensureSentenceDecodedAsync();
+    }
   }
 
   private isPhysicalKeyboard(deviceId: number, device: inputDevice.InputDeviceData): boolean {

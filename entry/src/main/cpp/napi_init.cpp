@@ -784,7 +784,8 @@ napi_value ConfigureShortcut(napi_env env, napi_callback_info info) {
             boolProperty(env, options, "clearOnNoCode", true),
             boolProperty(env, options, "mixedInput", false),
             boolProperty(env, options, "autoCommit", true),
-            boolProperty(env, options, "selfLearning", true));
+            boolProperty(env, options, "selfLearning", true),
+            boolProperty(env, options, "commonCharsetOnly", false));
         napi_value result = nullptr;
         napi_get_boolean(env, ok, &result);
         return result;

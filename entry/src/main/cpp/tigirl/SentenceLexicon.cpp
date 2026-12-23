@@ -1,4 +1,5 @@
 #include "SentenceLexicon.h"
+#include "CommonCharset.h"
 #include "GroupedCode.h"
 #include "AddWord.h"
 #include "Grapheme.h"
@@ -66,11 +67,18 @@ SentenceLexicon::SentenceLexicon(std::shared_ptr<const Dictionary> dictionary,Ch
         if(hasAllowed(entry))lengths.insert(static_cast<int>(entry.key.size()));}
     codeLengths_.assign(lengths.begin(),lengths.end());
 }
+SentenceLexicon::SentenceLexicon(const SentenceLexicon& source,bool charsetFiltered):
+    dictionary_(source.dictionary_),common_(source.common_),whitelist_(source.whitelist_),
+    codeLengths_(source.codeLengths_),charsetFiltered_(charsetFiltered) {}
+std::shared_ptr<const SentenceLexicon> SentenceLexicon::filtered(bool enabled) const {
+    return std::shared_ptr<const SentenceLexicon>(new SentenceLexicon(*this,enabled));
+}
 std::u16string_view SentenceLexicon::sourceCode(std::uint32_t index) const {
     if(index>=sourceCodeCount())return {};
     return dictionary_->value(dictionary_->at(Section::Comment,index),0);
 }
 bool SentenceLexicon::allowed(std::u16string_view code,std::u16string_view text) const {
+    if(charsetFiltered_ && filteredByCommonCharset(text))return false;
     if(code.size()==1 || !common_.count(text) || whitelist_.count(text))return true;
     const auto optimal=dictionary_->find(Section::ConstructCode,text);
     if(!optimal.count)return true; // Multi-element text has no single-character metadata.

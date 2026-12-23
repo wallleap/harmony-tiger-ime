@@ -26,6 +26,8 @@ struct Config {
     bool showComment = true, showSplit = false;
     bool addWordEnabled = true;
     bool mixedInput = false;
+    // Rare single-character candidates outside the common charset are hidden.
+    bool commonCharsetOnly = false;
     bool recentSchemaEnabled = false;
     ActionShortcut recentSchemaShortcut{77,true,false,false};
     ActionShortcut addWordShortcut;
