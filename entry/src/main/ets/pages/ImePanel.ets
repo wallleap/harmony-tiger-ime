@@ -1051,6 +1051,7 @@ struct CandidateItemRow {
   @Prop annotation: string = '';
   @Prop selected: boolean = false;
   @Prop inKeyboard: boolean = false;
+  @Prop compact: boolean = false;
   @Consume('keyboardDarkMode') darkMode: boolean;
   onTap: () => void = () => {};
 
@@ -1085,12 +1086,12 @@ struct CandidateItemRow {
   }
 
   build() {
-    Row({ space: 8 }) {
+    Row({ space: this.compact ? 4 : 8 }) {
       Text(`${this.index + 1}`)
         .fontSize(this.inKeyboard ? '10vp' : 12)
         .lineHeight(18)
         .fontColor(this.textColor(true))
-        .width(24)
+        .width(this.compact ? 14 : 24)
         .textAlign(TextAlign.Center)
       Text(this.display)
         .fontSize(this.inKeyboard ? '16vp' : 20)
@@ -1111,7 +1112,12 @@ struct CandidateItemRow {
     }
     .width('100%')
     .constraintSize({ minHeight: this.inKeyboard ? 34 : 40 })
-    .padding({ left: 16, right: 16, top: this.inKeyboard ? 3 : 4, bottom: this.inKeyboard ? 3 : 4 })
+    .padding({
+      left: this.compact ? 8 : 16,
+      right: this.compact ? 12 : 16,
+      top: this.inKeyboard ? 3 : 4,
+      bottom: this.inKeyboard ? 3 : 4
+    })
     .backgroundColor(this.selected
       ? (this.inKeyboard ? $r('app.color.keyboard_candidate_selected') : $r('app.color.brand_soft'))
       : Color.Transparent)
@@ -2315,7 +2321,7 @@ struct ImePanel {
   }
 
   @Builder
-  CompositionCode(height: number, topPadding: number, rightPadding: number) {
+  CompositionCode(height: number, topPadding: number, rightPadding: number, leftPadding: number = 0) {
     Row() {
       Text(this.compositionBeforeCursor())
         .fontSize(12)
@@ -2335,7 +2341,7 @@ struct ImePanel {
     }
     .width('100%')
     .height(height)
-    .padding({ top: topPadding, right: rightPadding })
+    .padding({ left: leftPadding, top: topPadding, right: rightPadding })
     .alignItems(VerticalAlign.Center)
     .clip(true)
   }
@@ -7336,7 +7342,7 @@ struct ImePanel {
   ExpandedCandidatePanel() {
     Column() {
       Stack({ alignContent: Alignment.TopStart }) {
-        this.CompositionCode(42, 0, TOOLBAR_EDGE_WIDTH)
+        this.CompositionCode(42, 0, TOOLBAR_EDGE_WIDTH, 8)
         this.KeyboardBarArrow(42, 0, 180, '收起候选面板', () => {
           this.candidatesExpanded = false;
         })
@@ -7361,6 +7367,7 @@ struct ImePanel {
               annotation: this.candidateAnnotation(item),
               selected: this.snapshot.selectedCandidate === index,
               inKeyboard: true,
+              compact: true,
               onTap: () => {
                 this.candidatesExpanded = false;
                 this.chooseCandidateAt(index, true);
