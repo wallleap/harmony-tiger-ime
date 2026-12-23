@@ -928,7 +928,6 @@ export class ImeController {
       this.voiceCheckCursorOnContextChange();
     }
     this.cursor = { x: x, y: y, height: height, valid: true };
-    AppStorage.setOrCreate(STORAGE_CURSOR, this.cursor);
     if (this.hasActiveCandidatePanel() && this.panelView === 'candidate') {
       this.positionCandidatePanel().catch((error: Error) => {
         hilog.warn(DOMAIN, TAG, 'position candidate failed: %{public}s', errorText(error));
@@ -1419,9 +1418,6 @@ export class ImeController {
     const view = this.readSnapshotView();
     if (outcome.handled) {
       this.applyEditorState(outcome.commit, view, true);
-      if (outcome.commit.length > 0 || outcome.openAddWord) {
-        this.refreshStatus();
-      }
     }
   }
 
@@ -1539,9 +1535,6 @@ export class ImeController {
     const view = this.readSnapshotView();
     if (combined.handled) {
       this.applyEditorState(combined.commit, view, true);
-      if (combined.commit.length > 0 || combined.openAddWord) {
-        this.refreshStatus();
-      }
     } else {
       this.applyEditorState('', view, true);
       const text = uppercase ? upper : letter.toLowerCase();
@@ -2199,7 +2192,6 @@ export class ImeController {
       const outcome = this.selectCandidateNow(nativeIndex, this.snapshot.version, expectedCommit);
       const view = this.readSnapshotView();
       this.applyEditorState(outcome.commit, view, true);
-      this.refreshStatus();
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'selectCandidate failed: %{public}s', errorText(error as Error));
     }
@@ -2230,7 +2222,6 @@ export class ImeController {
       const outcome = this.selectCandidateNow(nativeIndex, this.snapshot.version, expectedCommit);
       const view = this.readSnapshotView();
       this.applyEditorState(outcome.commit, view, true);
-      this.refreshStatus();
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'selectCandidate failed: %{public}s', errorText(error as Error));
     }
@@ -2287,7 +2278,6 @@ export class ImeController {
     }
     const view = this.readSnapshotView();
     this.applyEditorState(prefix + text, view, true);
-    this.refreshStatus();
   }
 
   toggleChinese(): void {
@@ -2365,7 +2355,8 @@ export class ImeController {
       !this.isSettingsGroupView(view)) {
       return;
     }
-    if (view !== this.panelView) {
+    const viewChanged = view !== this.panelView;
+    if (viewChanged) {
       if (view === 'fullAccessGuide') {
         this.panelReturnView = this.isManagementView() ? 'settings' : this.basePanelView();
       } else if (view === 'settingsLayout') {
@@ -2378,6 +2369,10 @@ export class ImeController {
     }
     this.panelView = view;
     AppStorage.setOrCreate(STORAGE_PANEL_VIEW, view);
+    if (viewChanged && (view === 'settings' || view === 'model' || view === 'learning' ||
+      this.isSettingsGroupView(view))) {
+      this.refreshStatus();
+    }
     if (this.panel !== null) {
       const showFixedPanel = view === 'keyboard' &&
         (this.temporarySoftKeyboard || this.panelFlag !== inputMethodEngine.PanelFlag.FLG_FIXED);
@@ -4255,9 +4250,6 @@ export class ImeController {
       const view = this.readSnapshotView();
       const commit = outcome.handled ? outcome.commit : '';
       this.applyEditorState(commit, view, true);
-      if (outcome.handled && outcome.commit.length > 0) {
-        this.refreshStatus();
-      }
       return outcome.handled;
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'physical key failed: %{public}s', errorText(error as Error));
@@ -4355,9 +4347,6 @@ export class ImeController {
     }
     if (combined.handled) {
       this.applyEditorState(combined.commit, view, true);
-      if (combined.commit.length > 0 || combined.openAddWord) {
-        this.refreshStatus();
-      }
       return;
     }
     this.applyEditorState('', view, true);
@@ -4637,9 +4626,6 @@ export class ImeController {
       const view = this.readSnapshotView();
       if (hadQueuedInputs) {
         this.applyEditorState(queuedOutcomeTotal.commit, view, true);
-        if (queuedOutcomeTotal.commit.length > 0 || queuedOutcomeTotal.openAddWord) {
-          this.refreshStatus();
-        }
       } else {
         const previewChanged = view.raw !== this.snapshot.raw || view.surface !== this.snapshot.surface;
         this.applyEditorState('', view, previewChanged);
@@ -4658,9 +4644,6 @@ export class ImeController {
     }
     const view = this.readSnapshotView();
     this.applyEditorState(outcome.commit, view, true);
-    if (outcome.commit.length > 0 || outcome.openAddWord) {
-      this.refreshStatus();
-    }
     outcome.commit = '';
     outcome.openAddWord = false;
   }
@@ -4883,6 +4866,10 @@ export class ImeController {
       this.previewStart = -1;
       return;
     }
+    if (commit.length === 0 && nextPreview.length === 0 &&
+      !this.previewActive && this.fallbackPreviewLength === 0) {
+      return;
+    }
     const requestId = this.activePerformanceRequest?.requestId ?? 0;
     this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
       if (!this.editorSessionActive(generation)) {
@@ -5061,6 +5048,16 @@ export class ImeController {
         sentenceError: status.sentenceError,
         learningCount: status.learningCount
       };
+      const previous = this.statusView;
+      if (previous.dictionaryLoaded === view.dictionaryLoaded &&
+        previous.sentenceLoaded === view.sentenceLoaded &&
+        previous.modelLoaded === view.modelLoaded &&
+        previous.modelBytes === view.modelBytes &&
+        previous.modelError === view.modelError &&
+        previous.sentenceError === view.sentenceError &&
+        previous.learningCount === view.learningCount) {
+        return;
+      }
       this.statusView = view;
       AppStorage.setOrCreate(STORAGE_STATUS, view);
     } catch (error) {
