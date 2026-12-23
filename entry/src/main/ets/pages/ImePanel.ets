@@ -1502,6 +1502,10 @@ struct ImePanel {
   }
 
   private startSwipeFeedback(text: string): void {
+    if (this.snapshot.raw.length > 0) {
+      this.stopSwipeFeedback();
+      return;
+    }
     if (this.swipeFeedbackActive && this.swipeFeedbackText === text) {
       return;
     }

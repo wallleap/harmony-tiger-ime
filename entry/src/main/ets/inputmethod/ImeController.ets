@@ -1399,6 +1399,10 @@ export class ImeController {
     if (this.localTarget !== null) {
       return;
     }
+    if (this.snapshot.raw.length > 0) {
+      this.clearCompositionFromCursor();
+      return;
+    }
     try {
       nativeCancel(this.handle);
       const view = this.readSnapshotView();
@@ -1428,6 +1432,26 @@ export class ImeController {
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'clearFromCursor failed: %{public}s', errorText(error as Error));
     }
+  }
+
+  private clearCompositionFromCursor(): void {
+    const raw = this.snapshot.raw;
+    if (raw.length === 0) {
+      return;
+    }
+    const minimum = this.compositionMinCursor();
+    const cursor = Math.max(minimum, Math.min(this.compositionCursor, raw.length));
+    if (cursor <= minimum) {
+      this.cancelComposition();
+      return;
+    }
+    if (this.groupedCompositionActive()) {
+      const groups = this.snapshot.compositionGroups.slice();
+      groups.splice(minimum, cursor - minimum);
+      this.replaceCompositionGroups(groups, minimum);
+      return;
+    }
+    this.replaceCompositionRaw(raw.slice(0, minimum) + raw.slice(cursor), minimum);
   }
 
   undoClear(): void {
