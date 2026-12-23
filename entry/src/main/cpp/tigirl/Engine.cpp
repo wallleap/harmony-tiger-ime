@@ -799,10 +799,14 @@ Snapshot Engine::snapshot() {
     }
     if(mode_==Mode::Sentence) {
         result.raw=sentence_.liveRaw();result.surface=groupedCodeDisplay(sentence_.displayCode());
-        for(int i=0;i<static_cast<int>(sentence_.result().candidates.size());++i)
-            if(!sentence_.candidateText(i).empty())++result.total;
-        result.allCandidates.reserve(result.total);
-        for(std::uint32_t i=0;i<result.total;++i)result.allCandidates.push_back(candidateAt(i));
+        const auto& sentenceCandidates=sentence_.result().candidates;
+        result.allCandidates.reserve(sentenceCandidates.size());
+        for(int i=0;i<static_cast<int>(sentenceCandidates.size());++i) {
+            const auto text=sentence_.candidateText(i);
+            if(text.empty())continue;
+            result.allCandidates.push_back({convert(text),convert(text),annotation(text)});
+        }
+        result.total=static_cast<std::uint32_t>(result.allCandidates.size());
         const auto pageCount=std::min(result.total,static_cast<std::uint32_t>(config_.pageSize));
         result.candidates.assign(result.allCandidates.begin(),result.allCandidates.begin()+pageCount);
         result.selectedCandidate=sentence_.selectedIndex()<static_cast<int>(result.candidates.size())?sentence_.selectedIndex():-1;

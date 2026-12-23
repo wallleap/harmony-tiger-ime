@@ -277,28 +277,21 @@ function mergeOutcome(first: NativeKeyOutcome, second: NativeKeyOutcome): Native
   };
 }
 
-function toCandidateViews(source: CandidateView[]): CandidateView[] {
-  const candidates: CandidateView[] = [];
-  for (let index = 0; index < source.length; index++) {
-    const item = source[index];
-    candidates.push({
-      display: item.display,
-      commit: item.commit,
-      annotation: item.annotation
-    });
-  }
-  return candidates;
-}
-
 function toSnapshotView(data: NativeSnapshotData, previous: SnapshotView | null): SnapshotView {
   const reusable = previous !== null && data.version !== 0 && data.version === previous.version &&
     data.raw === previous.raw && data.mode === previous.mode;
   const prior = previous as SnapshotView;
-  const allCandidates = reusable ? prior.allCandidates : toCandidateViews(data.allCandidates);
-  const candidates = reusable ? prior.candidates :
-    (data.page === 0 && data.candidates.length <= allCandidates.length
-      ? allCandidates.slice(0, data.candidates.length)
-      : toCandidateViews(data.candidates));
+  const allCandidates: CandidateView[] = reusable ? prior.allCandidates : data.allCandidates;
+  let candidates: CandidateView[];
+  if (reusable) {
+    candidates = prior.candidates;
+  } else if (data.page === 0 && data.candidates.length <= allCandidates.length) {
+    candidates = data.candidates.length === allCandidates.length
+      ? allCandidates
+      : allCandidates.slice(0, data.candidates.length);
+  } else {
+    candidates = data.candidates;
+  }
   return {
     chinese: data.chinese,
     mode: data.mode,
@@ -311,7 +304,7 @@ function toSnapshotView(data: NativeSnapshotData, previous: SnapshotView | null)
     sentenceDecodePending: data.sentenceDecodePending,
     compositionCursor: data.raw.length,
     compositionGroups: reusable ? prior.compositionGroups :
-      (data.compositionGroups === undefined ? [] : data.compositionGroups.slice()),
+      (data.compositionGroups === undefined ? [] : data.compositionGroups),
     candidates: candidates,
     allCandidates: allCandidates
   };
