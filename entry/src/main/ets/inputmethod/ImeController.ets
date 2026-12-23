@@ -79,6 +79,7 @@ import {
   STORAGE_ENTER_ACTION_LABEL,
   STORAGE_FLOATING_CANDIDATES_EXPANDED,
   STORAGE_FLOATING_TOOL_REQUEST,
+  STORAGE_FULL_ACCESS_GUIDE_FEATURE,
   STORAGE_HAS_PHYSICAL_KEYBOARD,
   STORAGE_INIT_ERROR,
   STORAGE_INPUT_PATTERN,
@@ -790,6 +791,7 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_STATUS, DEFAULT_STATUS_VIEW);
     AppStorage.setOrCreate(STORAGE_MODEL, DEFAULT_MODEL_VIEW);
     AppStorage.setOrCreate(STORAGE_SECURITY_FULL, false);
+    AppStorage.setOrCreate(STORAGE_FULL_ACCESS_GUIDE_FEATURE, '');
     AppStorage.setOrCreate(STORAGE_IS_2IN1, this.is2in1);
     AppStorage.setOrCreate(STORAGE_HAS_PHYSICAL_KEYBOARD, false);
     AppStorage.setOrCreate(STORAGE_TEMPORARY_SOFT_KEYBOARD, false);
@@ -2047,10 +2049,11 @@ export class ImeController {
     }
   }
 
-  openFullAccessGuide(): void {
+  openFullAccessGuide(featureName: string = ''): void {
     if (AppStorage.get<boolean>(STORAGE_SECURITY_FULL) === true) {
       return;
     }
+    AppStorage.setOrCreate(STORAGE_FULL_ACCESS_GUIDE_FEATURE, featureName);
     this.setPanelView('fullAccessGuide');
   }
 
@@ -2100,7 +2103,7 @@ export class ImeController {
       return;
     }
     if (action === 'clipboard' && AppStorage.get<boolean>(STORAGE_SECURITY_FULL) !== true) {
-      this.openFullAccessGuide();
+      this.openFullAccessGuide('剪贴板');
       return;
     }
     this.showSoftKeyboard();
@@ -3341,7 +3344,7 @@ export class ImeController {
 
   private openVoiceKeyEntry(): void {
     if (AppStorage.get<boolean>(STORAGE_SECURITY_FULL) !== true) {
-      this.openFullAccessGuide();
+      this.openFullAccessGuide('语音输入');
       return;
     }
     if (this.inputClient === null || this.privateInput) {
@@ -3470,7 +3473,7 @@ export class ImeController {
       this.voiceHoldActive = false;
       this.voicePhysicalTrigger = false;
       this.voicePreflight = false;
-      this.openFullAccessGuide();
+      this.openFullAccessGuide('语音输入');
       return;
     }
     this.voiceSequence++;
@@ -3499,7 +3502,7 @@ export class ImeController {
       this.voiceHoldActive = false;
       this.voicePhysicalTrigger = false;
       this.voicePreflight = false;
-      this.openFullAccessGuide();
+      this.openFullAccessGuide('语音输入');
       return;
     }
     if (this.voicePreflight) {

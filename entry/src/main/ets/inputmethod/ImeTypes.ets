@@ -15,6 +15,7 @@ export const STORAGE_STATUS: string = 'imeStatus';
 export const STORAGE_READY: string = 'imeReady';
 export const STORAGE_INIT_ERROR: string = 'imeInitError';
 export const STORAGE_SECURITY_FULL: string = 'imeSecurityFull';
+export const STORAGE_FULL_ACCESS_GUIDE_FEATURE: string = 'imeFullAccessGuideFeature';
 export const STORAGE_PANEL_VIEW: string = 'imePanelView';
 export const STORAGE_SCHEME_NAME: string = 'imeSchemeName';
 export const STORAGE_IS_2IN1: string = 'imeIs2in1';

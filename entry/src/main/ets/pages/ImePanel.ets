@@ -58,6 +58,7 @@ import {
   STORAGE_ENTER_ACTION_LABEL,
   STORAGE_FLOATING_CANDIDATES_EXPANDED,
   STORAGE_FLOATING_TOOL_REQUEST,
+  STORAGE_FULL_ACCESS_GUIDE_FEATURE,
   STORAGE_HAS_PHYSICAL_KEYBOARD,
   STORAGE_KEYBOARD_LAYOUT,
   STORAGE_PHRASE_ITEMS,
@@ -1267,6 +1268,7 @@ struct ImePanel {
   @StorageLink('imeReady') @Watch('onReadyChanged') ready: boolean = false;
   @StorageLink('imeInitError') initError: string = '';
   @StorageLink('imeSecurityFull') securityFull: boolean = false;
+  @StorageLink(STORAGE_FULL_ACCESS_GUIDE_FEATURE) fullAccessFeature: string = '';
   @StorageLink('imePanelView') @Watch('onPanelViewChanged') panelView: string = 'keyboard';
   @StorageProp('imeSchemeName') schemeName: string = DEFAULT_SCHEME_NAME;
   @StorageLink(STORAGE_HAS_PHYSICAL_KEYBOARD) hasPhysicalKeyboard: boolean = false;
@@ -3230,7 +3232,7 @@ struct ImePanel {
       return;
     }
     if (this.modelNeedsFullAccess()) {
-      this.controller()?.openFullAccessGuide();
+      this.controller()?.openFullAccessGuide('模型下载');
       return;
     }
     if (this.model.state === 'downloading') {
@@ -3670,7 +3672,7 @@ struct ImePanel {
     }
     if (entryId === 'clipboard') {
       if (!this.securityFull) {
-        this.controller()?.openFullAccessGuide();
+        this.controller()?.openFullAccessGuide('剪贴板');
         return;
       }
       this.openClipboardPanel(0, fromFloatingToolbar);
@@ -3678,7 +3680,7 @@ struct ImePanel {
     }
     if (entryId === 'voice') {
       if (!this.securityFull) {
-        this.controller()?.openFullAccessGuide();
+        this.controller()?.openFullAccessGuide('语音输入');
         return;
       }
       this.voiceGestureAction = VOICE_ACTION_NONE;
@@ -5192,6 +5194,7 @@ struct ImePanel {
   @Builder
   FullAccessGuideView() {
     FullAccessGuide({
+      featureName: this.fullAccessFeature,
       onOpenSettings: (): Promise<boolean> => {
         const controller = this.controller();
         return controller === null ? Promise.resolve(false) : controller.openFullAccessSettings();

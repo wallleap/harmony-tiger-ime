@@ -10,6 +10,7 @@ export struct FullAccessGuide {
   @State viewportHeight: number = 0;
   @State demoWidth: number = 0;
   @State opening: boolean = false;
+  featureName: string = '';
   onOpenSettings: () => Promise<boolean> = () => Promise.resolve(false);
   onClose: () => void = () => {};
   private phaseTimer: number = -1;
@@ -44,11 +45,29 @@ export struct FullAccessGuide {
     if (this.isExpanded()) {
       return Math.min(340, Math.max(240, this.viewportHeight - 180));
     }
-    return Math.min(184, Math.max(140, this.viewportHeight - 114));
+    return Math.min(184, Math.max(140, this.viewportHeight - 108));
   }
 
-  private fadeHeight(): number {
-    return this.isExpanded() ? Math.min(96, this.cardHeight() - 232) : 0;
+  private outerPadding(): number {
+    return this.isExpanded() ? 8 : 6;
+  }
+
+  private screenPaddingVertical(): number {
+    return this.isExpanded() ? 16 : 6;
+  }
+
+  private contentBottom(): number {
+    return this.outerPadding() + this.screenPaddingVertical() + this.headerHeight() +
+      this.headerGap() + this.rowHeight() * 2 + 1;
+  }
+
+  private cardFadeStart(): number {
+    return Math.min(1, Math.max(0, this.contentBottom() / this.cardHeight()));
+  }
+
+  private screenFadeStart(): number {
+    const height = Math.max(1, this.cardHeight() - this.outerPadding() * 2);
+    return Math.min(1, Math.max(0, (this.contentBottom() - this.outerPadding()) / height));
   }
 
   private headerHeight(): number {
@@ -56,11 +75,15 @@ export struct FullAccessGuide {
   }
 
   private headerGap(): number {
-    return this.isExpanded() ? 24 : 4;
+    return this.isExpanded() ? 24 : 12;
   }
 
   private rowHeight(): number {
-    return this.isExpanded() ? 48 : 38;
+    return this.isExpanded() ? 48 : 36;
+  }
+
+  private rowRightPadding(): number {
+    return this.isExpanded() ? 8 : 6;
   }
 
   private firstRowCenter(): number {
@@ -71,22 +94,51 @@ export struct FullAccessGuide {
     return this.firstRowCenter() + this.rowHeight() + 1;
   }
 
+  private toggleCenterX(): number {
+    return Math.max(0, this.demoWidth - this.rowRightPadding() - 17);
+  }
+
   private haloSize(): number {
     return this.isExpanded() ? 36 : 32;
   }
 
-  private handAtSecondRow(): boolean {
-    return this.demoPhase >= 4;
+  private isPressedPhase(): boolean {
+    return this.demoPhase === 1 || this.demoPhase === 3;
+  }
+
+  private slideDistance(): number {
+    return this.demoWidth > 0 ? this.demoWidth : 280;
+  }
+
+  private guideTitle(): string {
+    return this.featureName.length > 0
+      ? `${this.featureName}功能要打开「完整体验模式」开关`
+      : '打开「完整体验模式」开关';
   }
 
   private haloY(): number {
-    const center = this.handAtSecondRow() ? this.secondRowCenter() : this.firstRowCenter();
-    return center - (this.isExpanded() ? 10 : 12);
+    const center = this.secondRowCenter();
+    return center - this.haloSize() / 2;
+  }
+
+  private haloX(): number {
+    return Math.max(0, this.handTargetX() - this.haloSize() / 2);
+  }
+
+  private handX(): number {
+    return Math.max(0, this.handTargetX() - 13);
+  }
+
+  private handTargetX(): number {
+    if (this.demoPhase >= 2) {
+      return this.toggleCenterX();
+    }
+    return Math.max(0, this.demoWidth - this.rowRightPadding() - 7);
   }
 
   private handY(): number {
-    const center = this.handAtSecondRow() ? this.secondRowCenter() : this.firstRowCenter();
-    return center + (this.isExpanded() ? 5 : 0);
+    const center = this.secondRowCenter();
+    return center - 4;
   }
 
   private async openSettings(): Promise<void> {
@@ -118,7 +170,7 @@ export struct FullAccessGuide {
   }
 
   @Builder
-  DemoHeader() {
+  DemoHeader(title: string) {
     Row({ space: this.isExpanded() ? 8 : 6 }) {
       Stack({ alignContent: Alignment.Center }) {
         LineIcon({
@@ -132,7 +184,7 @@ export struct FullAccessGuide {
       .borderRadius(this.isExpanded() ? 18 : 12)
       .backgroundColor($r('app.color.bg_control'))
 
-      Text('寅虎输入法')
+      Text(title)
         .fontSize(this.isExpanded() ? 18 : 14)
         .lineHeight(this.isExpanded() ? 26 : 20)
         .fontWeight(FontWeight.Medium)
@@ -140,6 +192,7 @@ export struct FullAccessGuide {
     }
     .width('100%')
     .height(this.headerHeight())
+    .margin({ bottom: this.headerGap() })
     .alignItems(VerticalAlign.Center)
   }
 
@@ -150,7 +203,7 @@ export struct FullAccessGuide {
         .width('100%')
         .height('100%')
         .borderRadius(10)
-        .backgroundColor((row === 1 ? this.demoPhase >= 3 : this.demoPhase >= 5)
+        .backgroundColor((row === 1 ? true : this.demoPhase >= 4)
           ? $r('app.color.brand_primary') : $r('app.color.divider_strong'))
         .animation({ duration: 300, curve: Curve.EaseInOut })
       Row()
@@ -160,7 +213,7 @@ export struct FullAccessGuide {
         .backgroundColor($r('app.color.text_inverse'))
         .shadow({ radius: 1.5, color: '#22000000', offsetY: 1 })
         .translate({
-          x: (row === 1 ? this.demoPhase >= 3 : this.demoPhase >= 5) ? 17 : 3
+          x: (row === 1 ? true : this.demoPhase >= 4) ? 17 : 3
         })
         .animation({ duration: 300, curve: Curve.EaseInOut })
     }
@@ -182,8 +235,93 @@ export struct FullAccessGuide {
     }
     .width('100%')
     .height(this.rowHeight())
-    .padding({ left: this.isExpanded() ? 12 : 10, right: this.isExpanded() ? 8 : 6 })
+    .padding({ left: this.isExpanded() ? 12 : 10, right: this.rowRightPadding() })
     .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  DemoCheckCircle() {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph($r('sys.symbol.checkmark'))
+        .fontSize(this.isExpanded() ? 13 : 12)
+        .fontColor([$r('app.color.text_inverse')])
+    }
+    .width(18)
+    .height(18)
+    .borderRadius(9)
+    .backgroundColor($r('app.color.brand_primary'))
+  }
+
+  @Builder
+  DemoMethodRow(title: string, status: string, tiger: boolean) {
+    Row({ space: this.isExpanded() ? 10 : 8 }) {
+      this.DemoCheckCircle()
+      if (title.length > 0) {
+        Text(title)
+          .fontSize(this.isExpanded() ? 14 : 13)
+          .lineHeight(21)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .maxLines(1)
+      } else {
+        Row()
+          .width(64)
+          .height(12)
+          .borderRadius(4)
+          .backgroundColor($r('app.color.bg_pressed'))
+      }
+      Blank()
+      if (status.length > 0) {
+        Text(status)
+          .fontSize(this.isExpanded() ? 12 : 11)
+          .lineHeight(18)
+          .fontColor($r('app.color.text_secondary'))
+          .maxLines(1)
+      }
+      LineIcon({
+        icon: $r('app.media.ic_chevron_right_line'),
+        tint: $r('app.color.text_tertiary'),
+        iconSize: this.isExpanded() ? 16 : 14
+      })
+    }
+    .width('100%')
+    .height(this.rowHeight())
+    .padding({ left: this.isExpanded() ? 12 : 10, right: this.rowRightPadding() })
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor(tiger && this.demoPhase === 1 ? $r('app.color.bg_guide_pressed') : Color.Transparent)
+    .animation({ duration: 160, curve: Curve.EaseInOut })
+  }
+
+  @Builder
+  DemoMethodList() {
+    Column() {
+      this.DemoMethodRow('', '完整体验模式', false)
+      Divider()
+        .strokeWidth(1)
+        .color($r('app.color.divider'))
+        .margin({ left: this.isExpanded() ? 40 : 36, right: this.isExpanded() ? 12 : 10 })
+      this.DemoMethodRow('寅虎输入法', '启用', true)
+    }
+    .width('100%')
+    .backgroundColor($r('app.color.bg_control'))
+    .borderRadius(this.isExpanded() ? 16 : 12)
+    .clip(true)
+  }
+
+  @Builder
+  DemoDetailRows() {
+    Column() {
+      this.DemoRow('启用寅虎输入法', 1)
+      Divider()
+        .strokeWidth(1)
+        .color($r('app.color.divider'))
+        .margin({ left: this.isExpanded() ? 12 : 10, right: this.isExpanded() ? 12 : 10 })
+      this.DemoRow('完整体验模式', 2)
+    }
+    .width('100%')
+    .backgroundColor($r('app.color.bg_control'))
+    .borderRadius(this.isExpanded() ? 16 : 12)
+    .clip(true)
   }
 
   @Builder
@@ -192,32 +330,39 @@ export struct FullAccessGuide {
       Column() {
         Column() {
           Stack({ alignContent: Alignment.TopStart }) {
-            Column() {
-              this.DemoHeader()
+            Stack({ alignContent: Alignment.TopStart }) {
               Column() {
-                this.DemoRow('启用寅虎输入法', 1)
-                Divider()
-                  .strokeWidth(1)
-                  .color($r('app.color.divider'))
-                  .margin({ left: this.isExpanded() ? 12 : 10, right: this.isExpanded() ? 12 : 10 })
-                this.DemoRow('完整体验模式', 2)
+                this.DemoHeader('输入法')
+                this.DemoMethodList()
               }
               .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .offset({ x: this.demoPhase >= 2 ? -this.slideDistance() : 0 })
+              .animation({ duration: 320, curve: Curve.EaseInOut })
+
+              Column() {
+                this.DemoHeader('寅虎输入法')
+                this.DemoDetailRows()
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .offset({ x: this.demoPhase >= 2 ? 0 : this.slideDistance() })
+              .animation({ duration: 320, curve: Curve.EaseInOut })
             }
             .width('100%')
-            .alignItems(HorizontalAlign.Start)
+            .clip(true)
 
             Row()
               .width(this.haloSize())
               .height(this.haloSize())
               .borderRadius(this.haloSize() / 2)
               .backgroundColor($r('app.color.brand_primary'))
-              .opacity(this.demoPhase === 2 || this.demoPhase === 4 ? 0.28 : 0)
+              .opacity(this.isPressedPhase() ? 0.28 : 0)
               .scale({
-                x: this.demoPhase === 2 || this.demoPhase === 4 ? 1.12 : 0.7,
-                y: this.demoPhase === 2 || this.demoPhase === 4 ? 1.12 : 0.7
+                x: this.isPressedPhase() ? 1.12 : 0.7,
+                y: this.isPressedPhase() ? 1.12 : 0.7
               })
-              .position({ x: Math.max(0, this.demoWidth - 71), y: this.haloY() })
+              .position({ x: this.haloX(), y: this.haloY() })
               .animation({ duration: 300, curve: Curve.EaseInOut })
               .hitTestBehavior(HitTestMode.None)
 
@@ -225,11 +370,10 @@ export struct FullAccessGuide {
               .width(28)
               .height(28)
               .draggable(false)
-              .position({ x: Math.max(0, this.demoWidth - 66), y: this.handY() })
-              .opacity(this.demoPhase >= 1 ? 1 : 0)
+              .position({ x: this.handX(), y: this.handY() })
               .scale({
-                x: this.demoPhase === 2 || this.demoPhase === 4 ? 0.92 : 1,
-                y: this.demoPhase === 2 || this.demoPhase === 4 ? 0.92 : 1
+                x: this.isPressedPhase() ? 0.92 : 1,
+                y: this.isPressedPhase() ? 0.92 : 1
               })
               .animation({ duration: 300, curve: Curve.EaseInOut })
               .hitTestBehavior(HitTestMode.None)
@@ -250,30 +394,29 @@ export struct FullAccessGuide {
           top: this.isExpanded() ? 16 : 6,
           bottom: this.isExpanded() ? 16 : 6
         })
-        .backgroundColor($r('app.color.bg_guide_screen'))
+        .linearGradient({
+          angle: 180,
+          colors: [
+            [$r('app.color.bg_guide_screen'), 0],
+            [$r('app.color.bg_guide_screen'), this.screenFadeStart()],
+            [$r('app.color.keyboard_deck_transparent'), 1]
+          ]
+        })
         .borderRadius(this.isExpanded() ? 24 : 16)
         .clip(true)
       }
       .width('100%')
       .height('100%')
       .padding(this.isExpanded() ? 8 : 6)
-      .backgroundColor($r('app.color.bg_surface_elevated'))
+      .linearGradient({
+        angle: 180,
+        colors: [
+          [$r('app.color.bg_surface_elevated'), 0],
+          [$r('app.color.bg_surface_elevated'), this.cardFadeStart()],
+          [$r('app.color.keyboard_deck_transparent'), 1]
+        ]
+      })
       .borderRadius(this.isExpanded() ? 32 : 22)
-
-      if (this.fadeHeight() > 0) {
-        Row()
-          .width('100%')
-          .height(this.fadeHeight())
-          .linearGradient({
-            angle: 180,
-            colors: [
-              [$r('app.color.bg_guide_transparent'), 0],
-              [$r('app.color.bg_guide_bottom'), 1]
-            ]
-          })
-          .borderRadius({ bottomLeft: 32, bottomRight: 32 })
-          .hitTestBehavior(HitTestMode.None)
-      }
     }
     .width('100%')
     .constraintSize({ maxWidth: this.contentMaxWidth() })
@@ -302,13 +445,13 @@ export struct FullAccessGuide {
           this.onClose();
         })
 
-        Text('打开「完整体验模式」开关')
-          .fontSize(this.isExpanded() ? 18 : 16)
-          .lineHeight(this.isExpanded() ? 26 : 24)
+        Text(this.guideTitle())
+          .fontSize(this.isExpanded() ? 17 : 14)
+          .lineHeight(this.isExpanded() ? 26 : 20)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text_primary'))
           .textAlign(TextAlign.Center)
-          .maxLines(1)
+          .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
 
@@ -316,8 +459,10 @@ export struct FullAccessGuide {
           .width(this.isExpanded() ? 40 : 32)
       }
       .width('100%')
-      .constraintSize({ maxWidth: this.contentMaxWidth() })
-      .height(this.isExpanded() ? 52 : 36)
+      .constraintSize({
+        maxWidth: this.contentMaxWidth(),
+        minHeight: this.isExpanded() ? 52 : 36
+      })
       .alignItems(VerticalAlign.Center)
 
       Scroll() {
@@ -325,7 +470,7 @@ export struct FullAccessGuide {
           this.DemoCard()
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: this.isExpanded() ? 16 : 4 })
+        .padding({ left: 0, right: 0, top: this.isExpanded() ? 16 : 4 })
         .alignItems(HorizontalAlign.Center)
       }
       .width('100%')
@@ -376,19 +521,17 @@ export struct FullAccessGuide {
       }
       .width('100%')
       .constraintSize({ maxWidth: this.contentMaxWidth() })
-      .padding({ left: 16, right: 16, bottom: this.isExpanded() ? 16 : 8 })
+      .padding({ left: 0, right: 0, bottom: this.isExpanded() ? 16 : 6 })
     }
     .width('100%')
     .height('100%')
     .alignItems(HorizontalAlign.Center)
-    .linearGradient({
-      angle: 180,
-      colors: [
-        [$r('app.color.bg_guide_top'), 0],
-        [$r('app.color.bg_guide_bottom'), 0.46],
-        [$r('app.color.bg_guide_bottom'), 1]
-      ]
+    .padding({
+      top: this.isExpanded() ? 16 : 8,
+      left: 16,
+      right: 16
     })
+    .backgroundColor($r('app.color.keyboard_deck'))
     .onAreaChange((_oldValue: Area, newValue: Area) => {
       const height = Number(newValue.height);
       if (!Number.isNaN(height) && height > 0 && height !== this.viewportHeight) {
