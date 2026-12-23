@@ -646,6 +646,11 @@ export class ImeController {
     return -1;
   }
 
+  private localEditorCursorPosition(): number {
+    const cached = this.cachedEditorCursorIndex();
+    return cached >= 0 ? cached : 0;
+  }
+
   private resetEditorMirror(): void {
     this.editorMirrorText = '';
     this.editorMirrorValid = false;
@@ -699,10 +704,27 @@ export class ImeController {
   }
 
   private restorableMirrorText(removed: string): string {
-    if (removed.length === 0 || removed.indexOf(EDITOR_MIRROR_UNKNOWN) >= 0) {
+    if (removed.length === 0) {
       return '';
     }
+    if (removed.indexOf(EDITOR_MIRROR_UNKNOWN) >= 0) {
+      let result = '';
+      for (let index = 0; index < removed.length; index++) {
+        const ch = removed.charAt(index);
+        if (ch !== EDITOR_MIRROR_UNKNOWN) {
+          result += ch;
+        }
+      }
+      return result;
+    }
     return removed;
+  }
+
+  private mirrorSelectedText(begin: number, end: number): string {
+    if (!this.editorMirrorValid || begin < 0 || end <= begin || end > this.editorMirrorText.length) {
+      return '';
+    }
+    return this.restorableMirrorText(this.editorMirrorText.slice(begin, end));
   }
 
   private fireHostCall<T>(invoke: () => Promise<T>, label: string): void {
@@ -760,33 +782,6 @@ export class ImeController {
         finish(fallback);
       }
     });
-  }
-
-  private async probeEditorCursorIndex(
-    client: inputMethodEngine.InputClient,
-    generation: number
-  ): Promise<number> {
-    const cached = this.cachedEditorCursorIndex();
-    if (cached >= 0) {
-      return cached;
-    }
-    const index = await this.hostCallWithTimeout<number>(
-      () => client.getTextIndexAtCursor(),
-      -1,
-      'getTextIndexAtCursor'
-    );
-    if (!this.editorSessionActive(generation)) {
-      return -1;
-    }
-    return index >= 0 ? index : -1;
-  }
-
-  private async readEditorCursorIndexAsync(
-    client: inputMethodEngine.InputClient,
-    generation: number
-  ): Promise<number> {
-    const index = await this.probeEditorCursorIndex(client, generation);
-    return index >= 0 ? index : 0;
   }
 
   private queryInputFocus(onResult: (focused: boolean) => void): void {
@@ -1671,7 +1666,7 @@ export class ImeController {
       }
       this.activeDeleteRunText = '';
       this.deleteRunActive = true;
-      this.deleteRunStartCursor = await this.readEditorCursorIndexAsync(client, generation);
+      this.deleteRunStartCursor = this.cachedEditorCursorIndex();
     });
   }
 
@@ -1687,7 +1682,7 @@ export class ImeController {
       this.deleteRunActive = false;
       const start = this.deleteRunStartCursor >= 0
         ? this.deleteRunStartCursor
-        : await this.readEditorCursorIndexAsync(client, generation);
+        : Math.max(0, this.cachedEditorCursorIndex());
       if (!this.editorSessionActive(generation)) {
         return;
       }
@@ -1730,13 +1725,14 @@ export class ImeController {
       return;
     }
     this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
-      const cursor = await this.probeEditorCursorIndex(client, generation);
       if (!this.editorSessionActive(generation)) {
         return;
       }
+      const cached = this.cachedEditorCursorIndex();
+      const cursor = cached >= 0 ? cached : -1;
       if (cursor > 0) {
-        const removed = this.mirrorDeleteText(cursor, cursor, true);
-        this.fireHostCall(() => client.deleteForward(cursor), 'deleteForward');
+        const removed = this.mirrorDeleteText(cursor, CLEAR_AFTER_CURSOR_MAX_CHARS, true);
+        this.fireHostCall(() => client.deleteForward(CLEAR_AFTER_CURSOR_MAX_CHARS), 'deleteForward');
         const restorable = this.restorableMirrorText(removed);
         if (restorable.length > 0) {
           this.rememberDeletedText(restorable, 0);
@@ -1856,10 +1852,10 @@ export class ImeController {
       return;
     }
     this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
-      let cursor = await this.readEditorCursorIndexAsync(client, generation);
       if (!this.editorSessionActive(generation)) {
         return;
       }
+      let cursor = this.localEditorCursorPosition();
       if (entry.kind === 'insert') {
         cursor = this.moveEditorCursorTo(client, entry.position + entry.text.length, cursor);
         this.fireHostCall(() => client.deleteForward(entry.text.length), 'undo deleteForward');
@@ -1894,10 +1890,10 @@ export class ImeController {
       return;
     }
     this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
-      let cursor = await this.readEditorCursorIndexAsync(client, generation);
       if (!this.editorSessionActive(generation)) {
         return;
       }
+      let cursor = this.localEditorCursorPosition();
       if (entry.kind === 'insert') {
         cursor = this.moveEditorCursorTo(client, entry.position, cursor);
         this.fireHostCall(() => client.insertText(entry.text), 'redo insertText');
@@ -1983,6 +1979,10 @@ export class ImeController {
   ): Promise<string> {
     if (end <= begin) {
       return '';
+    }
+    const mirrored = this.mirrorSelectedText(begin, end);
+    if (mirrored.length > 0) {
+      return mirrored;
     }
     try {
       const cursors: number[] = [this.selectionEnd, this.selectionBegin];
@@ -2097,10 +2097,7 @@ export class ImeController {
           return;
         }
       } else {
-        position = await this.readEditorCursorIndexAsync(client, generation);
-        if (!this.editorSessionActive(generation)) {
-          return;
-        }
+        position = this.localEditorCursorPosition();
       }
       if (!this.editorSessionActive(generation)) {
         return;
@@ -2151,13 +2148,10 @@ export class ImeController {
       return;
     }
     this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
-      let position = this.cachedEditorCursorIndex();
-      if (position < 0) {
-        position = await this.readEditorCursorIndexAsync(client, generation);
-      }
       if (!this.editorSessionActive(generation)) {
         return;
       }
+      const position = this.localEditorCursorPosition();
       this.fireHostCall(
         () => client.sendKeyFunction(inputMethodEngine.ENTER_KEY_TYPE_NEWLINE),
         'sendKeyFunction'
@@ -4453,13 +4447,10 @@ export class ImeController {
       return;
     }
     this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
-      let position = this.cachedEditorCursorIndex();
-      if (position < 0) {
-        position = await this.readEditorCursorIndexAsync(client, generation);
-      }
       if (!this.editorSessionActive(generation)) {
         return;
       }
+      const position = this.localEditorCursorPosition();
       this.fireHostCall(() => client.insertText(text), 'insertText');
       this.recordInsertedText(text, position);
     });
@@ -4938,7 +4929,7 @@ export class ImeController {
       }
     }
     let canFallbackToNewPreview = commit.length === 0 && !this.previewActive;
-    let cursor = await this.readEditorCursorIndexAsync(client, generation);
+    let cursor = this.localEditorCursorPosition();
     if (!this.editorSessionActive(generation)) {
       return;
     }
@@ -4993,7 +4984,7 @@ export class ImeController {
       this.previewActive = false;
       this.previewStart = -1;
     }
-    let cursor = await this.readEditorCursorIndexAsync(client, generation);
+    let cursor = this.localEditorCursorPosition();
     if (!this.editorSessionActive(generation)) {
       return;
     }
