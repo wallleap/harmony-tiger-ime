@@ -13,6 +13,7 @@ import {
   normalizeCommentOrder,
   normalizeNormalCommentOrder
 } from '../inputmethod/CommentParts';
+import { navigateBackFromMainApp } from '../inputmethod/MainAppNavigation';
 import { cloneSettings, DEFAULT_SETTINGS, ImeSettings } from '../inputmethod/ImeTypes';
 import { withBooleanSetting, withCommentOrder } from '../inputmethod/SettingsMutations';
 import { SettingsStore } from '../inputmethod/SettingsStore';
@@ -564,7 +565,7 @@ struct CommentSettings {
         title: '候选注释',
         topInset: this.statusBarHeight,
         onBack: () => {
-          this.getUIContext().getRouter().back();
+          navigateBackFromMainApp(this.getUIContext());
         }
       })
     }

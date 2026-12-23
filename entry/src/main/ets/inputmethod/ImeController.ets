@@ -455,6 +455,7 @@ export class ImeController {
   private voiceKeyClipboardReady: boolean = false;
   private altVoiceTimer: number = -1;
   private altDown: boolean = false;
+  private preservePanelOnMainAppLaunch: boolean = false;
 
   private readonly onInputStartCallback = (
     keyboardController: inputMethodEngine.KeyboardController,
@@ -499,7 +500,9 @@ export class ImeController {
       this.previewSupported = false;
     }
     this.applySystemPanelAppearance();
+    this.refreshSecurityMode();
     this.syncSharedState();
+    this.preservePanelOnMainAppLaunch = false;
     if (this.handle > 0) {
       try {
         focusChanged(this.handle);
@@ -568,9 +571,9 @@ export class ImeController {
       const view = this.readSnapshotView();
       this.publishSnapshot(view);
     }
-    if (this.panelView !== this.basePanelView()) {
+    if (!this.preservePanelOnMainAppLaunch && this.panelView !== this.basePanelView()) {
       this.setPanelView(this.basePanelView());
-    } else {
+    } else if (!this.preservePanelOnMainAppLaunch) {
       this.panelReturnView = '';
     }
   }
@@ -2064,6 +2067,11 @@ export class ImeController {
     return this.hasActiveCandidatePanel() ? 'candidate' : 'keyboard';
   }
 
+  returnToBasePanel(): void {
+    this.panelReturnView = '';
+    this.setPanelView(this.basePanelView());
+  }
+
   showSoftKeyboard(): void {
     if (!this.hasPhysicalKeyboard) {
       return;
@@ -2089,6 +2097,10 @@ export class ImeController {
 
   requestFloatingTool(action: string): void {
     if (!this.hasPhysicalKeyboard) {
+      return;
+    }
+    if (action === 'clipboard' && AppStorage.get<boolean>(STORAGE_SECURITY_FULL) !== true) {
+      this.openFullAccessGuide();
       return;
     }
     this.showSoftKeyboard();
@@ -2283,14 +2295,20 @@ export class ImeController {
     return false;
   }
 
-  openMainApp(): void {
+  openMainApp(page: string = 'pages/Settings', section: string = ''): void {
+    this.preservePanelOnMainAppLaunch = this.panelView === 'settings';
     const want: Want = {
       bundleName: bundleManager.getBundleInfoForSelfSync(
         bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).name,
       abilityName: 'EntryAbility',
-      parameters: { openMainPage: true }
+      parameters: {
+        openMainPage: true,
+        openMainPageRoute: page,
+        openMainPageSection: section
+      }
     };
     this.context.startAbility(want).catch((error: Error) => {
+      this.preservePanelOnMainAppLaunch = false;
       hilog.warn(DOMAIN, TAG, 'launch main app failed: %{public}s', errorText(error));
     });
   }
@@ -3322,6 +3340,10 @@ export class ImeController {
   }
 
   private openVoiceKeyEntry(): void {
+    if (AppStorage.get<boolean>(STORAGE_SECURITY_FULL) !== true) {
+      this.openFullAccessGuide();
+      return;
+    }
     if (this.inputClient === null || this.privateInput) {
       this.voiceKeyEntryPending = true;
       return;
@@ -3439,9 +3461,16 @@ export class ImeController {
     if (this.destroyed || this.voicePermissionTimer >= 0) {
       return;
     }
-    if (this.inputClient === null || this.privateInput || this.localTarget !== null ||
-      AppStorage.get<boolean>(STORAGE_SECURITY_FULL) !== true) {
+    if (this.inputClient === null || this.privateInput || this.localTarget !== null) {
       AppStorage.setOrCreate(STORAGE_VOICE_STATE, '当前输入框无法使用语音');
+      return;
+    }
+    if (AppStorage.get<boolean>(STORAGE_SECURITY_FULL) !== true) {
+      AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
+      this.voiceHoldActive = false;
+      this.voicePhysicalTrigger = false;
+      this.voicePreflight = false;
+      this.openFullAccessGuide();
       return;
     }
     this.voiceSequence++;
@@ -3465,6 +3494,14 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
     this.voiceToolbarTrigger = false;
     this.voiceContinuousPending = false;
+    if (AppStorage.get<boolean>(STORAGE_SECURITY_FULL) !== true) {
+      AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
+      this.voiceHoldActive = false;
+      this.voicePhysicalTrigger = false;
+      this.voicePreflight = false;
+      this.openFullAccessGuide();
+      return;
+    }
     if (this.voicePreflight) {
       this.voiceHoldActive = true;
       return;
@@ -3476,11 +3513,6 @@ export class ImeController {
     if (this.voice !== null || this.inputClient === null || this.privateInput ||
       this.localTarget !== null) {
       AppStorage.setOrCreate(STORAGE_VOICE_STATE, '当前输入框无法使用语音');
-      return;
-    }
-    if (AppStorage.get<boolean>(STORAGE_SECURITY_FULL) !== true) {
-      AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
-      this.openFullAccessGuide();
       return;
     }
     this.voiceHoldActive = true;

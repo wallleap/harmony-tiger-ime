@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { SETTINGS_HEADER_CONTENT_TOP_INSET, SettingsImmersiveHeader, SettingsNumberRow, SettingsSwitchRow } from '../components/SettingsComponents';
+import { navigateBackFromMainApp } from '../inputmethod/MainAppNavigation';
 import { cloneSettings, DEFAULT_SETTINGS, ImeSettings } from '../inputmethod/ImeTypes';
 import { findScheme } from '../inputmethod/SchemeCatalog';
 import { withBooleanSetting, withNumberSetting } from '../inputmethod/SettingsMutations';
@@ -326,7 +327,7 @@ struct PreferenceSettings {
         title: this.title(),
         topInset: this.statusBarHeight,
         onBack: () => {
-          this.getUIContext().getRouter().back();
+          navigateBackFromMainApp(this.getUIContext());
         }
       })
     }

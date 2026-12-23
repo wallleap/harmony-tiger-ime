@@ -3,6 +3,7 @@ import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { LineIcon } from '../components/SettingsComponents';
 import { redirectToOnboardingIfNeeded } from '../inputmethod/ImeSetup';
+import { navigateBackFromMainApp } from '../inputmethod/MainAppNavigation';
 import { ModelManager } from '../inputmethod/ModelManager';
 import { findScheme, normalizeSchemeId } from '../inputmethod/SchemeCatalog';
 import { SettingsStore } from '../inputmethod/SettingsStore';
@@ -456,7 +457,7 @@ struct ModelSettings {
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .accessibilityText('返回')
       .onClick(() => {
-        this.getUIContext().getRouter().back();
+        navigateBackFromMainApp(this.getUIContext());
       })
 
       Text('模型管理')

@@ -1,5 +1,6 @@
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
+import router from '@ohos.router';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { checkImeSetup } from '../inputmethod/ImeSetup';
 import { requestClipboardPermissionWithGuide } from '../inputmethod/ClipboardPermission';
@@ -12,6 +13,10 @@ import { requestMicrophonePermissionWithGuide } from '../inputmethod/VoicePermis
 import { ensureAllBuiltInSchemeResources } from '../inputmethod/SchemeResources';
 import { resolveStorageRoot } from '../inputmethod/SharedStorage';
 
+interface MainPageRouteParams {
+  section?: string;
+}
+
 export default class EntryAbility extends UIAbility {
   private voicePermissionRequestPending: boolean = false;
   private voicePermissionRequesting: boolean = false;
@@ -19,10 +24,15 @@ export default class EntryAbility extends UIAbility {
   private clipboardPermissionRequesting: boolean = false;
   private windowStage: window.WindowStage | undefined = undefined;
   private schemeResourcesPromise: Promise<void> | undefined = undefined;
+  private entryPageLoaded: boolean = false;
+  private pendingOpenMainPage: boolean = false;
+  private pendingMainRoute: string = '';
+  private pendingMainSection: string = '';
 
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     this.prepareSchemeResources();
     startPermissionStateMonitoring();
+    this.captureOpenMainPage(want);
     this.voicePermissionRequestPending = want.parameters?.voiceMicrophoneRequest === true;
     this.clipboardPermissionRequestPending = want.parameters?.clipboardPermissionRequest === true;
   }
@@ -54,7 +64,8 @@ export default class EntryAbility extends UIAbility {
 
   onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     if (want.parameters?.openMainPage === true) {
-      this.openMainPage();
+      this.captureOpenMainPage(want);
+      this.flushPendingMainPage(false);
     }
     if (want.parameters?.voiceMicrophoneRequest === true) {
       this.voicePermissionRequestPending = false;
@@ -66,14 +77,53 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
-  private openMainPage(): void {
-    if (this.windowStage === undefined) {
+  private captureOpenMainPage(want: Want): void {
+    if (want.parameters?.openMainPage !== true) {
       return;
     }
+    const route = want.parameters?.openMainPageRoute;
+    const section = want.parameters?.openMainPageSection;
+    this.pendingOpenMainPage = true;
+    this.pendingMainRoute = typeof route === 'string' && route.length > 0 ? route : 'pages/Settings';
+    this.pendingMainSection = typeof section === 'string' ? section : '';
+  }
+
+  private flushPendingMainPage(fromEntryPage: boolean): void {
+    if (!this.pendingOpenMainPage || this.windowStage === undefined || !this.entryPageLoaded) {
+      return;
+    }
+    const route = this.pendingMainRoute;
+    const section = this.pendingMainSection;
+    this.pendingOpenMainPage = false;
+    this.pendingMainRoute = '';
+    this.pendingMainSection = '';
+    this.openMainPage(route, section, fromEntryPage);
+  }
+
+  private openMainPage(route: string = 'pages/Settings', section: string = '',
+    fromEntryPage: boolean = false): void {
+    if (this.windowStage === undefined) {
+      this.pendingOpenMainPage = true;
+      this.pendingMainRoute = route;
+      this.pendingMainSection = section;
+      return;
+    }
+    const target = route.length > 0 ? route : 'pages/Settings';
     try {
-      const router = this.windowStage.getMainWindowSync().getUIContext().getRouter();
-      router.clear();
-      router.replaceUrl({ url: 'pages/Settings' }).catch(() => {
+      const pageRouter = this.windowStage.getMainWindowSync().getUIContext().getRouter();
+      const params: MainPageRouteParams | undefined = section.length > 0 ? { section: section } : undefined;
+      const targetOptions: router.RouterOptions =
+        params === undefined ? { url: target } : { url: target, params: params };
+      if (fromEntryPage) {
+        if (target !== 'pages/Settings') {
+          pageRouter.replaceUrl(targetOptions).catch(() => {
+            // Keep the current page when the target page is unavailable.
+          });
+        }
+        return;
+      }
+      pageRouter.clear();
+      pageRouter.replaceUrl(targetOptions).catch(() => {
         // Keep the current page when the router is temporarily unavailable.
       });
     } catch (_error) {
@@ -131,15 +181,32 @@ export default class EntryAbility extends UIAbility {
 
   private async loadEntryPage(windowStage: window.WindowStage): Promise<void> {
     let page = 'pages/Onboarding';
+    let setupReady = false;
     try {
       const state = await checkImeSetup(this.context.abilityInfo.bundleName);
       if (state.ready) {
         page = 'pages/Settings';
+        setupReady = true;
       }
     } catch (_error) {
       // Fall back to the onboarding guide if the system state cannot be read.
     }
-    windowStage.loadContent(page);
+    try {
+      await windowStage.loadContent(page);
+      if (setupReady) {
+        await this.waitForEntryPageReady(windowStage);
+      }
+      this.entryPageLoaded = true;
+      if (setupReady) {
+        this.flushPendingMainPage(true);
+      } else {
+        this.pendingOpenMainPage = false;
+        this.pendingMainRoute = '';
+        this.pendingMainSection = '';
+      }
+    } catch (_error) {
+      // Keep the current page when the entry content cannot be loaded.
+    }
     if (this.voicePermissionRequestPending) {
       this.voicePermissionRequestPending = false;
       this.requestVoiceMicrophonePermission();
@@ -147,6 +214,22 @@ export default class EntryAbility extends UIAbility {
     if (this.clipboardPermissionRequestPending) {
       this.clipboardPermissionRequestPending = false;
       this.requestClipboardPermission();
+    }
+  }
+
+  private async waitForEntryPageReady(windowStage: window.WindowStage): Promise<void> {
+    const router = windowStage.getMainWindowSync().getUIContext().getRouter();
+    for (let attempt = 0; attempt < 100; attempt++) {
+      try {
+        if (router.getState().index > 0) {
+          return;
+        }
+      } catch (_error) {
+        // The router is not ready until the first page is created.
+      }
+      await new Promise<void>((resolve) => {
+        setTimeout(() => resolve(), 16);
+      });
     }
   }
 

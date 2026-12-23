@@ -250,6 +250,11 @@ interface SettingsEntry {
   icon: Resource;
 }
 
+interface MainAppEntryTarget {
+  page: string;
+  section: string;
+}
+
 interface CommentOption {
   id: string;
   label: string;
@@ -1994,6 +1999,19 @@ struct ImePanel {
 
   onPanelViewChanged(): void {
     this.nineKeyQuickSymbolsVisible = false;
+    if (this.panelView === 'fullAccessGuide') {
+      if (this.phraseEditorVisible || this.phraseEditorField.length > 0) {
+        this.resetPhraseEditor();
+      }
+      this.clipboardPanelVisible = false;
+      this.clipboardMenuVisible = false;
+      this.confirmClearClipboard = false;
+      this.phraseManageVisible = false;
+      this.emojiPanelVisible = false;
+      this.emojiFromFloatingToolbar = false;
+      this.clipboardFromFloatingToolbar = false;
+      this.settingsToolReturn = false;
+    }
     const leavingToolbarCustomization = this.previousPanelView === 'settingsToolbar' &&
       this.panelView !== 'settingsToolbar';
     const returningToSettings = this.panelView === 'settings' &&
@@ -2082,13 +2100,13 @@ struct ImePanel {
   onFloatingToolRequestChanged(): void {
     const action = this.floatingToolRequest.action;
     if (action === 'symbols') {
-      this.enterSymbolPanel();
+      this.openEntry('symbols');
     } else if (action === 'numbers') {
-      this.enterNumberKeyboard();
+      this.openEntry('numbers');
     } else if (action === 'emoji') {
-      this.openEmojiPanel(true);
+      this.openEntry('emoji', true);
     } else if (action === 'clipboard') {
-      this.openClipboardPanel(0, true);
+      this.openEntry('clipboard', true);
     }
   }
 
@@ -2647,43 +2665,7 @@ struct ImePanel {
   }
 
   private runKeyboardShortcut(id: string): void {
-    switch (id) {
-      case 'clipboard':
-        this.openClipboardPanel();
-        break;
-      case 'emoji':
-        this.openEmojiPanel();
-        break;
-      case 'phrases':
-        this.openClipboardPanel(1);
-        break;
-      case 'symbols':
-        this.enterSymbolPanel();
-        break;
-      case 'voice':
-        this.voiceGestureAction = VOICE_ACTION_NONE;
-        this.controller()?.startVoiceContinuous();
-        break;
-      case 'annotation':
-        this.openPanel('settingsComments');
-        break;
-      case 'model':
-      case 'learning':
-        this.openPanel(id);
-        break;
-      case 'skin':
-        this.showToast('皮肤功能开发中');
-        break;
-      case 'traditional':
-        this.showToast('繁体输入功能开发中');
-        break;
-      case 'feedback':
-        this.showToast('音效振动功能开发中');
-        break;
-      case 'keyboardLayout':
-        this.openPanel('settingsLayout');
-        break;
-    }
+    this.openEntry(id);
   }
 
   private openEmojiPanel(fromFloatingToolbar: boolean = false): void {
@@ -3649,19 +3631,103 @@ struct ImePanel {
   }
 
   private openSettingsEntry(id: string): void {
-    if (id === 'emoji') {
-      this.openEmojiPanel();
+    this.openEntry(id);
+  }
+
+  private mainAppEntryTarget(entryId: string): MainAppEntryTarget | null {
+    switch (entryId) {
+      case 'settingsScheme':
+        return { page: 'pages/SchemeSettings', section: '' };
+      case 'settingsComments':
+        return { page: 'pages/CommentSettings', section: '' };
+      case 'settingsCandidate':
+        return { page: 'pages/PreferenceSettings', section: 'candidate' };
+      case 'settingsBehavior':
+        return { page: 'pages/PreferenceSettings', section: 'behavior' };
+      case 'settingsKeys':
+        return { page: 'pages/PreferenceSettings', section: 'keys' };
+      case 'settingsSentence':
+        return { page: 'pages/PreferenceSettings', section: 'sentence' };
+      case 'settingsVoice':
+        return { page: 'pages/VoiceSettings', section: '' };
+      case 'phrases':
+        return { page: 'pages/PhrasesSettings', section: '' };
+      case 'model':
+        return { page: 'pages/ModelSettings', section: '' };
+      case 'learning':
+        return { page: 'pages/LearningSettings', section: '' };
+      default:
+        return null;
+    }
+  }
+
+  private openEntry(id: string, fromFloatingToolbar: boolean = false): void {
+    let entryId = id;
+    if (entryId === 'annotation') {
+      entryId = 'settingsComments';
+    } else if (entryId === 'keyboardLayout') {
+      entryId = 'settingsLayout';
+    }
+    if (entryId === 'clipboard') {
+      if (!this.securityFull) {
+        this.controller()?.openFullAccessGuide();
+        return;
+      }
+      this.openClipboardPanel(0, fromFloatingToolbar);
       return;
     }
-    if (id === 'clipboard') {
-      this.openClipboardPanel(0);
+    if (entryId === 'voice') {
+      if (!this.securityFull) {
+        this.controller()?.openFullAccessGuide();
+        return;
+      }
+      this.voiceGestureAction = VOICE_ACTION_NONE;
+      this.controller()?.startVoiceContinuous();
       return;
     }
-    if (id === 'phrases') {
-      this.openClipboardPanel(1);
+    const mainTarget = this.mainAppEntryTarget(entryId);
+    if (mainTarget !== null && !this.securityFull) {
+      this.controller()?.openMainApp(mainTarget.page, mainTarget.section);
       return;
     }
-    this.openPanel(id);
+    switch (entryId) {
+      case 'emoji':
+        this.openEmojiPanel(fromFloatingToolbar);
+        break;
+      case 'phrases':
+        this.openClipboardPanel(1, fromFloatingToolbar);
+        break;
+      case 'symbols':
+        this.enterSymbolPanel();
+        break;
+      case 'numbers':
+        this.enterNumberKeyboard();
+        break;
+      case 'skin':
+        this.showToast('皮肤功能开发中');
+        break;
+      case 'traditional':
+        this.showToast('繁体输入功能开发中');
+        break;
+      case 'feedback':
+        this.showToast('音效振动功能开发中');
+        break;
+      case 'settingsToolbar':
+        this.openToolbarCustomization();
+        break;
+      case 'settingsScheme':
+      case 'settingsComments':
+      case 'settingsCandidate':
+      case 'settingsBehavior':
+      case 'settingsKeys':
+      case 'settingsLayout':
+      case 'settingsVoice':
+      case 'settingsSentence':
+      case 'model':
+      case 'learning':
+        this.openPanel(entryId);
+        break;
+    }
   }
 
   private commentOptionLabel(id: string): string {
@@ -9151,7 +9217,7 @@ struct ImePanel {
     .accessibilityText(this.keyboardLayout === layout ? `${label}，已选中` : label)
     .onClick(() => {
       this.controller()?.setKeyboardLayout(layout);
-      this.goBack();
+      this.controller()?.returnToBasePanel();
     })
   }
 

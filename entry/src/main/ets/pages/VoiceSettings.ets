@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { SETTINGS_HEADER_CONTENT_TOP_INSET, SettingsImmersiveHeader, SettingsSwitchRow } from '../components/SettingsComponents';
+import { navigateBackFromMainApp } from '../inputmethod/MainAppNavigation';
 import {
   notifyPermissionStateChanged,
   STORAGE_PERMISSION_REVISION
@@ -508,7 +509,7 @@ struct VoiceSettings {
         title: '语音输入',
         topInset: this.statusBarHeight,
         onBack: () => {
-          this.getUIContext().getRouter().back();
+          navigateBackFromMainApp(this.getUIContext());
         }
       })
     }

@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { SchemeGrid } from '../components/SchemeGrid';
 import { redirectToOnboardingIfNeeded } from '../inputmethod/ImeSetup';
+import { navigateBackFromMainApp } from '../inputmethod/MainAppNavigation';
 import {
   DEFAULT_SCHEME_ID,
   ImeScheme,
@@ -191,7 +192,7 @@ struct SchemeSettings {
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .accessibilityText('返回')
       .onClick(() => {
-        this.getUIContext().getRouter().back();
+        navigateBackFromMainApp(this.getUIContext());
       })
 
       Text('输入方案')

@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { SETTINGS_HEADER_CONTENT_TOP_INSET, SettingsImmersiveHeader, SettingsSwitchRow } from '../components/SettingsComponents';
 import { cloneSettings, DEFAULT_SETTINGS, ImeSettings } from '../inputmethod/ImeTypes';
+import { navigateBackFromMainApp } from '../inputmethod/MainAppNavigation';
 import {
   countLearningEntries,
   LearningCommand,
@@ -311,7 +312,7 @@ struct LearningSettings {
         title: '学习管理',
         topInset: this.statusBarHeight,
         onBack: () => {
-          this.getUIContext().getRouter().back();
+          navigateBackFromMainApp(this.getUIContext());
         }
       })
     }

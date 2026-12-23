@@ -6,6 +6,7 @@ import {
   SettingsImmersiveHeader
 } from '../components/SettingsComponents';
 import { ClipboardStore } from '../inputmethod/ClipboardStore';
+import { navigateBackFromMainApp } from '../inputmethod/MainAppNavigation';
 import { clonePhraseItems, PHRASE_LIMIT, PhraseItemView } from '../inputmethod/ImeTypes';
 import { configDirectory, migrateLegacyStorage, resolveStorageRoot } from '../inputmethod/SharedStorage';
 
@@ -420,7 +421,7 @@ struct PhrasesSettings {
         title: '常用语',
         topInset: this.statusBarHeight,
         onBack: () => {
-          this.getUIContext().getRouter().back();
+          navigateBackFromMainApp(this.getUIContext());
         }
       })
     }
