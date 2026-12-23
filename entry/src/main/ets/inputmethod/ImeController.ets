@@ -6,6 +6,7 @@ import { display } from '@kit.ArkUI';
 import { BusinessError, deviceInfo, pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { Action as InputAction, inputDevice, KeyCode, KeyEvent as InputKeyEvent } from '@kit.InputKit';
+import { resourceManager } from '@kit.LocalizationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { bundleManager, Want } from '@kit.AbilityKit';
 import {
@@ -197,6 +198,7 @@ function elapsedMicros(startNanos: number): number {
 export const STORAGE_INPUT_SESSION = 'imeInputSession';
 export const STORAGE_VOICE_CONTINUOUS = 'imeVoiceContinuous';
 export const STORAGE_KEYBOARD_IMMERSIVE = 'imeKeyboardImmersive';
+export const STORAGE_KEYBOARD_DARK = 'imeKeyboardDark';
 export const EMPTY_KEYBOARD_INSETS: KeyboardPanelInsets = { extended: false, left: 0, right: 0, bottom: 0 };
 export const STORAGE_KEYBOARD_INSETS = 'imeKeyboardPanelInsets';
 const PORTRAIT_SOFT_KEYBOARD_HEIGHT = 278;
@@ -1141,6 +1143,7 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_SCHEME_NAME, schemeName(this.settings.schemeId));
     AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, EMPTY_KEYBOARD_INSETS);
     AppStorage.setOrCreate(STORAGE_KEYBOARD_IMMERSIVE, false);
+    AppStorage.setOrCreate(STORAGE_KEYBOARD_DARK, false);
     AppStorage.setOrCreate(STORAGE_SOFT_SHIFT, false);
     AppStorage.setOrCreate(STORAGE_SHIFT_LOCKED, false);
     AppStorage.setOrCreate(STORAGE_PRIVATE_INPUT, false);
@@ -2508,6 +2511,7 @@ export class ImeController {
 
   updateKeyboardColorMode(dark: boolean): void {
     this.darkKeyboard = dark;
+    this.publishKeyboardImmersive();
     this.applySystemPanelAppearance();
   }
 
@@ -5413,22 +5417,33 @@ export class ImeController {
       mode === inputMethodEngine.ImmersiveMode.DARK_IMMERSIVE;
   }
 
-  private publishKeyboardImmersive(): void {
-    AppStorage.setOrCreate(STORAGE_KEYBOARD_IMMERSIVE, this.keyboardImmersiveActive());
+  keyboardDarkActive(): boolean {
+    const mode = this.resolveImmersiveMode();
+    if (mode === inputMethodEngine.ImmersiveMode.DARK_IMMERSIVE) {
+      return true;
+    }
+    if (mode === inputMethodEngine.ImmersiveMode.LIGHT_IMMERSIVE) {
+      return false;
+    }
+    return this.darkKeyboard;
   }
 
-  private applySystemPanelAppearance(screenHeight: number = 0): void {
+  private publishKeyboardImmersive(): void {
+    AppStorage.setOrCreate(STORAGE_KEYBOARD_IMMERSIVE, this.keyboardImmersiveActive());
+    AppStorage.setOrCreate(STORAGE_KEYBOARD_DARK, this.keyboardDarkActive());
+  }
+
+  private resolveColor(resId: number, dark: boolean): number {
+    const manager = this.context.resourceManager;
+    const config = manager.getOverrideConfiguration();
+    config.colorMode = dark ? resourceManager.ColorMode.DARK : resourceManager.ColorMode.LIGHT;
+    return manager.getOverrideResourceManager(config).getColorSync(resId);
+  }
+
+  private applySystemPanelAppearance(): void {
     const panel = this.panel;
     if (panel === null || !this.panelSized || this.panelFlag !== inputMethodEngine.PanelFlag.FLG_FIXED) {
       return;
-    }
-    let effectiveScreenHeight = screenHeight;
-    if (effectiveScreenHeight <= 0) {
-      try {
-        effectiveScreenHeight = display.getDefaultDisplaySync().height;
-      } catch (_error) {
-        effectiveScreenHeight = 0;
-      }
     }
     this.publishKeyboardImmersive();
     const mode = this.resolveImmersiveMode();
@@ -5439,9 +5454,11 @@ export class ImeController {
     }
     if (deviceInfo.sdkApiVersion >= 20) {
       try {
-        const gradientHeight = mode === inputMethodEngine.ImmersiveMode.NONE_IMMERSIVE || effectiveScreenHeight <= 0
+        const screen = display.getDefaultDisplaySync();
+        const shortEdge = Math.min(screen.width, screen.height);
+        const gradientHeight = mode === inputMethodEngine.ImmersiveMode.NONE_IMMERSIVE || shortEdge <= 0
           ? 0
-          : Math.floor(effectiveScreenHeight * IMMERSIVE_GRADIENT_SCREEN_RATIO);
+          : Math.floor(shortEdge * IMMERSIVE_GRADIENT_SCREEN_RATIO);
         panel.setImmersiveEffect({
           gradientHeight: gradientHeight,
           gradientMode: gradientHeight > 0
@@ -5454,8 +5471,7 @@ export class ImeController {
     }
     if (deviceInfo.sdkApiVersion >= 22) {
       try {
-        const resources = this.context.resourceManager;
-        const fill = resources.getColorSync($r('app.color.text_secondary').id);
+        const fill = this.resolveColor($r('app.color.text_secondary').id, this.keyboardDarkActive());
         // The second argument styles the system function key's pressed state.
         panel.setSystemPanelButtonColor(
           `#${(fill & 0xFFFFFF).toString(16).padStart(6, '0')}`,
@@ -5536,7 +5552,7 @@ export class ImeController {
           bottom: insets.bottom / density
         };
         AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, keyboardInsets);
-        this.applySystemPanelAppearance(landscape ? short : long);
+        this.applySystemPanelAppearance();
         return;
       } catch (error) {
         hilog.warn(DOMAIN, TAG, 'extend keyboard panel failed: %{public}s', errorText(error as Error));
@@ -5555,7 +5571,7 @@ export class ImeController {
       throw error as Error;
     }
     this.panelSized = true;
-    this.applySystemPanelAppearance(screen.height);
+    this.applySystemPanelAppearance();
   }
 
   private async showPcCandidatePanel(): Promise<void> {

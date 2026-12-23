@@ -1,13 +1,15 @@
 import { drawing } from '@kit.ArkGraphics2D';
 import { mediaquery } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { resourceManager } from '@kit.LocalizationKit';
 import { vibrator } from '@kit.SensorServiceKit';
 import { preferences } from '@kit.ArkData';
 import { FullAccessGuide } from '../components/FullAccessGuide';
 import { SchemeGrid } from '../components/SchemeGrid';
 import {
   EMPTY_KEYBOARD_INSETS, getImeController, ImeController, KeyboardPanelInsets, LocalTextTarget,
-  STORAGE_INPUT_SESSION, STORAGE_KEYBOARD_IMMERSIVE, STORAGE_KEYBOARD_INSETS, STORAGE_VOICE_CONTINUOUS
+  STORAGE_INPUT_SESSION, STORAGE_KEYBOARD_DARK, STORAGE_KEYBOARD_IMMERSIVE, STORAGE_KEYBOARD_INSETS,
+  STORAGE_VOICE_CONTINUOUS
 } from '../inputmethod/ImeController';
 import { SYMBOL_PANEL_CATEGORIES, SymbolPanelCategory } from '../inputmethod/SymbolPanelData';
 import { EMOJI_CATEGORIES, EMOJI_HISTORY_LIMIT, EmojiCategory, KAOMOJI_CATEGORIES } from '../inputmethod/EmojiPanelData';
@@ -355,7 +357,9 @@ struct KeyboardIcon {
     try {
       const manager = this.getUIContext().getHostContext()?.resourceManager;
       if (manager !== undefined) {
-        value = manager.getColorSync(this.tint.id);
+        const config = manager.getOverrideConfiguration();
+        config.colorMode = darkMode ? resourceManager.ColorMode.DARK : resourceManager.ColorMode.LIGHT;
+        value = manager.getOverrideResourceManager(config).getColorSync(this.tint.id);
       }
     } catch (_error) {
       // Use a readable icon color if resource lookup is unavailable.
@@ -1047,13 +1051,32 @@ struct CandidateItemRow {
   @Prop annotation: string = '';
   @Prop selected: boolean = false;
   @Prop inKeyboard: boolean = false;
+  @Consume('keyboardDarkMode') darkMode: boolean;
   onTap: () => void = () => {};
 
-  private textColor(secondary: boolean): Resource {
-    if (this.inKeyboard && this.selected) {
-      return $r('app.color.text_inverse');
+  private color(color: Resource): ResourceColor {
+    try {
+      const manager = this.getUIContext().getHostContext()?.resourceManager;
+      if (manager !== undefined) {
+        const config = manager.getOverrideConfiguration();
+        config.colorMode = this.darkMode
+          ? resourceManager.ColorMode.DARK
+          : resourceManager.ColorMode.LIGHT;
+        return manager.getOverrideResourceManager(config).getColorSync(color.id);
+      }
+    } catch (_error) {
+      // Fall back to the resource reference when lookup is unavailable.
     }
-    return secondary ? $r('app.color.text_secondary') : $r('app.color.text_primary');
+    return color;
+  }
+
+  private textColor(secondary: boolean): ResourceColor {
+    if (this.inKeyboard && this.selected) {
+      return this.color($r('app.color.text_inverse'));
+    }
+    return secondary
+      ? this.color($r('app.color.text_secondary'))
+      : this.color($r('app.color.text_primary'));
   }
 
   private maxTextLines(): number {
@@ -1261,6 +1284,12 @@ class CandidateListDataSource implements IDataSource {
       this.listeners[index].onDataReloaded();
     }
   }
+
+  reload(): void {
+    for (let index = 0; index < this.listeners.length; index++) {
+      this.listeners[index].onDataReloaded();
+    }
+  }
 }
 
 @Entry
@@ -1287,6 +1316,7 @@ struct ImePanel {
   @StorageLink(STORAGE_ENTER_ACTION_LABEL) enterActionLabel: string = '';
   @StorageLink(STORAGE_KEYBOARD_INSETS) keyboardInsets: KeyboardPanelInsets = EMPTY_KEYBOARD_INSETS;
   @StorageLink(STORAGE_KEYBOARD_IMMERSIVE) keyboardImmersive: boolean = false;
+  @StorageLink(STORAGE_KEYBOARD_DARK) @Watch('onKeyboardDarkChanged') keyboardDark: boolean = false;
   @StorageLink(STORAGE_CLIPBOARD_ITEMS) @Watch('onClipboardItemsChanged') clipboardItems: ClipboardItemView[] = [];
   @StorageLink(STORAGE_PHRASE_ITEMS) @Watch('onPhraseItemsChanged') phraseItems: PhraseItemView[] = [];
   @StorageLink(STORAGE_CLIPBOARD_PERMISSION_GRANTED) @Watch('onClipboardPermissionChanged')
@@ -1389,7 +1419,7 @@ struct ImePanel {
   @State swipeFeedbackText: string = '';
   @State swipeFeedbackArrowLit: boolean = true;
   @Provide('keyboardGestureBubble') gestureBubble: KeyGestureBubble | null = null;
-  @Provide('keyboardDarkMode') darkSkin: boolean = false;
+  @Provide('keyboardDarkMode') keyboardDarkMode: boolean = false;
   @Provide('keyboardKeyContentHidden') keyContentHidden: boolean = false;
   private readonly candidateScroller: Scroller = new Scroller();
   private readonly candidateListSource: CandidateListDataSource = new CandidateListDataSource();
@@ -1434,9 +1464,38 @@ struct ImePanel {
   private skinFiles: Set<string> = new Set<string>();
   private darkModeListener?: mediaquery.MediaQueryListener;
   private readonly onDarkModeChanged = (result: mediaquery.MediaQueryResult): void => {
-    this.darkSkin = result.matches;
-    this.controller()?.updateKeyboardColorMode(this.darkSkin);
+    this.applySystemDarkMode(result.matches);
   };
+
+  onKeyboardDarkChanged(): void {
+    this.keyboardDarkMode = this.keyboardDark;
+    this.applyResourceColorMode(this.keyboardDarkMode);
+    this.candidateListSource.reload();
+  }
+
+  private applyResourceColorMode(dark: boolean): void {
+    try {
+      const manager = this.getUIContext().getHostContext()?.resourceManager;
+      if (manager !== undefined) {
+        const config = manager.getOverrideConfiguration();
+        config.colorMode = dark ? resourceManager.ColorMode.DARK : resourceManager.ColorMode.LIGHT;
+        manager.updateOverrideConfiguration(config);
+      }
+    } catch (error) {
+      hilog.warn(0x0001, 'TigerPanel', 'update resource color mode failed: %{public}s',
+        (error as Error).message);
+    }
+  }
+
+  private applySystemDarkMode(dark: boolean): void {
+    this.keyboardDarkMode = dark;
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.updateKeyboardColorMode(dark);
+      this.keyboardDarkMode = controller.keyboardDarkActive();
+    }
+    this.applyResourceColorMode(this.keyboardDarkMode);
+  }
 
   aboutToAppear(): void {
     this.previousPanelView = this.panelView;
@@ -1444,8 +1503,7 @@ struct ImePanel {
     this.refreshPhraseCandidates();
     this.presentClipboardCandidateIfNeeded();
     const listener = this.getUIContext().getMediaQuery().matchMediaSync('(dark-mode: true)');
-    this.darkSkin = listener.matches;
-    this.controller()?.updateKeyboardColorMode(this.darkSkin);
+    this.applySystemDarkMode(listener.matches);
     listener.on('change', this.onDarkModeChanged);
     this.darkModeListener = listener;
     if (this.voiceState === 'recording') {
@@ -2129,13 +2187,29 @@ struct ImePanel {
   }
 
   private skinPath(asset: string): string {
-    const name = `${this.darkSkin ? 'dark' : 'base'}_${asset}.png`;
+    const name = `${this.keyboardDarkMode ? 'dark' : 'base'}_${asset}.png`;
     return this.skinFiles.has(name) ? `${SKIN_DIRECTORY}/${name}` : '';
   }
 
   private keyboardBackground(): Resource | undefined {
     const path = this.skinPath('background');
     return path.length > 0 ? $rawfile(path) : undefined;
+  }
+
+  private keyboardColor(color: Resource): ResourceColor {
+    try {
+      const manager = this.getUIContext().getHostContext()?.resourceManager;
+      if (manager !== undefined) {
+        const config = manager.getOverrideConfiguration();
+        config.colorMode = this.keyboardDarkMode
+          ? resourceManager.ColorMode.DARK
+          : resourceManager.ColorMode.LIGHT;
+        return manager.getOverrideResourceManager(config).getColorSync(color.id);
+      }
+    } catch (_error) {
+      // Fall back to the resource reference when lookup is unavailable.
+    }
+    return color;
   }
 
   private controller(): ImeController | null {
@@ -2246,17 +2320,17 @@ struct ImePanel {
       Text(this.compositionBeforeCursor())
         .fontSize(12)
         .lineHeight(COMPOSITION_ROW_HEIGHT)
-        .fontColor($r('app.color.brand_primary'))
+        .fontColor(this.keyboardColor($r('app.color.brand_primary')))
         .maxLines(1)
       Text('')
         .width(1.5)
         .height(13)
-        .backgroundColor($r('app.color.brand_primary'))
+        .backgroundColor(this.keyboardColor($r('app.color.brand_primary')))
         .margin({ left: 1, right: 1 })
       Text(this.compositionAfterCursor())
         .fontSize(12)
         .lineHeight(COMPOSITION_ROW_HEIGHT)
-        .fontColor($r('app.color.brand_primary'))
+        .fontColor(this.keyboardColor($r('app.color.brand_primary')))
         .maxLines(1)
     }
     .width('100%')
@@ -4931,37 +5005,43 @@ struct ImePanel {
   }
 
   build() {
-    Column() {
-      if (!this.ready) {
-        if (this.initError.length > 0) {
-          this.InitializationErrorView()
+    WithTheme({ colorMode: this.keyboardDarkMode ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
+      Column() {
+        if (!this.ready) {
+          if (this.initError.length > 0) {
+            this.InitializationErrorView()
+          } else {
+            this.LoadingView()
+          }
+        } else if (this.panelView === 'fullAccessGuide') {
+          this.FullAccessGuideView()
+        } else if (this.voiceKeyGuideVisible) {
+          this.VoiceKeyGuideView()
+        } else if (this.voiceKeyEditing) {
+          this.VoiceKeyEntryView()
+        } else if (this.voiceHotwordsEditing) {
+          this.VoiceHotwordsEntryView()
+        } else if (this.isManagementView()) {
+          this.ManagementView()
+        } else if (this.isCandidateWindowActive()) {
+          this.CandidateWindow()
         } else {
-          this.LoadingView()
+          this.SoftKeyboard()
         }
-      } else if (this.panelView === 'fullAccessGuide') {
-        this.FullAccessGuideView()
-      } else if (this.voiceKeyGuideVisible) {
-        this.VoiceKeyGuideView()
-      } else if (this.voiceKeyEditing) {
-        this.VoiceKeyEntryView()
-      } else if (this.voiceHotwordsEditing) {
-        this.VoiceHotwordsEntryView()
-      } else if (this.isManagementView()) {
-        this.ManagementView()
-      } else if (this.isCandidateWindowActive()) {
-        this.CandidateWindow()
-      } else {
-        this.SoftKeyboard()
       }
+      .width('100%')
+      .height('100%')
+      .padding(this.isCandidateWindowActive()
+        ? 0
+        : {
+            left: this.keyboardInsets.left,
+            right: this.keyboardInsets.right,
+            bottom: this.keyboardInsets.bottom
+          })
+      .backgroundColor(this.isCandidateWindowActive()
+        ? Color.Transparent
+        : (this.isManagementView() ? $r('app.color.bg_canvas') : this.keyboardDeckColor()))
     }
-    .width('100%')
-    .height('100%')
-    .padding(this.isCandidateWindowActive()
-      ? 0
-      : { left: this.keyboardInsets.left, right: this.keyboardInsets.right, bottom: this.keyboardInsets.bottom })
-    .backgroundColor(this.isCandidateWindowActive()
-      ? Color.Transparent
-      : (this.isManagementView() ? $r('app.color.bg_canvas') : this.keyboardDeckColor()))
   }
 
   @Builder
@@ -6803,18 +6883,18 @@ struct ImePanel {
         Text('剪贴板')
           .fontSize('10vp')
           .lineHeight(14)
-          .fontColor($r('app.color.text_secondary'))
+          .fontColor(this.keyboardColor($r('app.color.text_secondary')))
         Text(this.clipboardCandidateText())
           .fontSize('16vp')
           .lineHeight(22)
-          .fontColor($r('app.color.text_primary'))
+          .fontColor(this.keyboardColor($r('app.color.text_primary')))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
         Text('粘贴')
           .fontSize('12vp')
           .lineHeight(18)
-          .fontColor($r('app.color.brand_primary'))
+          .fontColor(this.keyboardColor($r('app.color.brand_primary')))
       }
       .layoutWeight(1)
       .height('100%')
@@ -6853,13 +6933,13 @@ struct ImePanel {
       Text('常用语')
         .fontSize('10vp')
         .lineHeight(14)
-        .fontColor($r('app.color.brand_primary'))
+        .fontColor(this.keyboardColor($r('app.color.brand_primary')))
         .width(36)
         .textAlign(TextAlign.Center)
       Text(item.text)
         .fontSize('16vp')
         .lineHeight(22)
-        .fontColor($r('app.color.text_primary'))
+        .fontColor(this.keyboardColor($r('app.color.text_primary')))
         .maxLines(3)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)
@@ -6867,14 +6947,14 @@ struct ImePanel {
         Text(item.code)
           .fontSize('12vp')
           .lineHeight(18)
-          .fontColor($r('app.color.text_secondary'))
+          .fontColor(this.keyboardColor($r('app.color.text_secondary')))
           .maxLines(1)
       }
     }
     .width('100%')
     .constraintSize({ minHeight: 34 })
     .padding({ left: 16, right: 16, top: 3, bottom: 3 })
-    .backgroundColor($r('app.color.brand_soft'))
+    .backgroundColor(this.keyboardColor($r('app.color.brand_soft')))
     .borderRadius(8)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
     .accessibilityText(item.code.length > 0
@@ -6888,23 +6968,23 @@ struct ImePanel {
       Text(`${this.candidateNumber(index)}`)
         .fontSize('10vp')
         .lineHeight(14)
-        .fontColor(this.candidateSelected(index)
+        .fontColor(this.keyboardColor(this.candidateSelected(index)
           ? $r('app.color.text_inverse')
-          : $r('app.color.text_secondary'))
+          : $r('app.color.text_secondary')))
       Text(item.display)
         .fontSize('16vp')
         .lineHeight(22)
-        .fontColor(this.candidateSelected(index)
+        .fontColor(this.keyboardColor(this.candidateSelected(index)
           ? $r('app.color.text_inverse')
-          : $r('app.color.text_primary'))
+          : $r('app.color.text_primary')))
         .maxLines(1)
       if (this.candidateAnnotation(item).length > 0) {
         Text(this.candidateAnnotation(item))
           .fontSize('10vp')
           .lineHeight(14)
-          .fontColor(this.candidateSelected(index)
+          .fontColor(this.keyboardColor(this.candidateSelected(index)
             ? $r('app.color.text_inverse')
-            : $r('app.color.text_secondary'))
+            : $r('app.color.text_secondary')))
           .maxLines(1)
           .constraintSize({ maxWidth: 96 })
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -6945,18 +7025,18 @@ struct ImePanel {
                     Text('常用语')
                       .fontSize('10vp')
                       .lineHeight(14)
-                      .fontColor($r('app.color.brand_primary'))
+                      .fontColor(this.keyboardColor($r('app.color.brand_primary')))
                     Text(item.text)
                       .fontSize('16vp')
                       .lineHeight(22)
-                      .fontColor($r('app.color.text_primary'))
+                      .fontColor(this.keyboardColor($r('app.color.text_primary')))
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .constraintSize({ maxWidth: 150 })
                   }
                   .height(CANDIDATE_ITEM_HEIGHT)
                   .padding({ left: 8, right: 8 })
-                  .backgroundColor($r('app.color.brand_soft'))
+                  .backgroundColor(this.keyboardColor($r('app.color.brand_soft')))
                   .borderRadius(8)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                   .accessibilityText(`常用语 ${item.text}`)
@@ -7004,7 +7084,7 @@ struct ImePanel {
             Text('私密输入')
               .fontSize(12)
               .lineHeight(18)
-              .fontColor($r('app.color.brand_primary'))
+              .fontColor(this.keyboardColor($r('app.color.brand_primary')))
           }
         }
         .width('100%')
