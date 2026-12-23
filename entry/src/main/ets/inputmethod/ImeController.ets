@@ -282,16 +282,8 @@ function toSnapshotView(data: NativeSnapshotData, previous: SnapshotView | null)
     data.raw === previous.raw && data.mode === previous.mode;
   const prior = previous as SnapshotView;
   const allCandidates: CandidateView[] = reusable ? prior.allCandidates : data.allCandidates;
-  let candidates: CandidateView[];
-  if (reusable) {
-    candidates = prior.candidates;
-  } else if (data.page === 0 && data.candidates.length <= allCandidates.length) {
-    candidates = data.candidates.length === allCandidates.length
-      ? allCandidates
-      : allCandidates.slice(0, data.candidates.length);
-  } else {
-    candidates = data.candidates;
-  }
+  const candidates: CandidateView[] = reusable ? prior.candidates :
+    (data.page === 0 && data.candidates.length === allCandidates.length ? allCandidates : data.candidates);
   return {
     chinese: data.chinese,
     mode: data.mode,

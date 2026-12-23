@@ -269,31 +269,54 @@ napi_value makeSnapshot(napi_env env, const SnapshotData& data) {
     }
     napi_set_named_property(env, object, "compositionGroups", groups);
 
+    napi_value displayKey = nullptr;
+    napi_value commitKey = nullptr;
+    napi_value annotationKey = nullptr;
+    napi_create_string_utf8(env, "display", NAPI_AUTO_LENGTH, &displayKey);
+    napi_create_string_utf8(env, "commit", NAPI_AUTO_LENGTH, &commitKey);
+    napi_create_string_utf8(env, "annotation", NAPI_AUTO_LENGTH, &annotationKey);
+    const napi_value emptyString = utf16String(env, std::u16string{});
+    auto makeCandidateItem = [&](const CandidateData& candidate) {
+        napi_value item = nullptr;
+        napi_create_object(env, &item);
+        napi_value display = utf16String(env, candidate.display);
+        napi_set_property(env, item, displayKey, display);
+        if (candidate.commit == candidate.display) {
+            napi_set_property(env, item, commitKey, display);
+        } else {
+            napi_set_property(env, item, commitKey, utf16String(env, candidate.commit));
+        }
+        napi_set_property(env, item, annotationKey,
+            candidate.annotation.empty() ? emptyString : utf16String(env, candidate.annotation));
+        return item;
+    };
     auto makeCandidates = [&](const std::vector<CandidateData>& source) {
         napi_value candidates = nullptr;
         napi_create_array_with_length(env, source.size(), &candidates);
         for (std::uint32_t i = 0; i < source.size(); ++i) {
-            napi_value item = nullptr;
-            napi_create_object(env, &item);
-            setString(env, item, "display", source[i].display);
-            setString(env, item, "commit", source[i].commit);
-            setString(env, item, "annotation", source[i].annotation);
-            napi_set_element(env, candidates, i, item);
+            napi_set_element(env, candidates, i, makeCandidateItem(source[i]));
         }
         return candidates;
     };
-    napi_value allCandidates = makeCandidates(data.allCandidates);
-    napi_set_named_property(env, object, "allCandidates", allCandidates);
+    const bool pagePrefix = data.page == 0 && data.candidates.size() < data.allCandidates.size();
+    const bool sharedPage = data.page == 0 && data.candidates.size() == data.allCandidates.size();
     napi_value candidates = nullptr;
-    if (data.page == 0 && data.candidates.size() <= data.allCandidates.size()) {
+    if (pagePrefix) {
         napi_create_array_with_length(env, data.candidates.size(), &candidates);
-        for (std::uint32_t i = 0; i < data.candidates.size(); ++i) {
-            napi_value item = nullptr;
-            if (napi_get_element(env, allCandidates, i, &item) == napi_ok) {
-                napi_set_element(env, candidates, i, item);
-            }
+    }
+    napi_value allCandidates = nullptr;
+    napi_create_array_with_length(env, data.allCandidates.size(), &allCandidates);
+    for (std::uint32_t i = 0; i < data.allCandidates.size(); ++i) {
+        napi_value item = makeCandidateItem(data.allCandidates[i]);
+        napi_set_element(env, allCandidates, i, item);
+        if (pagePrefix && i < data.candidates.size()) {
+            napi_set_element(env, candidates, i, item);
         }
-    } else {
+    }
+    napi_set_named_property(env, object, "allCandidates", allCandidates);
+    if (sharedPage) {
+        candidates = allCandidates;
+    } else if (!pagePrefix) {
         candidates = makeCandidates(data.candidates);
     }
     napi_set_named_property(env, object, "candidates", candidates);
