@@ -1533,6 +1533,9 @@ export class ImeController {
     const up = this.runNativeKey(upInput);
     const combined = mergeOutcome(down, up);
     const view = this.readSnapshotView();
+    if (view.sentenceDecodePending && !combined.awaitSentenceDecode) {
+      this.ensureSentenceDecodedAsync();
+    }
     if (combined.handled) {
       this.applyEditorState(combined.commit, view, true);
     } else {
@@ -4254,6 +4257,9 @@ export class ImeController {
         return false;
       }
       const view = this.readSnapshotView();
+      if (view.sentenceDecodePending && !outcome.awaitSentenceDecode) {
+        this.ensureSentenceDecodedAsync();
+      }
       const commit = outcome.handled ? outcome.commit : '';
       this.applyEditorState(commit, view, true);
       return outcome.handled;
@@ -4349,6 +4355,15 @@ export class ImeController {
       this.ensureSentenceDecodedAsync();
       const view = this.readSnapshotView();
       this.applyEditorState(down.commit, view, true);
+      return;
+    }
+    const changed = combined.handled || combined.commit.length > 0 ||
+      combined.cancelComposition || combined.openAddWord;
+    if (!changed && this.queuedNativeActions.length === 0 && this.activePerformanceRequest === null) {
+      if (this.snapshot.sentenceDecodePending) {
+        this.ensureSentenceDecodedAsync();
+      }
+      this.applyMappedFallback(vk, fallback, requestId);
       return;
     }
     const view = this.readSnapshotView();
@@ -4511,7 +4526,6 @@ export class ImeController {
         this.ensureSentenceDecodedAsync();
         return queuedOutcome();
       }
-      this.ensureSentenceDecodedAsync();
       return result;
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'process key failed: %{public}s', errorText(error as Error));
