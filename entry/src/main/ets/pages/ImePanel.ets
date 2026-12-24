@@ -120,6 +120,11 @@ const TOOLBAR_EDGE_WIDTH = 48;
 const TOOLBAR_EDGE_ICON_INSET = TOOLBAR_EDGE_WIDTH / 2;
 const TOOLBAR_APP_ICON_SIZE = 34;
 const TOOLBAR_ICON_SIZE = 24;
+const UPDATE_GUIDE_TEXT_TOP = 48;
+const UPDATE_GUIDE_GLOBE_CENTER_X = 48;
+const UPDATE_GUIDE_SIDE_GLOBE_CENTER_INSET = 32;
+const UPDATE_GUIDE_SIDE_GLOBE_CENTER_BOTTOM = 48;
+const UPDATE_GUIDE_ARROW_TIP_OFFSET = 16;
 const TOOLBAR_FADE_ICON_GAP = 3;
 const TOOLBAR_LEFT_FADE_START = TOOLBAR_EDGE_ICON_INSET + TOOLBAR_APP_ICON_SIZE / 2 + TOOLBAR_FADE_ICON_GAP;
 const TOOLBAR_RIGHT_FADE_START = TOOLBAR_EDGE_ICON_INSET + TOOLBAR_ICON_SIZE / 2 + TOOLBAR_FADE_ICON_GAP;
@@ -1443,6 +1448,7 @@ struct ImePanel {
   @State confirmClearLearning: boolean = false;
   @State learningNotice: string = '';
   @State keyboardArea: Area | null = null;
+  @State updateGuideArrowArea: Area | null = null;
   @State voiceKeyDraft: string = '';
   @State voiceKeyMessage: string = '';
   @State voiceKeyEditing: boolean = false;
@@ -5114,11 +5120,7 @@ struct ImePanel {
     WithTheme({ colorMode: this.keyboardDarkMode ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
       Column() {
         if (!this.ready) {
-          if (this.initError.length > 0) {
-            this.InitializationErrorView()
-          } else {
-            this.LoadingView()
-          }
+          this.KeyboardUpdateGuideView()
         } else if (this.panelView === 'fullAccessGuide') {
           this.FullAccessGuideView()
         } else if (this.voiceKeyGuideVisible) {
@@ -5432,20 +5434,6 @@ struct ImePanel {
   }
 
   @Builder
-  LoadingView() {
-    Column({ space: 16 }) {
-      Text(`正在准备${this.schemeName}码表…`)
-        .fontSize(16)
-        .lineHeight(24)
-        .fontColor($r('app.color.text_secondary'))
-    }
-    .width('100%')
-    .height('100%')
-    .justifyContent(FlexAlign.Center)
-    .alignItems(HorizontalAlign.Center)
-  }
-
-  @Builder
   FullAccessGuideView() {
     FullAccessGuide({
       featureName: this.fullAccessFeature,
@@ -5460,29 +5448,198 @@ struct ImePanel {
   }
 
   @Builder
-  InitializationErrorView() {
-    Column({ space: 16 }) {
-      Text('输入法初始化失败')
-        .fontSize(20)
-        .lineHeight(30)
-        .fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.text_danger'))
-      Text(this.initError)
-        .fontSize(14)
-        .lineHeight(21)
-        .fontColor($r('app.color.text_primary'))
-        .maxLines(5)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-      Text('请重新启用输入法，或重新安装应用后再试。')
-        .fontSize(12)
-        .lineHeight(18)
-        .fontColor($r('app.color.text_secondary'))
+  KeyboardUpdateGuideView() {
+    Column() {
+      Column({ space: 8 }) {
+        Text('输入法有更新')
+          .fontSize(20)
+          .lineHeight(30)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .textAlign(TextAlign.Center)
+        Column({ space: 0 }) {
+          Text('长按左下角地球图标，切换到其它输入法')
+            .fontSize(14)
+            .lineHeight(21)
+            .fontColor($r('app.color.text_secondary'))
+            .textAlign(TextAlign.Center)
+          Text('再长按切回寅虎输入法')
+            .fontSize(14)
+            .lineHeight(21)
+            .fontColor($r('app.color.text_secondary'))
+            .textAlign(TextAlign.Center)
+        }
+        .alignItems(HorizontalAlign.Center)
+      }
+      .width('100%')
+      .padding({ left: 24, right: 24, top: UPDATE_GUIDE_TEXT_TOP })
+      .alignItems(HorizontalAlign.Center)
+
+      Stack({ alignContent: Alignment.TopStart }) {
+        if (this.updateGuideArrowArea !== null) {
+          Path({
+            width: this.guideArrowPanelWidth(),
+            height: this.guideArrowHeight(),
+            commands: this.guideArrowShaftPath()
+          })
+            .position({ left: -this.keyboardInsets.left, top: 0 })
+            .fillOpacity(0)
+            .stroke($r('app.color.brand_primary'))
+            .strokeWidth(2.5)
+            .strokeLineCap(LineCapStyle.Round)
+            .strokeDashArray([6, 6])
+          Path({
+            width: this.guideArrowPanelWidth(),
+            height: this.guideArrowHeight(),
+            commands: this.guideArrowHeadPath()
+          })
+            .position({ left: -this.keyboardInsets.left, top: 0 })
+            .fillOpacity(0)
+            .stroke($r('app.color.brand_primary'))
+            .strokeWidth(2.5)
+            .strokeLineCap(LineCapStyle.Round)
+            .strokeLineJoin(LineJoinStyle.Round)
+        }
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .hitTestBehavior(HitTestMode.None)
+      .accessibilityLevel('no')
+      .onAreaChange((_oldArea: Area, area: Area) => {
+        this.updateGuideArrowArea = area;
+      })
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 16, right: 16 })
-    .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
+  }
+
+  private guideArrowWidth(): number {
+    return Math.max(0, Number(this.updateGuideArrowArea?.width ?? 0));
+  }
+
+  private guideArrowHeight(): number {
+    return Math.max(0, Number(this.updateGuideArrowArea?.height ?? 0));
+  }
+
+  private guideArrowPanelWidth(): number {
+    return this.guideArrowWidth() + this.keyboardInsets.left + this.keyboardInsets.right;
+  }
+
+  private guideArrowGlobeX(): number {
+    const insetTarget = this.keyboardInsets.left - UPDATE_GUIDE_SIDE_GLOBE_CENTER_INSET;
+    return Math.max(UPDATE_GUIDE_GLOBE_CENTER_X, insetTarget);
+  }
+
+  private guideArrowUsesSideGlobe(): boolean {
+    return this.guideArrowGlobeX() < this.keyboardInsets.left - 8;
+  }
+
+  private guideArrowStartX(): number {
+    return this.keyboardInsets.left + this.guideArrowWidth() / 2;
+  }
+
+  private guideArrowStartY(): number {
+    return 10;
+  }
+
+  private guideArrowEndX(): number {
+    const startX = this.guideArrowStartX();
+    const globeX = this.guideArrowGlobeX();
+    const target = this.guideArrowUsesSideGlobe()
+      ? globeX + UPDATE_GUIDE_ARROW_TIP_OFFSET : globeX;
+    return Math.max(UPDATE_GUIDE_ARROW_TIP_OFFSET,
+      Math.min(startX - 40, Math.min(this.guideArrowPanelWidth() - UPDATE_GUIDE_ARROW_TIP_OFFSET, target)));
+  }
+
+  private guideArrowEndY(): number {
+    const startY = this.guideArrowStartY();
+    const height = this.guideArrowHeight();
+    if (this.guideArrowUsesSideGlobe()) {
+      const aboveContentBottom = Math.max(0,
+        UPDATE_GUIDE_SIDE_GLOBE_CENTER_BOTTOM - this.keyboardInsets.bottom);
+      return Math.min(height - 2, Math.max(startY + 28, height - aboveContentBottom));
+    }
+    return Math.max(startY + 28, height - 2);
+  }
+
+  private guideArrowControl1X(): number {
+    return this.guideArrowStartX();
+  }
+
+  private guideArrowControl1Y(): number {
+    const startY = this.guideArrowStartY();
+    const endY = this.guideArrowEndY();
+    const handle = Math.max(14, (endY - startY) * 0.5);
+    return startY + handle;
+  }
+
+  private guideArrowControl2X(): number {
+    const endX = this.guideArrowEndX();
+    if (!this.guideArrowUsesSideGlobe()) {
+      return endX;
+    }
+    const startX = this.guideArrowStartX();
+    return endX + Math.max(24, (startX - endX) * 0.38);
+  }
+
+  private guideArrowControl2Y(): number {
+    const endY = this.guideArrowEndY();
+    if (this.guideArrowUsesSideGlobe()) {
+      return endY;
+    }
+    const startY = this.guideArrowStartY();
+    const handle = Math.max(14, (endY - startY) * 0.5);
+    return endY - handle;
+  }
+
+  private guideArrowShaftPath(): string {
+    const ui = this.getUIContext();
+    const height = this.guideArrowHeight();
+    if (this.guideArrowWidth() <= 0 || height <= 0) {
+      return '';
+    }
+    const startX = this.guideArrowStartX();
+    const startY = this.guideArrowStartY();
+    const endX = this.guideArrowEndX();
+    const endY = this.guideArrowEndY();
+    const control1X = this.guideArrowControl1X();
+    const control1Y = this.guideArrowControl1Y();
+    const control2X = this.guideArrowControl2X();
+    const control2Y = this.guideArrowControl2Y();
+    return `M${ui.vp2px(startX).toFixed(2)} ${ui.vp2px(startY).toFixed(2)} ` +
+      `C${ui.vp2px(control1X).toFixed(2)} ${ui.vp2px(control1Y).toFixed(2)} ` +
+      `${ui.vp2px(control2X).toFixed(2)} ${ui.vp2px(control2Y).toFixed(2)} ` +
+      `${ui.vp2px(endX).toFixed(2)} ${ui.vp2px(endY).toFixed(2)}`;
+  }
+
+  private guideArrowHeadPath(): string {
+    const ui = this.getUIContext();
+    const width = this.guideArrowWidth();
+    const height = this.guideArrowHeight();
+    if (width <= 0 || height <= 0) {
+      return '';
+    }
+    const endX = this.guideArrowEndX();
+    const endY = this.guideArrowEndY();
+    const control2X = this.guideArrowControl2X();
+    const control2Y = this.guideArrowControl2Y();
+    const backX = control2X - endX;
+    const backY = control2Y - endY;
+    const backLength = Math.sqrt(backX * backX + backY * backY);
+    const unitX = backLength > 0 ? backX / backLength : 1;
+    const unitY = backLength > 0 ? backY / backLength : 0;
+    const headLength = Math.max(10, Math.min(16, Math.min(width, height) * 0.09));
+    const angle = 0.55;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const barb1X = endX + (unitX * cos - unitY * sin) * headLength;
+    const barb1Y = endY + (unitY * cos + unitX * sin) * headLength;
+    const barb2X = endX + (unitX * cos + unitY * sin) * headLength;
+    const barb2Y = endY + (unitY * cos - unitX * sin) * headLength;
+    return `M${ui.vp2px(barb1X).toFixed(2)} ${ui.vp2px(barb1Y).toFixed(2)} ` +
+      `L${ui.vp2px(endX).toFixed(2)} ${ui.vp2px(endY).toFixed(2)} ` +
+      `L${ui.vp2px(barb2X).toFixed(2)} ${ui.vp2px(barb2Y).toFixed(2)}`;
   }
 
   @Builder

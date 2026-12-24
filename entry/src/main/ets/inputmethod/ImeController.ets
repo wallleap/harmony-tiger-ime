@@ -400,6 +400,7 @@ export class ImeController {
   private panelFlag: number = -1;
   private softKeyboardLayoutKey: string = '';
   private panelSized: boolean = false;
+  private systemPanelInsetsSequence: number = 0;
   private darkKeyboard: boolean = false;
   private panelView: string = 'keyboard';
   private panelReturnView: string = '';
@@ -1024,6 +1025,18 @@ export class ImeController {
     });
   };
 
+  private readonly onPanelShow = (): void => {
+    this.refreshSystemPanelInsets().catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'refresh system panel insets failed: %{public}s', errorText(error));
+    });
+  };
+
+  private readonly onPanelSizeChange = (): void => {
+    this.refreshSystemPanelInsets().catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'refresh system panel insets failed: %{public}s', errorText(error));
+    });
+  };
+
   private readonly onToolbarPanelHide = (): void => {
     hilog.info(DOMAIN, TAG, 'toolbar panel hide');
     this.toolbarShown = false;
@@ -1170,7 +1183,7 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_CLIPBOARD_PERMISSION_REQUESTING, false);
     AppStorage.setOrCreate(STORAGE_PANEL_VIEW, this.panelView);
     AppStorage.setOrCreate(STORAGE_SCHEME_NAME, schemeName(this.settings.schemeId));
-    AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, EMPTY_KEYBOARD_INSETS);
+    this.publishKeyboardInsets(EMPTY_KEYBOARD_INSETS);
     AppStorage.setOrCreate(STORAGE_KEYBOARD_IMMERSIVE, false);
     AppStorage.setOrCreate(STORAGE_KEYBOARD_DARK, false);
     AppStorage.setOrCreate(STORAGE_SOFT_SHIFT, false);
@@ -1297,6 +1310,17 @@ export class ImeController {
         this.panel.off('hide', this.onPanelHide);
       } catch (error) {
         hilog.warn(DOMAIN, TAG, 'panel hide listener unregister failed: %{public}s', errorText(error as Error));
+      }
+      try {
+        this.panel.off('show', this.onPanelShow);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'panel show listener unregister failed: %{public}s', errorText(error as Error));
+      }
+      try {
+        this.panel.off('sizeChange', this.onPanelSizeChange);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'panel size change listener unregister failed: %{public}s',
+          errorText(error as Error));
       }
       try {
         inputMethodEngine.getInputMethodAbility().destroyPanel(this.panel);
@@ -3710,7 +3734,7 @@ export class ImeController {
       if (this.destroyed) {
         return;
       }
-      this.applyPanelLayout(false).catch((error: Error) => {
+      this.applyPanelLayout(false).then(() => this.refreshSystemPanelInsets()).catch((error: Error) => {
         hilog.warn(DOMAIN, TAG, 'display change layout failed: %{public}s', errorText(error));
       });
     };
@@ -5378,6 +5402,17 @@ export class ImeController {
       } catch (error) {
         hilog.warn(DOMAIN, TAG, 'panel hide listener register failed: %{public}s', errorText(error as Error));
       }
+      try {
+        panel.on('show', this.onPanelShow);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'panel show listener register failed: %{public}s', errorText(error as Error));
+      }
+      try {
+        panel.on('sizeChange', this.onPanelSizeChange);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'panel size change listener register failed: %{public}s',
+          errorText(error as Error));
+      }
       await this.applyPanelLayout(this.temporarySoftKeyboard);
     } finally {
       this.panelInitializing = false;
@@ -5698,7 +5733,7 @@ export class ImeController {
           right: insets.right / density,
           bottom: insets.bottom / density
         };
-        AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, keyboardInsets);
+        this.publishKeyboardInsets(keyboardInsets);
         this.applySystemPanelAppearance();
         return;
       } catch (error) {
@@ -5708,7 +5743,7 @@ export class ImeController {
     if (this.panel !== panel || this.softKeyboardLayoutKey !== layoutKey) {
       return;
     }
-    AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, EMPTY_KEYBOARD_INSETS);
+    this.publishKeyboardInsets(EMPTY_KEYBOARD_INSETS);
     try {
       await panel.resize(screen.width, height);
     } catch (error) {
@@ -5721,12 +5756,50 @@ export class ImeController {
     this.applySystemPanelAppearance();
   }
 
+  private publishKeyboardInsets(insets: KeyboardPanelInsets): void {
+    const current = AppStorage.get<KeyboardPanelInsets>(STORAGE_KEYBOARD_INSETS);
+    if (current !== undefined &&
+      current.extended === insets.extended &&
+      current.left === insets.left &&
+      current.right === insets.right &&
+      current.bottom === insets.bottom) {
+      return;
+    }
+    AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, insets);
+  }
+
+  private async refreshSystemPanelInsets(): Promise<void> {
+    const panel = this.panel;
+    if (panel === null || this.destroyed || deviceInfo.sdkApiVersion < 21 ||
+      this.panelFlag !== inputMethodEngine.PanelFlag.FLG_FIXED) {
+      return;
+    }
+    const sequence = ++this.systemPanelInsetsSequence;
+    try {
+      const screen = display.getDefaultDisplaySync();
+      const density = screen.densityPixels > 0 ? screen.densityPixels : 1;
+      const insets = await panel.getSystemPanelCurrentInsets(screen.id);
+      if (sequence !== this.systemPanelInsetsSequence || this.destroyed || this.panel !== panel ||
+        this.panelFlag !== inputMethodEngine.PanelFlag.FLG_FIXED) {
+        return;
+      }
+      this.publishKeyboardInsets({
+        extended: true,
+        left: insets.left / density,
+        right: insets.right / density,
+        bottom: insets.bottom / density
+      });
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'refresh system panel insets failed: %{public}s', errorText(error as Error));
+    }
+  }
+
   private async showPcCandidatePanel(): Promise<void> {
     if (this.panel === null) {
       return;
     }
     this.invalidateCandidatePanelGeometry();
-    AppStorage.setOrCreate(STORAGE_KEYBOARD_INSETS, EMPTY_KEYBOARD_INSETS);
+    this.publishKeyboardInsets(EMPTY_KEYBOARD_INSETS);
     const flagChanged = this.panelFlag !== inputMethodEngine.PanelFlag.FLAG_CANDIDATE;
     if (flagChanged) {
       this.panel.changeFlag(inputMethodEngine.PanelFlag.FLAG_CANDIDATE);
