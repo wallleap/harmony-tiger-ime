@@ -164,6 +164,8 @@ cmake --build /tmp/tiger-host-build -j 8
 /tmp/tiger-host-build/tiger_core_tests
 ```
 
+整句解码、候选渲染的分步实施清单和真机验收目标见[输入法性能优化计划](IME_PERFORMANCE_PLAN.md)。
+
 ## 整句模型
 
 模型信息集中在
