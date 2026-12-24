@@ -2562,7 +2562,9 @@ struct ImePanel {
     controller.switchSchemeWithPreparation(id).then((switched: boolean) => {
       if (!switched) {
         this.schemeSwitchNotice = '切换输入方案失败，请重试';
+        return;
       }
+      controller.returnToBasePanel();
     }).catch((_error: Error) => {
       this.schemeSwitchNotice = '切换输入方案失败，请重试';
     });
