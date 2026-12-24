@@ -5,6 +5,8 @@ export const MODEL_SHA256: string =
 export const MODEL_MAGIC: string = 'TCSKNM03';
 export const MODEL_DOWNLOAD_URL: string =
   'https://github.com/wallleap/harmony-tiger-ime/releases/download/lts/sentence-fivegram-mobile.bin';
+export const MODEL_DOWNLOAD_FALLBACK_URL: string =
+  'https://static.oicode.cn/tiger/sentence-fivegram-mobile.bin';
 export const MODEL_DOWNLOAD_MIRRORS: string[] = [
   `https://gh-proxy.com/${MODEL_DOWNLOAD_URL}`,
   `https://ghproxy.net/${MODEL_DOWNLOAD_URL}`

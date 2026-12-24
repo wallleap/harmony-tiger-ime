@@ -32,17 +32,27 @@ export interface BuiltinFontPackDescriptor {
   name: string;
   version: string;
   description: string;
+  priorityUrl: string;
   downloadUrl: string;
+  fallbackUrl: string;
   mirrors: string[];
   zipSize: number;
   zipSha256: string;
   fontFiles: string[];
 }
 
+export const FONT_PACK_MINIMAL_PRIORITY_URL: string =
+  'https://gitee.com/wallleap/harmony-tiger-ime/releases/download/lts/tiger-fonts-minimal.zip';
+export const FONT_PACK_FULL_PRIORITY_URL: string =
+  'https://gitee.com/wallleap/harmony-tiger-ime/releases/download/lts/tiger-fonts-full.zip';
 export const FONT_PACK_MINIMAL_URL: string =
   'https://github.com/wallleap/harmony-tiger-ime/releases/download/lts/tiger-fonts-minimal.zip';
 export const FONT_PACK_FULL_URL: string =
   'https://github.com/wallleap/harmony-tiger-ime/releases/download/lts/tiger-fonts-full.zip';
+export const FONT_PACK_MINIMAL_FALLBACK_URL: string =
+  'https://static.oicode.cn/tiger/tiger-fonts-minimal.zip';
+export const FONT_PACK_FULL_FALLBACK_URL: string =
+  'https://static.oicode.cn/tiger/tiger-fonts-full.zip';
 export const FONT_PACK_MINIMAL_SIZE_BYTES: number = 15082800;
 export const FONT_PACK_MINIMAL_SHA256: string =
   'a8b27cab9ac33d1866d9e8b270d5869f1b156ab953713f004ac9abc8b8e6edc1';
@@ -82,7 +92,9 @@ export const FONT_PACK_MINIMAL_DESCRIPTOR: BuiltinFontPackDescriptor = {
   name: '最小版字体包',
   version: '2026.12.24',
   description: '3 个字体 · 适合日常输入',
+  priorityUrl: FONT_PACK_MINIMAL_PRIORITY_URL,
   downloadUrl: FONT_PACK_MINIMAL_URL,
+  fallbackUrl: FONT_PACK_MINIMAL_FALLBACK_URL,
   mirrors: FONT_PACK_MINIMAL_MIRRORS,
   zipSize: FONT_PACK_MINIMAL_SIZE_BYTES,
   zipSha256: FONT_PACK_MINIMAL_SHA256,
@@ -94,7 +106,9 @@ export const FONT_PACK_FULL_DESCRIPTOR: BuiltinFontPackDescriptor = {
   name: '全面版字体包',
   version: '2026.12.24',
   description: '10 个字体 · 覆盖更多生僻字与符号',
+  priorityUrl: FONT_PACK_FULL_PRIORITY_URL,
   downloadUrl: FONT_PACK_FULL_URL,
+  fallbackUrl: FONT_PACK_FULL_FALLBACK_URL,
   mirrors: FONT_PACK_FULL_MIRRORS,
   zipSize: FONT_PACK_FULL_SIZE_BYTES,
   zipSha256: FONT_PACK_FULL_SHA256,

@@ -53,7 +53,9 @@
 - **候选字体包**：主应用设置页或输入法面板设置中的「候选字体」可管理系统字体、
   在线下载的最小版（3 个字体）与全面版（10 个字体）字体包，并支持从本地选择一个或
   多个 `.ttf` / `.otf` / `.ttc` 字体文件或 `.zip` 字体包导入。内置字体包支持断点续传、
-  暂停、ZIP 大小与 SHA-256 校验、解压安装和删除；压缩包根目录存在 `fontpack.json`
+  优先从 Gitee Release 整包下载，超时或失败后回退到 GitHub 镜像 / 原始地址分段下载
+  并支持断点续传，超时立即切换下一个下载源（最终回退到 `https://static.oicode.cn/tiger/`）、暂停、
+  ZIP 大小与 SHA-256 校验、解压安装和删除；压缩包根目录存在 `fontpack.json`
   时按清单顺序导入，没有清单时自动扫描字体文件并排序。候选项按字体顺序逐级回退，
   最后回退系统字体 `HarmonyOS Sans`；下载、切换或删除后返回键盘自动生效，
   无需切换其它输入法。下载按钮与模型管理页一致：进度直接填充在按钮背景上，
@@ -188,12 +190,15 @@ cmake --build /tmp/tiger-host-build -j 8
 | SHA-256 | `cb13033f6848c8769a40b7a763c132bc3315f799a155db7369b08b51cd053806` |
 | 原始下载地址 | `https://github.com/wallleap/harmony-tiger-ime/releases/download/lts/sentence-fivegram-mobile.bin` |
 | 下载镜像 | `https://gh-proxy.com/…`、`https://ghproxy.net/…` |
+| 兜底地址 | `https://static.oicode.cn/tiger/sentence-fivegram-mobile.bin` |
 
 模型由 tigirl 开发者修改后托管在本项目 `lts` Release。
-`MODEL_DOWNLOAD_URL` 保留 GitHub 原始地址；实际下载时优先使用
-`MODEL_DOWNLOAD_MIRRORS` 中的常用 GitHub 加速镜像。下载按 8 MiB 分段请求，
-同一段在同一来源内最多重试 4 次，仍失败才切换到下一个镜像或原始地址；
-支持断点续传与跨源续传。两个镜像均已确认支持 `Range` 与 `Content-Range`。
+`MODEL_DOWNLOAD_URL` 保留 GitHub 原始地址；实际下载时依次使用
+`MODEL_DOWNLOAD_MIRRORS` 中的常用 GitHub 加速镜像、GitHub 原始地址和
+`MODEL_DOWNLOAD_FALLBACK_URL` 静态兜底地址。下载按 8 MiB 分段请求，任意分段
+超时会立即切换到下一个来源，不会在当前来源重复重试；其它错误在同一来源内最多
+尝试 4 次后才切换。支持断点续传与跨源续传，镜像与静态兜底地址均已确认支持
+`Range` 与 `Content-Range`。
 如替换模型文件，需同步更新 `MODEL_SIZE_BYTES`、`MODEL_SHA256` 与下载地址，
 否则下载后会校验失败。
 

@@ -689,7 +689,7 @@ struct ModelSettings {
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.text_primary'))
                 .width('100%')
-              Text('支持断点续传与暂停，镜像下载失败时会自动回退到原始地址。')
+              Text('支持断点续传与暂停，超时会立即切换下一个下载源。')
                 .fontSize(14)
                 .lineHeight(21)
                 .fontColor($r('app.color.text_secondary'))

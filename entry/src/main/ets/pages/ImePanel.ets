@@ -10570,7 +10570,7 @@ struct ImePanel {
           })
         }
 
-        Text('模型优先从常用 GitHub 镜像分段下载；单个下载源失败时会重试并断点续传，连续失败后才切换到下一个源。下载完成后校验文件大小、文件头与 SHA-256')
+        Text('模型优先从常用 GitHub 镜像分段下载；超时会立即切换下一个源，其他错误会重试并断点续传，最终以 static.oicode.cn 兜底。下载完成后校验文件大小、文件头与 SHA-256')
           .fontSize(12)
           .lineHeight(18)
           .fontColor($r('app.color.text_secondary'))

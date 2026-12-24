@@ -1,8 +1,10 @@
 import { fileIo as fs, hash } from '@kit.CoreFileKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import * as tigerNative from 'libtiger_ime.so';
 import {
+  MODEL_DOWNLOAD_FALLBACK_URL,
   MODEL_DOWNLOAD_MIRRORS,
   MODEL_DOWNLOAD_URL,
   MODEL_FILE_NAME,
@@ -16,7 +18,10 @@ const DOMAIN: number = 0x0001;
 const TAG: string = 'TigerModel';
 const SEGMENT_BYTES: number = 8 * 1024 * 1024;
 const SEGMENT_MAX_ATTEMPTS: number = 4;
+const CONNECT_TIMEOUT_MS: number = 10000;
+const READ_TIMEOUT_MS: number = 20000;
 const SEGMENT_RETRY_DELAY_MS: number = 800;
+const HTTP_TIMEOUT_ERROR_CODE: number = 2300028;
 
 function delay(milliseconds: number): Promise<void> {
   return new Promise<void>((resolve) => {
@@ -33,10 +38,20 @@ function errorText(error: Error): string {
   return JSON.stringify(error);
 }
 
+function isTimeoutError(error: Error): boolean {
+  if ((error as BusinessError).code === HTTP_TIMEOUT_ERROR_CODE) {
+    return true;
+  }
+  const message = errorText(error).toLowerCase();
+  return message.indexOf('timeout') >= 0 || message.indexOf('timed out') >= 0 ||
+    message.indexOf('超时') >= 0;
+}
+
 interface SegmentResult {
   ok: boolean;
   cancelled: boolean;
   error: string;
+  timedOut?: boolean;
 }
 
 interface ParsedContentRange {
@@ -291,6 +306,16 @@ export class ModelManager {
               this.downloaded,
               result.error
             );
+            if (result.timedOut === true) {
+              hilog.warn(
+                DOMAIN,
+                TAG,
+                'segment timeout, switching source: source=%{public}d downloaded=%{public}d',
+                sourceIndex + 1,
+                this.downloaded
+              );
+              break;
+            }
           }
           if (!segmentDone) {
             sourceFailed = true;
@@ -358,8 +383,8 @@ export class ModelManager {
           'Range': `bytes=${startOffset}-${endOffset}`
         },
         expectDataType: http.HttpDataType.ARRAY_BUFFER,
-        connectTimeout: 20000,
-        readTimeout: 60000,
+        connectTimeout: CONNECT_TIMEOUT_MS,
+        readTimeout: READ_TIMEOUT_MS,
         usingCache: false,
         maxLimit: requestedBytes + 1024 * 1024
       };
@@ -372,6 +397,9 @@ export class ModelManager {
         this.unlinkIfExists(this.partPath);
         this.downloaded = 0;
         return { ok: false, cancelled: false, error: 'HTTP 416，已重置下载' };
+      }
+      if (status === 408 || status === 504) {
+        return { ok: false, cancelled: false, error: `HTTP ${status}`, timedOut: true };
       }
       if (status !== 206) {
         return { ok: false, cancelled: false, error: `HTTP ${status}` };
@@ -421,8 +449,10 @@ export class ModelManager {
       if (job !== this.generation) {
         return { ok: false, cancelled: true, error: '' };
       }
+      const failure = error as Error;
+      const timedOut = isTimeoutError(failure);
       this.reconcilePartSize();
-      return { ok: false, cancelled: false, error: errorText(error as Error) };
+      return { ok: false, cancelled: false, error: errorText(failure), timedOut: timedOut };
     } finally {
       if (this.request === request) {
         this.request = null;
@@ -502,6 +532,7 @@ export class ModelManager {
       sources.push(MODEL_DOWNLOAD_MIRRORS[index]);
     }
     sources.push(MODEL_DOWNLOAD_URL);
+    sources.push(MODEL_DOWNLOAD_FALLBACK_URL);
     return sources;
   }
 

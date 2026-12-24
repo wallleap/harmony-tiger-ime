@@ -1,6 +1,6 @@
 import { fileIo as fs, hash } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
-import { zlib } from '@kit.BasicServicesKit';
+import { BusinessError, zlib } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   builtinFontPackDescriptor,
@@ -32,6 +32,9 @@ const SEGMENT_BYTES: number = 4 * 1024 * 1024;
 const SEGMENT_MAX_ATTEMPTS: number = 4;
 const SEGMENT_RETRY_DELAY_MS: number = 800;
 const COPY_BUFFER_BYTES: number = 256 * 1024;
+const CONNECT_TIMEOUT_MS: number = 10000;
+const IDLE_TIMEOUT_MS: number = 20000;
+const HTTP_TIMEOUT_ERROR_CODE: number = 2300028;
 
 export interface FontImportItem {
   file: string;
@@ -52,6 +55,7 @@ interface SegmentResult {
   ok: boolean;
   cancelled: boolean;
   error: string;
+  timedOut?: boolean;
 }
 
 interface ParsedContentRange {
@@ -82,6 +86,15 @@ function errorText(error: Error): string {
     return error.message;
   }
   return JSON.stringify(error);
+}
+
+function isTimeoutError(error: Error): boolean {
+  if ((error as BusinessError).code === HTTP_TIMEOUT_ERROR_CODE) {
+    return true;
+  }
+  const message = errorText(error).toLowerCase();
+  return message.indexOf('timeout') >= 0 || message.indexOf('timed out') >= 0 ||
+    message.indexOf('超时') >= 0;
 }
 
 export class FontPackManager {
@@ -234,50 +247,103 @@ export class FontPackManager {
     const sources = this.downloadSources(descriptor);
     let lastError = '';
     try {
-      for (let sourceIndex = 0; sourceIndex < sources.length; sourceIndex++) {
-        if (job !== this.generation) {
-          return;
-        }
-        const source = sources[sourceIndex];
-        if (sourceIndex > 0) {
-          this.message = `正在尝试备用下载源（${sourceIndex + 1}/${sources.length}）…`;
-          this.publish();
-        }
-        let sourceFailed = false;
-        while (this.downloaded < descriptor.zipSize) {
+      if (descriptor.priorityUrl.length > 0 && this.downloaded < descriptor.zipSize) {
+        let priorityDone = false;
+        for (let attempt = 0; attempt < SEGMENT_MAX_ATTEMPTS; attempt++) {
           if (job !== this.generation) {
             return;
           }
-          let segmentDone = false;
-          for (let attempt = 0; attempt < SEGMENT_MAX_ATTEMPTS; attempt++) {
-            if (attempt > 0) {
-              this.message = `下载重试中（第 ${attempt + 1}/${SEGMENT_MAX_ATTEMPTS} 次）…`;
-              this.publish();
-              await delay(SEGMENT_RETRY_DELAY_MS * attempt);
-              if (job !== this.generation) {
-                return;
-              }
-            }
-            const result = await this.fetchSegment(source, job, descriptor);
-            if (job !== this.generation || result.cancelled) {
+          if (attempt > 0) {
+            this.message = `下载重试中（第 ${attempt + 1}/${SEGMENT_MAX_ATTEMPTS} 次）…`;
+            this.publish();
+            await delay(SEGMENT_RETRY_DELAY_MS * attempt);
+            if (job !== this.generation) {
               return;
             }
-            if (result.ok) {
-              segmentDone = true;
-              break;
-            }
-            lastError = result.error;
           }
-          if (!segmentDone) {
-            sourceFailed = true;
+          const result = await this.fetchFullFile(descriptor.priorityUrl, job, descriptor);
+          if (job !== this.generation || result.cancelled) {
+            return;
+          }
+          if (result.ok) {
+            priorityDone = true;
+            break;
+          }
+          lastError = result.error;
+          if (result.timedOut === true) {
+            hilog.warn(
+              DOMAIN,
+              TAG,
+              'priority source timeout, switching source: downloaded=%{public}d',
+              this.downloaded
+            );
             break;
           }
         }
         if (job !== this.generation) {
           return;
         }
-        if (!sourceFailed) {
-          break;
+        if (!priorityDone && this.downloaded < descriptor.zipSize) {
+          this.message = '正在尝试备用下载源…';
+          this.publish();
+        }
+      }
+      if (this.downloaded < descriptor.zipSize) {
+        for (let sourceIndex = 0; sourceIndex < sources.length; sourceIndex++) {
+          if (job !== this.generation) {
+            return;
+          }
+          const source = sources[sourceIndex];
+          if (sourceIndex > 0) {
+            this.message = `正在尝试备用下载源（${sourceIndex + 1}/${sources.length}）…`;
+            this.publish();
+          }
+          let sourceFailed = false;
+          while (this.downloaded < descriptor.zipSize) {
+            if (job !== this.generation) {
+              return;
+            }
+            let segmentDone = false;
+            for (let attempt = 0; attempt < SEGMENT_MAX_ATTEMPTS; attempt++) {
+              if (attempt > 0) {
+                this.message = `下载重试中（第 ${attempt + 1}/${SEGMENT_MAX_ATTEMPTS} 次）…`;
+                this.publish();
+                await delay(SEGMENT_RETRY_DELAY_MS * attempt);
+                if (job !== this.generation) {
+                  return;
+                }
+              }
+              const result = await this.fetchSegment(source, job, descriptor);
+              if (job !== this.generation || result.cancelled) {
+                return;
+              }
+              if (result.ok) {
+                segmentDone = true;
+                break;
+              }
+              lastError = result.error;
+              if (result.timedOut === true) {
+                hilog.warn(
+                  DOMAIN,
+                  TAG,
+                  'segment timeout, switching source: source=%{public}d downloaded=%{public}d',
+                  sourceIndex + 1,
+                  this.downloaded
+                );
+                break;
+              }
+            }
+            if (!segmentDone) {
+              sourceFailed = true;
+              break;
+            }
+          }
+          if (job !== this.generation) {
+            return;
+          }
+          if (!sourceFailed) {
+            break;
+          }
         }
       }
       if (job !== this.generation) {
@@ -562,6 +628,203 @@ export class FontPackManager {
     this.importRoot = '';
   }
 
+  private async fetchFullFile(
+    url: string,
+    job: number,
+    descriptor: BuiltinFontPackDescriptor
+  ): Promise<SegmentResult> {
+    const startOffset = this.downloaded;
+    const targetSize = descriptor.zipSize;
+    const request = http.createHttp();
+    this.request = request;
+    let responseHeaders: Object = new Object();
+    let receivedBytes = 0;
+    let streamError: Error | null = null;
+    let streamTimedOut: boolean = false;
+    let lastPublishAt = 0;
+    let streamTimeoutTimer: number = -1;
+    let resolveEnd: () => void = () => {};
+    const endPromise = new Promise<void>((resolve) => {
+      resolveEnd = resolve;
+    });
+    const clearStreamTimeout = (): void => {
+      if (streamTimeoutTimer !== -1) {
+        clearTimeout(streamTimeoutTimer);
+        streamTimeoutTimer = -1;
+      }
+    };
+    const armStreamTimeout = (timeoutMs: number): void => {
+      clearStreamTimeout();
+      if (job !== this.generation || streamError !== null) {
+        return;
+      }
+      streamTimeoutTimer = setTimeout(() => {
+        streamTimeoutTimer = -1;
+        if (job !== this.generation || streamError !== null) {
+          return;
+        }
+        streamTimedOut = true;
+        streamError = new Error('下载超时');
+        this.destroyRequest();
+        resolveEnd();
+      }, timeoutMs);
+    };
+    try {
+      const options: http.HttpRequestOptions = {
+        method: http.RequestMethod.GET,
+        header: {
+          'Accept-Encoding': 'identity'
+        },
+        expectDataType: http.HttpDataType.ARRAY_BUFFER,
+        connectTimeout: CONNECT_TIMEOUT_MS,
+        readTimeout: 0,
+        usingCache: false,
+        maxLimit: targetSize + 1024 * 1024
+      };
+      request.on('headersReceive', (headers: Object) => {
+        responseHeaders = headers;
+        armStreamTimeout(IDLE_TIMEOUT_MS);
+      });
+      request.on('dataReceive', (chunk: ArrayBuffer) => {
+        if (job !== this.generation || streamError !== null) {
+          return;
+        }
+        if (chunk.byteLength <= 0) {
+          return;
+        }
+        armStreamTimeout(IDLE_TIMEOUT_MS);
+        if (receivedBytes + chunk.byteLength > targetSize) {
+          streamError = new Error(`下载源文件大小不一致（超过 ${targetSize} 字节）`);
+          this.destroyRequest();
+          resolveEnd();
+          return;
+        }
+        let payload: ArrayBuffer = chunk;
+        if (receivedBytes < startOffset) {
+          const skip = Math.min(chunk.byteLength, startOffset - receivedBytes);
+          if (skip >= chunk.byteLength) {
+            receivedBytes += chunk.byteLength;
+            return;
+          }
+          payload = chunk.slice(skip);
+        }
+        try {
+          this.appendPart(payload);
+        } catch (error) {
+          streamError = error as Error;
+          this.destroyRequest();
+          resolveEnd();
+          return;
+        }
+        receivedBytes += chunk.byteLength;
+        this.downloaded = receivedBytes > startOffset ? receivedBytes : startOffset;
+        this.state = 'downloading';
+        this.message = '正在下载字体包…';
+        this.progress = this.computeProgress(this.downloaded, targetSize);
+        const now = Date.now();
+        if (now - lastPublishAt >= 100 || this.downloaded >= targetSize) {
+          lastPublishAt = now;
+          this.publish();
+        }
+      });
+      request.on('dataEnd', () => {
+        clearStreamTimeout();
+        resolveEnd();
+      });
+      armStreamTimeout(CONNECT_TIMEOUT_MS);
+      const status = await request.requestInStream(url, options);
+      if (job !== this.generation) {
+        return { ok: false, cancelled: true, error: '' };
+      }
+      await endPromise;
+      if (job !== this.generation) {
+        return { ok: false, cancelled: true, error: '' };
+      }
+      if (streamTimedOut) {
+        this.reconcilePartSize();
+        return { ok: false, cancelled: false, error: '下载超时', timedOut: true };
+      }
+      if (streamError !== null) {
+        this.truncatePart(startOffset);
+        return { ok: false, cancelled: false, error: (streamError as Error).message };
+      }
+      if (status === 408 || status === 504) {
+        this.truncatePart(startOffset);
+        return { ok: false, cancelled: false, error: `HTTP ${status}`, timedOut: true };
+      }
+      if (status !== 200) {
+        this.truncatePart(startOffset);
+        return { ok: false, cancelled: false, error: `HTTP ${status}` };
+      }
+      const contentLengthText = this.headerValue(responseHeaders, 'content-length').trim();
+      if (contentLengthText.length > 0) {
+        const contentLength = Number(contentLengthText);
+        if (!Number.isFinite(contentLength) || contentLength <= 0 ||
+          contentLength !== targetSize) {
+          this.truncatePart(startOffset);
+          return {
+            ok: false,
+            cancelled: false,
+            error: `下载源文件大小不一致（${contentLengthText} 字节）`
+          };
+        }
+      }
+      if (receivedBytes !== targetSize) {
+        this.truncatePart(startOffset);
+        return {
+          ok: false,
+          cancelled: false,
+          error: `下载文件不完整（${receivedBytes} 字节）`
+        };
+      }
+      this.downloaded = targetSize;
+      this.state = 'downloading';
+      this.message = '正在下载字体包…';
+      this.progress = 100;
+      this.publish();
+      return { ok: true, cancelled: false, error: '' };
+    } catch (error) {
+      clearStreamTimeout();
+      if (job !== this.generation) {
+        return { ok: false, cancelled: true, error: '' };
+      }
+      const failure = error as Error;
+      const timedOut = streamTimedOut || isTimeoutError(failure);
+      if (streamTimedOut) {
+        this.reconcilePartSize();
+        return { ok: false, cancelled: false, error: '下载超时', timedOut: true };
+      }
+      if (streamError !== null) {
+        this.truncatePart(startOffset);
+        return {
+          ok: false,
+          cancelled: false,
+          error: (streamError as Error).message,
+          timedOut: timedOut
+        };
+      }
+      this.reconcilePartSize();
+      return { ok: false, cancelled: false, error: errorText(failure), timedOut: timedOut };
+    } finally {
+      clearStreamTimeout();
+      try {
+        request.off('headersReceive');
+        request.off('dataReceive');
+        request.off('dataEnd');
+      } catch (_error) {
+        // Ignore listener cleanup failures.
+      }
+      if (this.request === request) {
+        this.request = null;
+      }
+      try {
+        request.destroy();
+      } catch (_error) {
+        // Ignore request cleanup failures.
+      }
+    }
+  }
+
   private async fetchSegment(
     url: string,
     job: number,
@@ -575,11 +838,35 @@ export class FontPackManager {
     let responseHeaders: Object = new Object();
     let receivedBytes = 0;
     let streamError: Error | null = null;
+    let streamTimedOut: boolean = false;
     let lastPublishAt = 0;
+    let streamTimeoutTimer: number = -1;
     let resolveEnd: () => void = () => {};
     const endPromise = new Promise<void>((resolve) => {
       resolveEnd = resolve;
     });
+    const clearStreamTimeout = (): void => {
+      if (streamTimeoutTimer !== -1) {
+        clearTimeout(streamTimeoutTimer);
+        streamTimeoutTimer = -1;
+      }
+    };
+    const armStreamTimeout = (timeoutMs: number): void => {
+      clearStreamTimeout();
+      if (job !== this.generation || streamError !== null) {
+        return;
+      }
+      streamTimeoutTimer = setTimeout(() => {
+        streamTimeoutTimer = -1;
+        if (job !== this.generation || streamError !== null) {
+          return;
+        }
+        streamTimedOut = true;
+        streamError = new Error('下载超时');
+        this.destroyRequest();
+        resolveEnd();
+      }, timeoutMs);
+    };
     try {
       const options: http.HttpRequestOptions = {
         method: http.RequestMethod.GET,
@@ -588,13 +875,14 @@ export class FontPackManager {
           'Range': `bytes=${startOffset}-${endOffset}`
         },
         expectDataType: http.HttpDataType.ARRAY_BUFFER,
-        connectTimeout: 20000,
-        readTimeout: 60000,
+        connectTimeout: CONNECT_TIMEOUT_MS,
+        readTimeout: 0,
         usingCache: false,
         maxLimit: requestedBytes + 1024 * 1024
       };
       request.on('headersReceive', (headers: Object) => {
         responseHeaders = headers;
+        armStreamTimeout(IDLE_TIMEOUT_MS);
       });
       request.on('dataReceive', (chunk: ArrayBuffer) => {
         if (job !== this.generation || streamError !== null) {
@@ -603,6 +891,7 @@ export class FontPackManager {
         if (chunk.byteLength <= 0) {
           return;
         }
+        armStreamTimeout(IDLE_TIMEOUT_MS);
         if (receivedBytes + chunk.byteLength > requestedBytes) {
           streamError = new Error(`分段大小异常（${receivedBytes + chunk.byteLength} 字节）`);
           this.destroyRequest();
@@ -627,8 +916,10 @@ export class FontPackManager {
         }
       });
       request.on('dataEnd', () => {
+        clearStreamTimeout();
         resolveEnd();
       });
+      armStreamTimeout(CONNECT_TIMEOUT_MS);
       const status = await request.requestInStream(url, options);
       if (job !== this.generation) {
         return { ok: false, cancelled: true, error: '' };
@@ -636,6 +927,10 @@ export class FontPackManager {
       await endPromise;
       if (job !== this.generation) {
         return { ok: false, cancelled: true, error: '' };
+      }
+      if (streamTimedOut) {
+        this.reconcilePartSize();
+        return { ok: false, cancelled: false, error: '下载超时', timedOut: true };
       }
       if (streamError !== null) {
         this.truncatePart(startOffset);
@@ -645,6 +940,10 @@ export class FontPackManager {
         this.unlinkIfExists(this.partPath(this.activePackId));
         this.downloaded = 0;
         return { ok: false, cancelled: false, error: 'HTTP 416，已重置下载' };
+      }
+      if (status === 408 || status === 504) {
+        this.truncatePart(startOffset);
+        return { ok: false, cancelled: false, error: `HTTP ${status}`, timedOut: true };
       }
       if (status !== 206) {
         this.truncatePart(startOffset);
@@ -692,16 +991,24 @@ export class FontPackManager {
       this.publish();
       return { ok: true, cancelled: false, error: '' };
     } catch (error) {
+      clearStreamTimeout();
       if (job !== this.generation) {
         return { ok: false, cancelled: true, error: '' };
+      }
+      const failure = error as Error;
+      const timedOut = streamTimedOut || isTimeoutError(failure);
+      if (streamTimedOut) {
+        this.reconcilePartSize();
+        return { ok: false, cancelled: false, error: '下载超时', timedOut: true };
       }
       if (streamError !== null) {
         this.truncatePart(startOffset);
       } else {
         this.reconcilePartSize();
       }
-      return { ok: false, cancelled: false, error: errorText(error as Error) };
+      return { ok: false, cancelled: false, error: errorText(failure), timedOut: timedOut };
     } finally {
+      clearStreamTimeout();
       try {
         request.off('headersReceive');
         request.off('dataReceive');
@@ -919,6 +1226,7 @@ export class FontPackManager {
       sources.push(descriptor.mirrors[index]);
     }
     sources.push(descriptor.downloadUrl);
+    sources.push(descriptor.fallbackUrl);
     return sources;
   }
 
