@@ -18,6 +18,7 @@ import { DEFAULT_SCHEME_NAME } from '../inputmethod/ImeTypes';
 import { hasMicrophonePermission } from '../inputmethod/VoicePermission';
 import { VoiceSettingsStore } from '../inputmethod/VoiceSettingsStore';
 import { SettingsLinkRow } from '../components/SettingsComponents';
+import { SchemePreparationOverlay } from '../components/SchemePreparationOverlay';
 
 const HEADER_EXPANDED_HEIGHT: number = 152;
 const HEADER_COLLAPSED_HEIGHT: number = 56;
@@ -655,6 +656,8 @@ struct Settings {
       .width('100%')
       .height(this.headerShellHeight())
       .hitTestBehavior(HitTestMode.None)
+
+      SchemePreparationOverlay()
     }
     .width('100%')
     .height('100%')

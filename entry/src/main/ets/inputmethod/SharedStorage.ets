@@ -15,6 +15,11 @@ export interface StorageRoot {
   shared: boolean;
 }
 
+export interface OpenedSharedStorage {
+  storage: StorageRoot;
+  store: SettingsStore;
+}
+
 export function configDirectory(root: string): string {
   return `${root}/config`;
 }
@@ -99,9 +104,17 @@ export function migrateLegacyStorage(localRoot: string, sharedRoot: string, pref
 }
 
 export async function openSharedSettings(context: common.Context): Promise<SettingsStore> {
+  const opened = await openSharedStorage(context);
+  return opened.store;
+}
+
+export async function openSharedStorage(context: common.Context): Promise<OpenedSharedStorage> {
   const storage = await resolveStorageRoot(context);
   if (storage.shared) {
     migrateLegacyStorage(context.filesDir, storage.root, false);
   }
-  return new SettingsStore(configDirectory(storage.root));
+  return {
+    storage: storage,
+    store: new SettingsStore(configDirectory(storage.root))
+  };
 }

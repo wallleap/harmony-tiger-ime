@@ -131,7 +131,12 @@ import { openInputMethodSettings } from './InputMethodSettingsGuide';
 import { LearningCommandStore } from './LearningStore';
 import { ModelManager } from './ModelManager';
 import { findScheme, ImeScheme, normalizeSchemeId, schemeName } from './SchemeCatalog';
-import { verifySchemeResources } from './SchemeResources';
+import {
+  ensureSchemeResourcesPrepared,
+  isSchemeResourcesReady,
+  resetSchemePreparationState,
+  verifySchemeResources
+} from './SchemeResources';
 import { SettingsStore } from './SettingsStore';
 import { configDirectory, migrateLegacyStorage, resolveStorageRoot } from './SharedStorage';
 import { withBooleanSetting, withCommentOrder, withNumberSetting } from './SettingsMutations';
@@ -368,6 +373,7 @@ export class ImeController {
   private configDirectory: string;
   private learningDirectory: string;
   private tmpDirectory: string;
+  private storageRoot: string;
   private readonly localConfigDirectory: string;
   private readonly imeLocalDirectory: string;
   private readonly keyboardLayoutStore: KeyboardLayoutStore;
@@ -384,6 +390,7 @@ export class ImeController {
   private handle: number = 0;
   private ready: boolean = false;
   private destroyed: boolean = false;
+  private engineInitializationSequence: number = 0;
   private settings: ImeSettings = cloneSettings(DEFAULT_SETTINGS);
   private snapshot: SnapshotView = EMPTY_SNAPSHOT;
   private snapshotTraditionalMode: number = 0;
@@ -1104,6 +1111,7 @@ export class ImeController {
     this.traditionalInputStore = new TraditionalInputStore(context.filesDir);
     this.coreDirectory = `${context.filesDir}/core`;
     this.modelsDirectory = `${context.filesDir}/models`;
+    this.storageRoot = context.filesDir;
     this.configDirectory = this.localConfigDirectory;
     this.voiceKeyStore = new VoiceSettingsStore(this.configDirectory);
     this.learningDirectory = `${context.filesDir}/learning`;
@@ -1136,6 +1144,7 @@ export class ImeController {
   }
 
   private configureStorage(root: string): void {
+    this.storageRoot = root;
     this.coreDirectory = `${root}/core`;
     this.modelsDirectory = `${root}/models`;
     this.configDirectory = configDirectory(root);
@@ -1202,7 +1211,7 @@ export class ImeController {
     this.loadSavedVoiceHotwords();
     registerImeController(this);
     this.startClipboardMonitor();
-    this.initializeEngine();
+    this.prepareAndInitializeEngine();
     this.refreshPhysicalKeyboardState().catch((error: Error) => {
       hilog.warn(DOMAIN, TAG, 'initial physical keyboard check failed: %{public}s', errorText(error));
     });
@@ -1280,6 +1289,7 @@ export class ImeController {
     this.cancelVoice();
     this.cancelClipboardPermissionWait();
     this.destroyed = true;
+    this.engineInitializationSequence++;
     this.invalidateEditorSession(false);
     this.controllerStarted = false;
     this.pendingInputStart = null;
@@ -3037,6 +3047,29 @@ export class ImeController {
     }
   }
 
+  switchSchemeWithPreparation(id: string): Promise<boolean> {
+    if (!this.ready || this.handle <= 0) {
+      return Promise.resolve(false);
+    }
+    const target = findScheme(normalizeSchemeId(id));
+    if (target.id === this.settings.schemeId) {
+      return Promise.resolve(true);
+    }
+    if (isSchemeResourcesReady(this.context, this.storageRoot, target)) {
+      resetSchemePreparationState();
+      return Promise.resolve(this.switchScheme(target.id));
+    }
+    return ensureSchemeResourcesPrepared(this.context, this.storageRoot, target).then(() => {
+      if (this.destroyed) {
+        return false;
+      }
+      return this.switchScheme(target.id);
+    }).catch((error: Error) => {
+      hilog.warn(DOMAIN, TAG, 'prepare scheme before switch failed: %{public}s', errorText(error));
+      return false;
+    });
+  }
+
   clearLearning(): boolean {
     if (!this.ready || this.handle <= 0) {
       return false;
@@ -3527,15 +3560,24 @@ export class ImeController {
       if (stored !== null && JSON.stringify(stored) !== JSON.stringify(this.settings)) {
         const schemeChanged = normalizeSchemeId(stored.schemeId) !== this.settings.schemeId;
         if (schemeChanged && this.ready && this.handle > 0) {
-          if (this.switchScheme(stored.schemeId)) {
-            this.settings = normalizeSettings(stored);
+          const nextSettings = normalizeSettings(stored);
+          this.switchSchemeWithPreparation(stored.schemeId).then((switched: boolean) => {
+            if (!switched || this.destroyed) {
+              return;
+            }
+            this.settings = nextSettings;
             this.publishSettings();
             this.applyNativeSettings();
-          }
+          }).catch((error: Error) => {
+            hilog.warn(DOMAIN, TAG, 'sync scheme switch failed: %{public}s', errorText(error));
+          });
         } else if (!schemeChanged || !this.ready || this.handle <= 0) {
           this.settings = normalizeSettings(stored);
           this.publishSettings();
           this.applyNativeSettings();
+          if (schemeChanged) {
+            this.prepareAndInitializeEngine();
+          }
         }
       }
     } catch (error) {
@@ -3617,6 +3659,36 @@ export class ImeController {
       hilog.warn(DOMAIN, TAG, 'set performance diagnostics failed: %{public}s',
         errorText(error as Error));
     }
+  }
+
+  private prepareAndInitializeEngine(): void {
+    const sequence = ++this.engineInitializationSequence;
+    resetSchemePreparationState();
+    const scheme = findScheme(this.settings.schemeId);
+    if (isSchemeResourcesReady(this.context, this.storageRoot, scheme)) {
+      this.initializeEngine();
+      return;
+    }
+    ensureSchemeResourcesPrepared(this.context, this.storageRoot, scheme).then(() => {
+      if (this.destroyed || sequence !== this.engineInitializationSequence) {
+        return;
+      }
+      const latest = findScheme(this.settingsStore.load().schemeId);
+      if (!isSchemeResourcesReady(this.context, this.storageRoot, latest)) {
+        this.prepareAndInitializeEngine();
+        return;
+      }
+      this.initializeEngine();
+    }).catch((error: Error) => {
+      if (this.destroyed || sequence !== this.engineInitializationSequence) {
+        return;
+      }
+      this.ready = false;
+      this.handle = 0;
+      AppStorage.setOrCreate(STORAGE_READY, false);
+      AppStorage.setOrCreate(STORAGE_INIT_ERROR, errorText(error));
+      hilog.error(DOMAIN, TAG, 'scheme preparation failed: %{public}s', errorText(error));
+    });
   }
 
   private initializeEngine(): void {

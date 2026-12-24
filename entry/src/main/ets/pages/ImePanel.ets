@@ -5,6 +5,7 @@ import { resourceManager } from '@kit.LocalizationKit';
 import { vibrator } from '@kit.SensorServiceKit';
 import { preferences } from '@kit.ArkData';
 import { FullAccessGuide } from '../components/FullAccessGuide';
+import { schemePreparationStatus, schemePreparationTitle } from '../components/SchemePreparationOverlay';
 import { SchemeGrid } from '../components/SchemeGrid';
 import {
   EMPTY_KEYBOARD_INSETS, getImeController, ImeController, KeyboardPanelInsets, LocalTextTarget,
@@ -14,6 +15,11 @@ import {
 import { SYMBOL_PANEL_CATEGORIES, SymbolPanelCategory } from '../inputmethod/SymbolPanelData';
 import { EMOJI_CATEGORIES, EMOJI_HISTORY_LIMIT, EmojiCategory, KAOMOJI_CATEGORIES } from '../inputmethod/EmojiPanelData';
 import { findScheme, IME_SCHEMES, ImeScheme } from '../inputmethod/SchemeCatalog';
+import {
+  EMPTY_SCHEME_PREPARATION_STATE,
+  SchemePreparationState,
+  STORAGE_SCHEME_PREPARATION
+} from '../inputmethod/SchemeResources';
 import {
   COMMENT_FULL_CODE,
   COMMENT_PINYIN,
@@ -1352,6 +1358,8 @@ struct ImePanel {
   @StorageLink(STORAGE_TOOLBAR_SHORTCUT_IDS) toolbarShortcutIds: string[] = DEFAULT_TOOLBAR_SHORTCUT_IDS.slice();
   @StorageLink(STORAGE_TRADITIONAL_INPUT) traditionalInput: TraditionalInputSettings =
     cloneTraditionalInputSettings(DEFAULT_TRADITIONAL_INPUT_SETTINGS);
+  @StorageLink(STORAGE_SCHEME_PREPARATION) schemePreparation: SchemePreparationState =
+    EMPTY_SCHEME_PREPARATION_STATE;
   @StorageLink('imeModel') @Watch('onModelChanged') model: ModelView = DEFAULT_MODEL_VIEW;
   @StorageLink('imeStatus') status: StatusView = DEFAULT_STATUS_VIEW;
   @StorageLink('imeReady') @Watch('onReadyChanged') ready: boolean = false;
@@ -2550,9 +2558,14 @@ struct ImePanel {
       this.schemeSwitchNotice = '输入法尚未就绪，请稍后重试';
       return;
     }
-    this.schemeSwitchNotice = controller.switchScheme(id)
-      ? ''
-      : '切换输入方案失败，请重试';
+    this.schemeSwitchNotice = '';
+    controller.switchSchemeWithPreparation(id).then((switched: boolean) => {
+      if (!switched) {
+        this.schemeSwitchNotice = '切换输入方案失败，请重试';
+      }
+    }).catch((_error: Error) => {
+      this.schemeSwitchNotice = '切换输入方案失败，请重试';
+    });
   }
 
   private openToolbarCustomization(): void {
@@ -5119,7 +5132,9 @@ struct ImePanel {
   build() {
     WithTheme({ colorMode: this.keyboardDarkMode ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
       Column() {
-        if (!this.ready) {
+        if (this.schemePreparation.active) {
+          this.KeyboardSchemePreparationView()
+        } else if (!this.ready) {
           this.KeyboardUpdateGuideView()
         } else if (this.panelView === 'fullAccessGuide') {
           this.FullAccessGuideView()
@@ -5445,6 +5460,41 @@ struct ImePanel {
         this.controller()?.backPanelView();
       }
     })
+  }
+
+  @Builder
+  KeyboardSchemePreparationView() {
+    Column({ space: 12 }) {
+      LoadingProgress()
+        .width(36)
+        .height(36)
+        .color($r('app.color.brand_primary'))
+      Text(schemePreparationTitle(this.schemePreparation))
+        .fontSize(18)
+        .lineHeight(27)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+        .textAlign(TextAlign.Center)
+      Text(schemePreparationStatus(this.schemePreparation))
+        .fontSize(13)
+        .lineHeight(20)
+        .fontColor($r('app.color.text_secondary'))
+        .textAlign(TextAlign.Center)
+      Text('请不要切换页面或退出应用\n以免码表准备中断')
+        .fontSize(13)
+        .lineHeight(20)
+        .fontColor($r('app.color.text_secondary'))
+        .textAlign(TextAlign.Center)
+        .margin({ top: 4 })
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 24, right: 24 })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .backgroundColor($r('app.color.bg_canvas'))
+    .accessibilityGroup(true)
+    .accessibilityText(`${schemePreparationTitle(this.schemePreparation)}，请不要切换页面或退出应用，以免码表准备中断`)
   }
 
   @Builder

@@ -10,8 +10,9 @@ import {
   stopPermissionStateMonitoring
 } from '../inputmethod/PermissionRefresh';
 import { requestMicrophonePermissionWithGuide } from '../inputmethod/VoicePermission';
-import { ensureAllBuiltInSchemeResources } from '../inputmethod/SchemeResources';
-import { resolveStorageRoot } from '../inputmethod/SharedStorage';
+import { ensureSchemeResourcesPrepared } from '../inputmethod/SchemeResources';
+import { findScheme } from '../inputmethod/SchemeCatalog';
+import { openSharedStorage } from '../inputmethod/SharedStorage';
 
 interface MainPageRouteParams {
   section?: string;
@@ -47,8 +48,9 @@ export default class EntryAbility extends UIAbility {
 
   private prepareSchemeResources(): Promise<void> {
     if (this.schemeResourcesPromise === undefined) {
-      this.schemeResourcesPromise = resolveStorageRoot(this.context).then(async (storage) => {
-        await ensureAllBuiltInSchemeResources(this.context, storage.root);
+      this.schemeResourcesPromise = openSharedStorage(this.context).then(async (opened) => {
+        const scheme = findScheme(opened.store.load().schemeId);
+        await ensureSchemeResourcesPrepared(this.context, opened.storage.root, scheme);
       }).catch((error: Error) => {
         hilog.warn(0x0001, 'TigerMain', 'prepare scheme resources failed: %{public}s', error.message);
       });

@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
+import { SchemePreparationOverlay } from '../components/SchemePreparationOverlay';
 import { SchemeGrid } from '../components/SchemeGrid';
 import { redirectToOnboardingIfNeeded } from '../inputmethod/ImeSetup';
 import { navigateBackFromMainApp } from '../inputmethod/MainAppNavigation';
@@ -8,8 +9,9 @@ import {
   ImeScheme,
   normalizeSchemeId
 } from '../inputmethod/SchemeCatalog';
+import { ensureSchemeResourcesPrepared } from '../inputmethod/SchemeResources';
 import { SettingsStore } from '../inputmethod/SettingsStore';
-import { openSharedSettings } from '../inputmethod/SharedStorage';
+import { openSharedStorage } from '../inputmethod/SharedStorage';
 
 const HEADER_CONTENT_HEIGHT: number = 56;
 const HEADER_CONTROL_SIZE: number = 44;
@@ -27,6 +29,7 @@ struct SchemeSettings {
   @State currentSchemeId: string = DEFAULT_SCHEME_ID;
   private mainWindow: window.Window | undefined = undefined;
   private store: SettingsStore | undefined = undefined;
+  private storageRoot: string = '';
   private checkingSetup: boolean = false;
   private leavingForOnboarding: boolean = false;
 
@@ -69,30 +72,35 @@ struct SchemeSettings {
 
   private async prepareStore(): Promise<void> {
     try {
-      this.store = await openSharedSettings(this.uiContext());
+      const opened = await openSharedStorage(this.uiContext());
+      this.store = opened.store;
+      this.storageRoot = opened.storage.root;
       this.loadCurrentScheme();
     } catch (_error) {
       this.showToast('输入方案设置读取失败');
     }
   }
 
-  private selectScheme(scheme: ImeScheme): void {
+  private async selectScheme(scheme: ImeScheme): Promise<void> {
     if (this.currentSchemeId === scheme.id) {
       this.showToast(`当前已是${scheme.name}`);
       return;
     }
-    if (this.store === undefined) {
+    if (this.store === undefined || this.storageRoot.length === 0) {
       this.showToast('输入方案设置尚未就绪');
       return;
     }
+    const store = this.store;
+    const previousSchemeId = this.currentSchemeId;
+    this.currentSchemeId = scheme.id;
     try {
-      const store = this.store;
+      await ensureSchemeResourcesPrepared(this.uiContext(), this.storageRoot, scheme);
       const next = store.load();
       next.schemeId = scheme.id;
       store.save(next);
-      this.currentSchemeId = scheme.id;
       this.showToast(`已切换到${scheme.name}，弹出键盘后生效`);
     } catch (_error) {
+      this.currentSchemeId = previousSchemeId;
       this.showToast('切换输入方案失败，请重试');
     }
   }
@@ -269,6 +277,8 @@ struct SchemeSettings {
       .width('100%')
       .height(this.headerShellHeight())
       .hitTestBehavior(HitTestMode.Transparent)
+
+      SchemePreparationOverlay()
     }
     .width('100%')
     .height('100%')

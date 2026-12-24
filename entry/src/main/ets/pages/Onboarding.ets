@@ -2,9 +2,11 @@ import { common, Want } from '@kit.AbilityKit';
 import { drawing } from '@kit.ArkGraphics2D';
 import { deviceInfo, settings } from '@kit.BasicServicesKit';
 import { window } from '@kit.ArkUI';
+import { SchemePreparationOverlay } from '../components/SchemePreparationOverlay';
 import { checkImeSetup } from '../inputmethod/ImeSetup';
-import { ensureAllBuiltInSchemeResources } from '../inputmethod/SchemeResources';
-import { resolveStorageRoot } from '../inputmethod/SharedStorage';
+import { findScheme } from '../inputmethod/SchemeCatalog';
+import { ensureSchemeResourcesPrepared } from '../inputmethod/SchemeResources';
+import { openSharedStorage } from '../inputmethod/SharedStorage';
 
 function createIconColorFilter(alpha: number, red: number, green: number, blue: number): drawing.ColorFilter {
   return drawing.ColorFilter.createBlendModeColorFilter({
@@ -350,8 +352,9 @@ struct Onboarding {
   private async prepareSchemeResources(): Promise<void> {
     try {
       const context = this.uiContext();
-      const storage = await resolveStorageRoot(context);
-      await ensureAllBuiltInSchemeResources(context, storage.root);
+      const opened = await openSharedStorage(context);
+      const scheme = findScheme(opened.store.load().schemeId);
+      await ensureSchemeResourcesPrepared(context, opened.storage.root, scheme);
     } catch (_error) {
       // Continue to settings; the keyboard reports missing scheme resources if preparation failed.
     }
@@ -907,7 +910,8 @@ struct Onboarding {
     .hitTestBehavior(HitTestMode.None)
   }
 
-  build() {
+  @Builder
+  OnboardingContent() {
     Column() {
       Scroll() {
         Column({ space: this.guideSectionGap() }) {
@@ -1101,5 +1105,15 @@ struct Onboarding {
         [$r('app.color.bg_guide_bottom'), 1]
       ]
     })
+  }
+
+  build() {
+    Stack() {
+      this.OnboardingContent()
+
+      SchemePreparationOverlay()
+    }
+    .width('100%')
+    .height('100%')
   }
 }
