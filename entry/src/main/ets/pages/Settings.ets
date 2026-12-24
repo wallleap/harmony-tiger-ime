@@ -7,6 +7,7 @@ import {
 } from '../inputmethod/ClipboardPermission';
 import { redirectToOnboardingIfNeeded } from '../inputmethod/ImeSetup';
 import { MODEL_FILE_NAME } from '../inputmethod/ModelConfig';
+import { fontPackDisplayName } from '../inputmethod/FontPackConfig';
 import {
   notifyPermissionStateChanged,
   STORAGE_PERMISSION_REVISION
@@ -14,7 +15,7 @@ import {
 import { schemeName } from '../inputmethod/SchemeCatalog';
 import { SettingsStore } from '../inputmethod/SettingsStore';
 import { configDirectory, openSharedSettings, resolveStorageRoot } from '../inputmethod/SharedStorage';
-import { DEFAULT_SCHEME_NAME } from '../inputmethod/ImeTypes';
+import { DEFAULT_SCHEME_NAME, FONT_PACK_OFF } from '../inputmethod/ImeTypes';
 import { hasMicrophonePermission } from '../inputmethod/VoicePermission';
 import { VoiceSettingsStore } from '../inputmethod/VoiceSettingsStore';
 import { SettingsLinkRow } from '../components/SettingsComponents';
@@ -52,6 +53,7 @@ struct Settings {
   @State schemeSubtitle: string = `当前：${DEFAULT_SCHEME_NAME}`;
   @State selfLearningSubtitle: string = '管理整句自学习与已有记录';
   @State modelSubtitle: string = '下载、更新与运行状态';
+  @State fontPackSubtitle: string = '使用系统字体';
   @State voiceSubtitle: string = 'API Key、实时输出与语音热词';
   @State clipboardSubtitle: string = '读取权限与候选显示';
   @State labSubtitle: string = '性能诊断日志与实验功能';
@@ -117,6 +119,16 @@ struct Settings {
         : '自学习已关闭 · 查看已有记录';
       this.modelSubtitle = fs.accessSync(`${storage.root}/models/${MODEL_FILE_NAME}`)
         ? '整句模型已下载' : '下载、更新与运行状态';
+      const fontPackId = settings.candidateFontPackId;
+      if (fontPackId === FONT_PACK_OFF) {
+        this.fontPackSubtitle = '使用系统字体 HarmonyOS Sans';
+      } else {
+        const installed = fs.accessSync(
+          `${storage.root}/fontpacks/${fontPackId}/fontpack.json`);
+        this.fontPackSubtitle = installed
+          ? `当前：${fontPackDisplayName(fontPackId)}`
+          : `当前：${fontPackDisplayName(fontPackId)}（文件缺失）`;
+      }
       this.refreshPermissionState();
       const voice = new VoiceSettingsStore(configDirectory(storage.root));
       const voiceKeySaved = voice.hasSavedKey();
@@ -445,6 +457,15 @@ struct Settings {
   @Builder
   ToolsCard() {
     Column() {
+      SettingsLinkRow({
+        title: '候选字体',
+        subtitle: this.fontPackSubtitle,
+        icon: $r('app.media.ic_document_line'),
+        tint: $r('app.color.settings_orange_fg'),
+        iconBackground: $r('app.color.settings_orange_bg'),
+        onTap: () => this.openRoute('pages/FontPackSettings')
+      })
+      this.RowDivider()
       SettingsLinkRow({
         title: '常用语',
         subtitle: '管理键盘中快捷输入的短语',

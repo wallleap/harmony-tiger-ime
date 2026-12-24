@@ -83,6 +83,7 @@ import {
   STORAGE_CLIPBOARD_ITEMS,
   STORAGE_CLIPBOARD_PERMISSION_GRANTED,
   STORAGE_CLIPBOARD_PERMISSION_REQUESTING,
+  STORAGE_CANDIDATE_FONT_FAMILY,
   STORAGE_CONTROLLER,
   STORAGE_CURSOR,
   STORAGE_ENTER_ACTION_LABEL,
@@ -117,10 +118,12 @@ import {
   STORAGE_VOICE_OPEN_KEY_ENTRY,
   STORAGE_VOICE_HOTWORDS,
   STORAGE_VOICE_LEVEL,
+  SYSTEM_FONT_FAMILY,
   VOICE_STATE_PERMISSION_DENIED
 } from './ImeTypes';
 import { hasClipboardPermission } from './ClipboardPermission';
 import { ClipboardStore } from './ClipboardStore';
+import { CandidateFontRuntime } from './CandidateFontRuntime';
 import {
   imeLocalDirectory,
   KeyboardLayoutStore,
@@ -139,7 +142,12 @@ import {
 } from './SchemeResources';
 import { SettingsStore } from './SettingsStore';
 import { configDirectory, migrateLegacyStorage, resolveStorageRoot } from './SharedStorage';
-import { withBooleanSetting, withCommentOrder, withNumberSetting } from './SettingsMutations';
+import {
+  withBooleanSetting,
+  withCandidateFontPackId,
+  withCommentOrder,
+  withNumberSetting
+} from './SettingsMutations';
 import { validateVoiceApiKeyConnection, VoiceAsr } from './VoiceAsr';
 import { hasMicrophonePermission } from './VoicePermission';
 import { VoiceSettingsStore } from './VoiceSettingsStore';
@@ -382,6 +390,7 @@ export class ImeController {
   private settingsStore: SettingsStore;
   private clipboardStore: ClipboardStore;
   private modelManager: ModelManager;
+  private candidateFontRuntime: CandidateFontRuntime;
   private keyboardLayout: number = DEFAULT_KEYBOARD_LAYOUT;
   private toolbarShortcutIds: string[] = DEFAULT_TOOLBAR_SHORTCUT_IDS.slice();
   private traditionalInput: TraditionalInputSettings =
@@ -1033,6 +1042,7 @@ export class ImeController {
   };
 
   private readonly onPanelShow = (): void => {
+    this.syncCandidateFontFromSettings();
     this.refreshSystemPanelInsets().catch((error: Error) => {
       hilog.warn(DOMAIN, TAG, 'refresh system panel insets failed: %{public}s', errorText(error));
     });
@@ -1121,6 +1131,7 @@ export class ImeController {
     this.modelManager = new ModelManager(context.filesDir, (view: ModelView) => {
       AppStorage.setOrCreate(STORAGE_MODEL, view);
     });
+    this.candidateFontRuntime = new CandidateFontRuntime(this.storageRoot);
   }
 
   onCreate(): void {
@@ -1156,6 +1167,7 @@ export class ImeController {
     this.modelManager = new ModelManager(root, (view: ModelView) => {
       AppStorage.setOrCreate(STORAGE_MODEL, view);
     });
+    this.candidateFontRuntime.setRoot(root);
   }
 
   private startController(): void {
@@ -1167,6 +1179,8 @@ export class ImeController {
     this.traditionalInput = this.loadTraditionalInput();
     this.settings = this.settingsStore.load();
     this.publishSettings();
+    AppStorage.setOrCreate(STORAGE_CANDIDATE_FONT_FAMILY, SYSTEM_FONT_FAMILY);
+    this.candidateFontRuntime.sync(this.settings.candidateFontPackId);
     this.loadClipboardData();
     this.is2in1 = deviceInfo.deviceType === '2in1';
     this.hasPhysicalKeyboard = false;
@@ -1289,6 +1303,7 @@ export class ImeController {
     this.cancelVoice();
     this.cancelClipboardPermissionWait();
     this.destroyed = true;
+    this.candidateFontRuntime.dispose();
     this.engineInitializationSequence++;
     this.invalidateEditorSession(false);
     this.controllerStarted = false;
@@ -3540,6 +3555,7 @@ export class ImeController {
     }
     this.publishSettings();
     this.applyNativeSettings();
+    this.candidateFontRuntime.sync(this.settings.candidateFontPackId);
     if (this.handle > 0) {
       const view = this.readSnapshotView();
       if (embedCodeChanged) {
@@ -3588,6 +3604,21 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_VOICE_KEY_SAVED, this.voiceKeyStore.hasSavedKey());
     this.modelManager.syncFromDisk();
     this.consumeLearningCommand();
+    this.candidateFontRuntime.sync(this.settings.candidateFontPackId);
+  }
+
+  private syncCandidateFontFromSettings(): void {
+    try {
+      const stored = this.settingsStore.loadIfExists();
+      if (stored !== null && stored.candidateFontPackId !== this.settings.candidateFontPackId) {
+        this.settings = withCandidateFontPackId(this.settings, stored.candidateFontPackId);
+        this.publishSettings();
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'sync candidate font settings failed: %{public}s',
+        errorText(error as Error));
+    }
+    this.candidateFontRuntime.sync(this.settings.candidateFontPackId);
   }
 
   private consumeLearningCommand(): void {

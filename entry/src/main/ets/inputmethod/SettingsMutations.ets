@@ -71,3 +71,9 @@ export function withCommentOrder(current: ImeSettings, temporary: boolean, order
   }
   return normalizeSettings(next);
 }
+
+export function withCandidateFontPackId(current: ImeSettings, packId: string): ImeSettings {
+  const next = cloneSettings(current);
+  next.candidateFontPackId = packId;
+  return normalizeSettings(next);
+}

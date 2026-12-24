@@ -2,6 +2,7 @@
   "src": [
     "pages/Onboarding",
     "pages/Settings",
+    "pages/FontPackSettings",
     "pages/SchemeSettings",
     "pages/ModelSettings",
     "pages/PreferenceSettings",

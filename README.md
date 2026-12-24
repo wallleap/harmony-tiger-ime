@@ -50,6 +50,15 @@
   空格或回车提交。物理键盘翻页统一使用 `-` / `=`，`[` / `]` 保留用于输入 `【】`。
 - **模型下载**：在主应用设置页的「模型管理」或输入法面板的「设置 > 模型管理」
   中下载，支持断点续传、文件大小 / 文件头 / SHA-256 校验、校验失败回滚和暂停。
+- **候选字体包**：主应用设置页或输入法面板设置中的「候选字体」可管理系统字体、
+  在线下载的最小版（3 个字体）与全面版（10 个字体）字体包，并支持从本地选择一个或
+  多个 `.ttf` / `.otf` / `.ttc` 字体文件或 `.zip` 字体包导入。内置字体包支持断点续传、
+  暂停、ZIP 大小与 SHA-256 校验、解压安装和删除；压缩包根目录存在 `fontpack.json`
+  时按清单顺序导入，没有清单时自动扫描字体文件并排序。候选项按字体顺序逐级回退，
+  最后回退系统字体 `HarmonyOS Sans`；下载、切换或删除后返回键盘自动生效，
+  无需切换其它输入法。下载按钮与模型管理页一致：进度直接填充在按钮背景上，
+  校验中显示加载指示，完成后收缩为圆形勾选动画。TTC 字体需要 API 23 及以上版本，
+  低版本会自动跳过该字体。
 - **剪贴板读取权限**：点击剪贴板工具时立即检查 `READ_PASTEBOARD` 权限；未授权会
   打开主应用按与麦克风相同的流程授权，首次显示系统授权弹窗，拒绝后改为系统设置
   引导。从键盘发起的授权在成功后会自动关闭主应用授权页并回到键盘，未授权状态会显示
@@ -250,6 +259,10 @@ cmake --build /tmp/tiger-host-build -j 8
    主应用与键盘共用 API Key、实时输出和热词。默认结束识别后上屏，可在
    同处开启实时输出。录音会传至火山引擎；未授权、基础
    模式、无网络及私密输入框无法使用。
+8. 在「设置 > 候选字体」下载并启用最小版或全面版字体包，或导入本地字体文件 /
+   `.zip` 字体包；也可切换回系统字体或删除已下载字体包。候选项会按字体包清单顺序
+   逐级回退到系统字体 `HarmonyOS Sans`，返回键盘后自动生效；本地压缩包没有
+   `fontpack.json` 时会按字体文件名扫描并排序，导入后可调整顺序再启用。
 
 ### 试用小艺 26 键皮肤素材
 
@@ -281,6 +294,8 @@ python3 tools/import_celia_skin.py /path/to/skin.zip --background-name keyboard_
 - `entry/src/main/cpp/ime_bridge.cpp`、`napi_init.cpp`：N-API 会话桥接。
 - `entry/src/main/ets/inputmethod/`：输入法扩展生命周期、控制器、模型管理、
   设置存储、类型定义与启用/默认输入法检测（`ImeSetup.ets`）。
+- `entry/src/main/ets/inputmethod/FontPackConfig.ets`、`FontPackManager.ets`、
+  `CandidateFontRuntime.ets`：内置 / 本地字体包清单与校验、下载解压和字体加载回退。
 - `entry/src/main/ets/pages/ImePanel.ets`：软键盘、悬浮候选窗与管理页。
 - `entry/src/main/ets/pages/Onboarding.ets`：主应用启用引导、循环演示动画与
   沉浸式布局。
@@ -290,6 +305,8 @@ python3 tools/import_celia_skin.py /path/to/skin.zip --background-name keyboard_
   并在五套内置方案间切换。
 - `entry/src/main/ets/pages/ModelSettings.ets`：主应用模型管理页，管理共享目录
   中的整句模型，支持下载、暂停、继续、校验与删除。
+- `entry/src/main/ets/pages/FontPackSettings.ets`：主应用候选字体页，管理内置
+  字体包下载 / 删除、本地字体导入排序与当前启用字体包。
 - `entry/src/main/ets/pages/PreferenceSettings.ets`、`CommentSettings.ets`、
   `VoiceSettings.ets`、`LearningSettings.ets`、`PhrasesSettings.ets`、
   `ClipboardSettings.ets`、`PermissionsSettings.ets`、`AboutSettings.ets`：

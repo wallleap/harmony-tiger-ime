@@ -65,6 +65,7 @@ import {
   STORAGE_CLIPBOARD_ITEMS,
   STORAGE_CLIPBOARD_PERMISSION_GRANTED,
   STORAGE_CLIPBOARD_PERMISSION_REQUESTING,
+  STORAGE_CANDIDATE_FONT_FAMILY,
   STORAGE_CHINESE,
   STORAGE_ENTER_ACTION_LABEL,
   STORAGE_FLOATING_CANDIDATES_EXPANDED,
@@ -77,6 +78,7 @@ import {
   STORAGE_TEMPORARY_SOFT_KEYBOARD,
   STORAGE_TOOLBAR_SHORTCUT_IDS,
   STORAGE_TRADITIONAL_INPUT,
+  SYSTEM_FONT_FAMILY,
   TRADITIONAL_VARIANT_GENERAL,
   TRADITIONAL_VARIANT_HONG_KONG,
   TRADITIONAL_VARIANT_TAIWAN,
@@ -334,6 +336,7 @@ const SETTINGS_ENTRIES: SettingsEntry[] = [
   { id: 'phrases', label: '常用语', icon: $r('app.media.ic_phrase_add_line') },
   { id: 'settingsComments', label: '候选注释', icon: $r('app.media.ic_annotation_line') },
   { id: 'settingsCandidate', label: '输入与候选', icon: $r('app.media.ic_candidate_line') },
+  { id: 'fontpack', label: '候选字体', icon: $r('app.media.ic_document_line') },
   { id: 'settingsBehavior', label: '输入行为', icon: $r('app.media.ic_behavior_line') },
   { id: 'settingsKeys', label: '按键设置', icon: $r('app.media.ic_keycap_line') },
   { id: 'settingsVoice', label: '语音输入', icon: $r('app.media.ic_voice_line') },
@@ -1102,6 +1105,7 @@ struct CandidateItemRow {
   @Prop selected: boolean = false;
   @Prop inKeyboard: boolean = false;
   @Prop compact: boolean = false;
+  @Prop fontFamily: string = SYSTEM_FONT_FAMILY;
   @Consume('keyboardDarkMode') darkMode: boolean;
   onTap: () => void = () => {};
 
@@ -1140,12 +1144,14 @@ struct CandidateItemRow {
       Text(`${this.index + 1}`)
         .fontSize(this.inKeyboard ? '10vp' : 12)
         .lineHeight(18)
+        .fontFamily(this.fontFamily)
         .fontColor(this.textColor(true))
         .width(this.compact ? 14 : 24)
         .textAlign(TextAlign.Center)
       Text(this.display)
         .fontSize(this.inKeyboard ? '16vp' : 20)
         .lineHeight(this.inKeyboard ? 22 : 30)
+        .fontFamily(this.fontFamily)
         .fontColor(this.textColor(false))
         .maxLines(this.maxTextLines())
         .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1154,6 +1160,7 @@ struct CandidateItemRow {
         Text(this.annotation)
           .fontSize('12vp')
           .lineHeight(18)
+          .fontFamily(this.fontFamily)
           .fontColor(this.textColor(true))
           .maxLines(this.maxTextLines())
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1394,6 +1401,7 @@ struct ImePanel {
   @StorageLink(STORAGE_FLOATING_CANDIDATES_EXPANDED) floatingCandidatesExpanded: boolean = false;
   @StorageLink(STORAGE_FLOATING_TOOL_REQUEST) @Watch('onFloatingToolRequestChanged')
     floatingToolRequest: FloatingToolRequest = EMPTY_FLOATING_TOOL_REQUEST;
+  @StorageLink(STORAGE_CANDIDATE_FONT_FAMILY) candidateFontFamily: string = SYSTEM_FONT_FAMILY;
 
   @State symbolMode: boolean = false;
   @State numberMode: boolean = false;
@@ -3836,6 +3844,8 @@ struct ImePanel {
 
   private mainAppEntryTarget(entryId: string): MainAppEntryTarget | null {
     switch (entryId) {
+      case 'fontpack':
+        return { page: 'pages/FontPackSettings', section: '' };
       case 'settingsScheme':
         return { page: 'pages/SchemeSettings', section: '' };
       case 'settingsComments':
@@ -3877,6 +3887,15 @@ struct ImePanel {
       entryId = 'settingsComments';
     } else if (entryId === 'keyboardLayout') {
       entryId = 'settingsLayout';
+    }
+    if (entryId === 'fontpack') {
+      const controller = this.controller();
+      if (controller === null) {
+        this.showToast('输入法尚未就绪，请稍后重试');
+        return;
+      }
+      controller.openMainApp('pages/FontPackSettings');
+      return;
     }
     if (entryId === 'clipboard') {
       if (!this.securityFull) {
@@ -7287,12 +7306,14 @@ struct ImePanel {
       Text(`${this.candidateNumber(index)}`)
         .fontSize('10vp')
         .lineHeight(14)
+        .fontFamily(this.candidateFontFamily)
         .fontColor(this.keyboardColor(this.candidateSelected(index)
           ? $r('app.color.text_inverse')
           : $r('app.color.text_secondary')))
       Text(item.display)
         .fontSize('16vp')
         .lineHeight(22)
+        .fontFamily(this.candidateFontFamily)
         .fontColor(this.keyboardColor(this.candidateSelected(index)
           ? $r('app.color.text_inverse')
           : $r('app.color.text_primary')))
@@ -7301,6 +7322,7 @@ struct ImePanel {
         Text(this.candidateAnnotation(item))
           .fontSize('10vp')
           .lineHeight(14)
+          .fontFamily(this.candidateFontFamily)
           .fontColor(this.keyboardColor(this.candidateSelected(index)
             ? $r('app.color.text_inverse')
             : $r('app.color.text_secondary')))
@@ -7681,6 +7703,7 @@ struct ImePanel {
               selected: this.snapshot.selectedCandidate === index,
               inKeyboard: true,
               compact: true,
+              fontFamily: this.candidateFontFamily,
               onTap: () => {
                 this.candidatesExpanded = false;
                 this.chooseCandidateAt(index, true);
@@ -9000,6 +9023,7 @@ struct ImePanel {
               annotation: this.candidateAnnotation(item),
               selected: this.snapshot.selectedCandidate === index,
               inKeyboard: true,
+              fontFamily: this.candidateFontFamily,
               onTap: () => {
                 this.setFloatingCandidatesExpanded(false);
                 this.chooseCandidate(index);

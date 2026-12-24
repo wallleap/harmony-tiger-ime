@@ -45,6 +45,17 @@ export const STORAGE_CLIPBOARD_PERMISSION_GRANTED: string = 'imeClipboardPermiss
 export const STORAGE_CLIPBOARD_PERMISSION_REQUESTING: string = 'imeClipboardPermissionRequesting';
 export const STORAGE_FLOATING_CANDIDATES_EXPANDED: string = 'imeFloatingCandidatesExpanded';
 export const STORAGE_FLOATING_TOOL_REQUEST: string = 'imeFloatingToolRequest';
+export const STORAGE_CANDIDATE_FONT_FAMILY: string = 'imeCandidateFontFamily';
+export const SYSTEM_FONT_FAMILY: string = 'HarmonyOS Sans';
+export const FONT_PACK_OFF: string = 'off';
+export const FONT_PACK_MINIMAL: string = 'tiger-fonts-minimal';
+export const FONT_PACK_FULL: string = 'tiger-fonts-full';
+export const FONT_PACK_CUSTOM: string = 'custom';
+export const FONT_PACK_IDS: string[] = [
+  FONT_PACK_MINIMAL,
+  FONT_PACK_FULL,
+  FONT_PACK_CUSTOM
+];
 export const FLOATING_TOOLBAR_HEIGHT: number = 48;
 export const FLOATING_TOOLBAR_WIDTH: number = 261;
 export const FLOATING_TOOLBAR_WINDOW_WIDTH: number = 285;
@@ -116,6 +127,7 @@ export interface SnapshotView {
 
 export interface ImeSettings {
   schemeId: string;
+  candidateFontPackId: string;
   maxCodeLength: number;
   pageSize: number;
   shiftToggle: boolean;
@@ -155,6 +167,18 @@ export interface ModelView {
   modelLoaded: boolean;
   modelBytes: number;
   canDownload: boolean;
+}
+
+export interface FontPackView {
+  packId: string;
+  state: string;
+  message: string;
+  downloaded: number;
+  total: number;
+  progress: number;
+  fontCount: number;
+  installed: boolean;
+  enabled: boolean;
 }
 
 export interface StatusView {
@@ -221,6 +245,7 @@ export const EMPTY_SNAPSHOT: SnapshotView = {
 
 export const DEFAULT_SETTINGS: ImeSettings = {
   schemeId: DEFAULT_SCHEME_ID,
+  candidateFontPackId: FONT_PACK_OFF,
   maxCodeLength: 4,
   pageSize: 5,
   shiftToggle: true,
@@ -303,6 +328,7 @@ export function clonePhraseItems(source: PhraseItemView[]): PhraseItemView[] {
 export function cloneSettings(source: ImeSettings): ImeSettings {
   return {
     schemeId: source.schemeId,
+    candidateFontPackId: normalizeFontPackId(source.candidateFontPackId),
     maxCodeLength: source.maxCodeLength,
     pageSize: source.pageSize,
     shiftToggle: source.shiftToggle,
@@ -329,6 +355,13 @@ export function cloneSettings(source: ImeSettings): ImeSettings {
     performanceDiagnostics: source.performanceDiagnostics,
     commonCharsetOnly: source.commonCharsetOnly
   };
+}
+
+export function normalizeFontPackId(value: string | undefined): string {
+  if (value !== undefined && FONT_PACK_IDS.indexOf(value) >= 0) {
+    return value;
+  }
+  return FONT_PACK_OFF;
 }
 
 export const DEFAULT_KEYBOARD_LAYOUT: number = 26;
@@ -409,6 +442,7 @@ export function normalizeSettings(input: ImeSettings): ImeSettings {
     ? legacyCommentEnabled : input.commentFullCode === true;
   return {
     schemeId: normalizeSchemeId(input.schemeId),
+    candidateFontPackId: normalizeFontPackId(input.candidateFontPackId),
     maxCodeLength: clampSettingNumber(input.maxCodeLength, DEFAULT_SETTINGS.maxCodeLength, 1, 16),
     pageSize: clampSettingNumber(input.pageSize, DEFAULT_SETTINGS.pageSize, 1, 10),
     shiftToggle: input.shiftToggle === true,
@@ -436,5 +470,19 @@ export function normalizeSettings(input: ImeSettings): ImeSettings {
     keySwipeDownEnabled: input.keySwipeDownEnabled === true,
     performanceDiagnostics: input.performanceDiagnostics === true,
     commonCharsetOnly: input.commonCharsetOnly === true
+  };
+}
+
+export function defaultFontPackView(packId: string): FontPackView {
+  return {
+    packId: packId,
+    state: 'absent',
+    message: '',
+    downloaded: 0,
+    total: 0,
+    progress: 0,
+    fontCount: 0,
+    installed: false,
+    enabled: false
   };
 }
