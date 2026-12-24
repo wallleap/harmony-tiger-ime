@@ -53,15 +53,16 @@ export const FONT_PACK_MINIMAL_FALLBACK_URL: string =
   'https://static.oicode.cn/tiger/tiger-fonts-minimal.zip';
 export const FONT_PACK_FULL_FALLBACK_URL: string =
   'https://static.oicode.cn/tiger/tiger-fonts-full.zip';
-export const FONT_PACK_MINIMAL_SIZE_BYTES: number = 15082800;
+export const FONT_PACK_MINIMAL_SIZE_BYTES: number = 15149616;
 export const FONT_PACK_MINIMAL_SHA256: string =
-  'a8b27cab9ac33d1866d9e8b270d5869f1b156ab953713f004ac9abc8b8e6edc1';
-export const FONT_PACK_FULL_SIZE_BYTES: number = 69929685;
+  'f6afc7ba8ce8c21bc43a454824183a718acc702de029ce8a6d2fef6a84eacf8d';
+export const FONT_PACK_FULL_SIZE_BYTES: number = 69996737;
 export const FONT_PACK_FULL_SHA256: string =
-  'bc59bf11cb340dc497c480c604b949fa1bb719271155fa991c9dea56bfaddf18';
+  'adec80d8dcb942d5b4aa8be79602c4e830093e387862f67aa4daa2c38db03ed8';
 
 export const FONT_PACK_MINIMAL_FILES: string[] = [
   'TumanPUA.ttf',
+  'WubiPUA.ttf',
   'LXGWWenKaiGBScreen.ttf',
   'CJK-extJ.ttf'
 ];
@@ -69,6 +70,7 @@ export const FONT_PACK_FULL_FILES: string[] = [
   'Consolas.ttf',
   'PingFangSC-Medium.otf',
   'TumanPUA.ttf',
+  'WubiPUA.ttf',
   'TH-Times.ttc',
   'TH-Tshyn-P0.ttf',
   'TH-Tshyn-P1.ttf',
@@ -91,7 +93,7 @@ export const FONT_PACK_MINIMAL_DESCRIPTOR: BuiltinFontPackDescriptor = {
   packId: FONT_PACK_MINIMAL,
   name: '最小版字体包',
   version: '2026.12.24',
-  description: '3 个字体 · 适合日常输入',
+  description: '4 个字体 · 适合日常输入',
   priorityUrl: FONT_PACK_MINIMAL_PRIORITY_URL,
   downloadUrl: FONT_PACK_MINIMAL_URL,
   fallbackUrl: FONT_PACK_MINIMAL_FALLBACK_URL,
@@ -105,7 +107,7 @@ export const FONT_PACK_FULL_DESCRIPTOR: BuiltinFontPackDescriptor = {
   packId: FONT_PACK_FULL,
   name: '全面版字体包',
   version: '2026.12.24',
-  description: '10 个字体 · 覆盖更多生僻字与符号',
+  description: '11 个字体 · 覆盖更多生僻字与符号',
   priorityUrl: FONT_PACK_FULL_PRIORITY_URL,
   downloadUrl: FONT_PACK_FULL_URL,
   fallbackUrl: FONT_PACK_FULL_FALLBACK_URL,
@@ -144,10 +146,10 @@ export function fontPackDisplayName(packId: string): string {
 
 export function fontPackSummary(packId: string): string {
   if (packId === FONT_PACK_MINIMAL) {
-    return '3 个字体 · 约 14.4 MiB';
+    return '4 个字体 · 约 14.4 MiB';
   }
   if (packId === FONT_PACK_FULL) {
-    return '10 个字体 · 约 66.7 MiB';
+    return '11 个字体 · 约 66.8 MiB';
   }
   return '';
 }
