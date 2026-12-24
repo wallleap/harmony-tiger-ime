@@ -337,7 +337,6 @@ struct Onboarding {
     this.notice = '';
     this.noticeIsError = false;
     try {
-      await this.prepareSchemeResources();
       const opened = await this.openSystemInputMethodSettings();
       if (!opened) {
         this.showNotice(`系统未打开输入法设置，请前往“${this.inputMethodSettingPath()}”中启用并选择“寅虎输入法”。`, true);
@@ -347,6 +346,7 @@ struct Onboarding {
     } finally {
       this.opening = false;
     }
+    this.prepareSchemeResources();
   }
 
   private async prepareSchemeResources(): Promise<void> {
@@ -907,7 +907,14 @@ struct Onboarding {
     .width('100%')
     .constraintSize({ maxWidth: this.demoCardMaxWidth() })
     .height(this.guideCardHeight())
-    .hitTestBehavior(HitTestMode.None)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+    .onClick(() => {
+      if (this.imeEnabled) {
+        this.chooseInputMethod();
+      } else if (!this.opening) {
+        this.openInputMethodSettingsSheet();
+      }
+    })
   }
 
   @Builder
