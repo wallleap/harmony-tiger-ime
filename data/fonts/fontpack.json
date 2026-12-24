@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "packId": "tiger-fonts-full",
+  "name": "Tiger 输入法字体包（全面版）",
+  "version": "2026.12.24",
+  "fonts": [
+    {
+      "file": "Consolas.ttf",
+      "family": "Tiger_Consolas",
+      "sha256": "ca23a72bc345a7aad65e60baaf36632dc547de2b60c181a68a835f87a7045c96",
+      "size": 96772,
+      "license": "(c) 2004 Microsoft Corporation. All rights reserved. Microsoft supplied font."
+    },
+    {
+      "file": "PingFangSC-Medium.otf",
+      "family": "Tiger_PingFangSC_Medium",
+      "sha256": "8e6a0b3fba3aa759bf84e51f6d52558aa869c7aa9b74e159891175235ede9f63",
+      "size": 13089512,
+      "license": "(c) 2015 DynaComware. All rights reserved."
+    },
+    {
+      "file": "TumanPUA.ttf",
+      "family": "Tiger_TumanPUA",
+      "sha256": "9239f5a7c00a5301a713237975c7b3b4f746f8c07647fb2dc003e1603fa00b00",
+      "size": 204112,
+      "license": "(c) Sunman Computer / Freeman Xie. All rights reserved."
+    },
+    {
+      "file": "WubiPUA.ttf",
+      "family": "Tiger_WubiPUA",
+      "sha256": "e8853ac6584fe43feffeb6263164a69950fec84e536fc28314fb43d5cb391d24",
+      "size": 61416
+    },
+    {
+      "file": "TH-Times.ttc",
+      "family": "Tiger_TH_Times",
+      "sha256": "68271116c156ff8946b843036674c27476f471218cebf821a594b276984e47a2",
+      "size": 4787672,
+      "license": "Copyright TH-fonts",
+      "collectionIndex": 0
+    },
+    {
+      "file": "TH-Tshyn-P0.ttf",
+      "family": "Tiger_TH_Tshyn_P0",
+      "sha256": "85861e13c72db1f75aa2352c57d40e851e09c8fb5dd0d688922dd9f23f60fb64",
+      "size": 20147448,
+      "license": "Copyright TH-fonts"
+    },
+    {
+      "file": "TH-Tshyn-P1.ttf",
+      "family": "Tiger_TH_Tshyn_P1",
+      "sha256": "4520cc186e04eb94f542d7db15fe220289f7d982e74b5770e0920a8b52b22577",
+      "size": 15921536,
+      "license": "Copyright TH-fonts"
+    },
+    {
+      "file": "TH-Tshyn-P2.ttf",
+      "family": "Tiger_TH_Tshyn_P2",
+      "sha256": "b7bd98637e0f9cce0794f1f490a962e22de1f8755dae3e416a2abfc386cf8db9",
+      "size": 24396480,
+      "license": "Copyright TH-fonts"
+    },
+    {
+      "file": "TH-Tshyn-P16.ttf",
+      "family": "Tiger_TH_Tshyn_P16",
+      "sha256": "cf26e2f41a6830e9c7a0c13b2c28cdd10eedfc2931409c447f21a7fd050a4c96",
+      "size": 24735256,
+      "license": "Copyright TH-fonts"
+    },
+    {
+      "file": "LXGWWenKaiGBScreen.ttf",
+      "family": "Tiger_LXGWWenKaiGBScreen",
+      "sha256": "18c4ad0bede8717643bb06d81ac8e56b0f13d1426030e753ecfcbf8990404639",
+      "size": 19451480,
+      "license": "SIL Open Font License 1.1 (Copyright 2021-2024 LXGW)"
+    },
+    {
+      "file": "CJK-extJ.ttf",
+      "family": "Tiger_CJK_extJ",
+      "sha256": "7e088d966db5a1af9bb9cb64c729809f2d9e552692b3074d280128a9195593b5",
+      "size": 2465976,
+      "license": "Only private used!"
+    }
+  ]
+}
