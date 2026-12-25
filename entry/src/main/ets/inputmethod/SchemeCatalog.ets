@@ -13,17 +13,17 @@ export const IME_SCHEMES: ImeScheme[] = [
   {
     id: 'wubi86',
     name: '五笔86',
-    description: '五笔 86 字词 · 注释 / 拼音 / U 区',
+    description: '五笔 86 字词 · 注释 / 拆分 / 拼音 / U 区',
     hasSentence: false,
-    hasSplit: false,
+    hasSplit: true,
     resources: ['main.tcd']
   },
   {
     id: 'wubi86_sentence',
     name: '五笔86整句',
-    description: '五笔 86 整句 · 注释 / 拼音 / U 区',
+    description: '五笔 86 整句 · 注释 / 拆分 / 拼音 / U 区',
     hasSentence: true,
-    hasSplit: false,
+    hasSplit: true,
     resources: ['main.tcd', 'main.tcd.sentence.tcd', 'main.tcd.supplement.tcd']
   },
   {
