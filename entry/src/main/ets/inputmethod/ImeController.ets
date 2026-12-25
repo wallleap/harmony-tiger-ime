@@ -153,8 +153,10 @@ import {
   withNumberSetting
 } from './SettingsMutations';
 import { validateVoiceApiKeyConnection, VoiceAsr } from './VoiceAsr';
+import { resolveVoiceEngine, VoiceEngineName } from './VoiceEnginePolicy';
 import { hasMicrophonePermission } from './VoicePermission';
 import { VoiceSettingsStore } from './VoiceSettingsStore';
+import { releaseSharedXiaoyiEngine, XiaoyiVoiceAsr } from './VoiceXiaoyiAsr';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'TigerController';
@@ -505,7 +507,7 @@ export class ImeController {
   private latestDecodeRequestSequence: number = 0;
   private localTarget: LocalTextTarget | null = null;
   private localLiteralMode: boolean = false;
-  private voice: VoiceAsr | null = null;
+  private voice: VoiceAsr | XiaoyiVoiceAsr | null = null;
   private voiceText: string = '';
   private voiceSequence: number = 0;
   private voiceExpectedCursor: number = -1;
@@ -1311,6 +1313,7 @@ export class ImeController {
   onDestroy(): void {
     this.clearPerformanceRequest();
     this.cancelVoice();
+    releaseSharedXiaoyiEngine();
     this.cancelClipboardPermissionWait();
     this.destroyed = true;
     this.candidateFontRuntime.dispose();
@@ -4022,6 +4025,9 @@ export class ImeController {
       throw new Error(detail);
     }
     this.savedVoiceKey = value;
+    if (this.voice !== null) {
+      this.cancelVoice();
+    }
     if (value.length > 0) {
       this.scrubVoiceKeyFromClipboardHistory(value);
     }
@@ -4082,6 +4088,27 @@ export class ImeController {
 
   private async checkVoiceKey(sequence: number): Promise<void> {
     try {
+      if (resolveVoiceEngine(this.settings.voiceEngine, this.voiceKeyStore.hasSavedKey()) === 'xiaoyi') {
+        let xiaoyiHotwords: string[] = [];
+        try {
+          xiaoyiHotwords = await this.voiceKeyStore.loadHotwords();
+        } catch (_error) {
+          xiaoyiHotwords = [];
+        }
+        if (sequence !== this.voiceSequence) {
+          return;
+        }
+        this.voicePreflight = false;
+        if (!this.voiceHoldActive || this.inputClient === null) {
+          AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
+          AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
+          this.voiceToolbarTrigger = false;
+          this.voiceContinuousPending = false;
+          return;
+        }
+        this.connectVoice('', xiaoyiHotwords, sequence);
+        return;
+      }
       const key = await this.voiceKeyStore.load();
       let hotwords: string[] = [];
       try {
@@ -4283,6 +4310,21 @@ export class ImeController {
     this.voiceContinuousPending = true;
   }
 
+  setVoiceEngine(engine: string): void {
+    if (engine !== 'xiaoyi' && engine !== 'doubao') {
+      return;
+    }
+    if (this.settings.voiceEngine === engine) {
+      return;
+    }
+    if (this.voice !== null) {
+      this.cancelVoice();
+    }
+    const next = cloneSettings(this.settings);
+    next.voiceEngine = engine;
+    this.applySettings(next);
+  }
+
   private connectVoice(key: string, hotwords: string[], sequence: number): void {
     this.voiceText = '';
     this.voiceExpectedCursor = -1;
@@ -4297,77 +4339,80 @@ export class ImeController {
       AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, true);
     }
     AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'connecting');
-    const voice = new VoiceAsr(
-      (text: string) => {
-        if (sequence !== this.voiceSequence || this.voice !== voice) {
-          return;
-        }
-        if (this.voicePreviewInEditor && !this.voiceEditorCursorUnchanged()) {
-          this.cancelVoiceAfterEditorChange();
-          return;
-        }
-        const convertedText = this.convertTraditionalLiteral(text);
-        this.voiceText = convertedText;
-        AppStorage.setOrCreate(STORAGE_VOICE_TEXT, convertedText);
-        if (AppStorage.get<string>(STORAGE_VOICE_STATE) !== 'finishing') {
-          AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'recording');
-        }
-        if (this.voicePreviewInEditor) {
-          this.updateEditorPreview('', convertedText);
-          this.voicePreviewLength = convertedText.length;
-          this.voicePreviewMaxLength = Math.max(this.voicePreviewMaxLength, convertedText.length);
-        }
-      },
-      (text: string) => {
-        if (sequence !== this.voiceSequence || this.voice !== voice) {
-          return;
-        }
-        if (this.voicePreviewInEditor && !this.voiceEditorCursorUnchanged()) {
-          this.cancelVoiceAfterEditorChange();
-          return;
-        }
-        const convertedText = this.convertTraditionalLiteral(text);
-        this.voiceText = convertedText;
-        this.updateEditorPreview(convertedText, '');
-        this.voice = null;
-        this.voiceToolbarTrigger = false;
-        this.voicePreviewInEditor = false;
-        this.voicePhysicalTrigger = false;
-        this.voicePreviewLength = 0;
-        this.voicePreviewMaxLength = 0;
-        this.voiceExpectedCursor = -1;
-        const newline = this.voiceNewlinePending;
-        this.voiceNewlinePending = false;
-        AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, false);
-        AppStorage.setOrCreate(STORAGE_VOICE_TEXT, '');
-        AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
-        AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
-        if (newline) {
-          this.enterNewline();
-        }
-      },
-      (message: string) => {
-        if (sequence !== this.voiceSequence || this.voice !== voice) {
-          return;
-        }
-        this.cancelVoice();
-        AppStorage.setOrCreate(STORAGE_VOICE_STATE, message);
-      },
-      (level: number) => {
-        if (sequence !== this.voiceSequence || this.voice !== voice) {
-          return;
-        }
-        const state = AppStorage.get<string>(STORAGE_VOICE_STATE);
-        if (state === 'finishing' || state === 'idle') {
-          AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
-          return;
-        }
-        AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, level);
-        if (state !== 'recording') {
-          AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'recording');
-        }
+    const engine: VoiceEngineName = resolveVoiceEngine(this.settings.voiceEngine, key.length > 0);
+    let voice: VoiceAsr | XiaoyiVoiceAsr | null = null;
+    const onPreview = (text: string): void => {
+      if (voice === null || sequence !== this.voiceSequence) {
+        return;
       }
-    );
+      if (this.voicePreviewInEditor && !this.voiceEditorCursorUnchanged()) {
+        this.cancelVoiceAfterEditorChange();
+        return;
+      }
+      const convertedText = this.convertTraditionalLiteral(text);
+      this.voiceText = convertedText;
+      AppStorage.setOrCreate(STORAGE_VOICE_TEXT, convertedText);
+      if (AppStorage.get<string>(STORAGE_VOICE_STATE) !== 'finishing') {
+        AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'recording');
+      }
+      if (this.voicePreviewInEditor) {
+        this.updateEditorPreview('', convertedText);
+        this.voicePreviewLength = convertedText.length;
+        this.voicePreviewMaxLength = Math.max(this.voicePreviewMaxLength, convertedText.length);
+      }
+    };
+    const onComplete = (text: string): void => {
+      if (voice === null || sequence !== this.voiceSequence) {
+        return;
+      }
+      if (this.voicePreviewInEditor && !this.voiceEditorCursorUnchanged()) {
+        this.cancelVoiceAfterEditorChange();
+        return;
+      }
+      const convertedText = this.convertTraditionalLiteral(text);
+      this.voiceText = convertedText;
+      this.updateEditorPreview(convertedText, '');
+      this.voice = null;
+      this.voiceToolbarTrigger = false;
+      this.voicePreviewInEditor = false;
+      this.voicePhysicalTrigger = false;
+      this.voicePreviewLength = 0;
+      this.voicePreviewMaxLength = 0;
+      this.voiceExpectedCursor = -1;
+      const newline = this.voiceNewlinePending;
+      this.voiceNewlinePending = false;
+      AppStorage.setOrCreate(STORAGE_VOICE_CONTINUOUS, false);
+      AppStorage.setOrCreate(STORAGE_VOICE_TEXT, '');
+      AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
+      AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'idle');
+      if (newline) {
+        this.enterNewline();
+      }
+    };
+    const onFailure = (message: string): void => {
+      if (voice === null || sequence !== this.voiceSequence) {
+        return;
+      }
+      this.cancelVoice();
+      AppStorage.setOrCreate(STORAGE_VOICE_STATE, message);
+    };
+    const onLevel = (level: number): void => {
+      if (voice === null || sequence !== this.voiceSequence) {
+        return;
+      }
+      const state = AppStorage.get<string>(STORAGE_VOICE_STATE);
+      if (state === 'finishing' || state === 'idle') {
+        AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, 0);
+        return;
+      }
+      AppStorage.setOrCreate(STORAGE_VOICE_LEVEL, level);
+      if (state !== 'recording') {
+        AppStorage.setOrCreate(STORAGE_VOICE_STATE, 'recording');
+      }
+    };
+    voice = engine === 'xiaoyi'
+      ? new XiaoyiVoiceAsr(onPreview, onComplete, onFailure, onLevel)
+      : new VoiceAsr(onPreview, onComplete, onFailure, onLevel);
     this.voice = voice;
     if (this.snapshot.raw.length > 0) {
       this.space();
@@ -4395,12 +4440,16 @@ export class ImeController {
         this.voiceExpectedCursor = -1;
       }
     });
-    voice.start(key, hotwords).catch(() => {
+    const startPromise = engine === 'xiaoyi'
+      ? (voice as XiaoyiVoiceAsr).start(hotwords)
+      : (voice as VoiceAsr).start(key, hotwords);
+    startPromise.catch(() => {
       if (sequence !== this.voiceSequence) {
         return;
       }
       this.cancelVoice();
-      AppStorage.setOrCreate(STORAGE_VOICE_STATE, '语音识别连接失败');
+      AppStorage.setOrCreate(STORAGE_VOICE_STATE, engine === 'xiaoyi'
+        ? '小艺语音识别启动失败' : '语音识别连接失败');
     });
   }
 

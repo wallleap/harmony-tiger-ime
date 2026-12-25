@@ -133,9 +133,13 @@ struct Settings {
       const voice = new VoiceSettingsStore(configDirectory(storage.root));
       const voiceKeySaved = voice.hasSavedKey();
       const words = await voice.loadHotwords();
-      this.voiceSubtitle = voiceKeySaved
-        ? `API Key 已配置${words.length > 0 ? ` · ${words.length} 个热词` : ''}`
-        : (words.length > 0 ? `未配置 API Key · ${words.length} 个热词` : 'API Key、实时输出与语音热词');
+      if (settings.voiceEngine === 'xiaoyi' || (settings.voiceEngine === 'auto' && !voiceKeySaved)) {
+        this.voiceSubtitle = '小艺本地离线识别 · 实时输出与热词';
+      } else {
+        this.voiceSubtitle = voiceKeySaved
+          ? `豆包云语音 · API Key 已配置${words.length > 0 ? ` · ${words.length} 个热词` : ''}`
+          : (words.length > 0 ? '豆包云语音 · 未配置 API Key' : '豆包云语音 · 待配置 API Key');
+      }
       this.labSubtitle = settings.performanceDiagnostics
         ? '性能诊断日志已开启' : '性能诊断日志与实验功能';
     } catch (_error) {

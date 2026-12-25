@@ -9,12 +9,45 @@ import {
 import { hasMicrophonePermission, requestMicrophonePermissionWithGuide } from '../inputmethod/VoicePermission';
 import { VOICE_HOTWORD_LIMIT, VoiceSettingsStore } from '../inputmethod/VoiceSettingsStore';
 import { validateVoiceApiKeyConnection } from '../inputmethod/VoiceAsr';
+import { resolveVoiceEngine } from '../inputmethod/VoiceEnginePolicy';
 import { withBooleanSetting } from '../inputmethod/SettingsMutations';
 import { SettingsStore } from '../inputmethod/SettingsStore';
 import { configDirectory, openSharedSettings, resolveStorageRoot } from '../inputmethod/SharedStorage';
 
 interface InfoRouteParams {
   type: string;
+}
+
+@Component
+struct VoiceEngineOption {
+  @Prop label: string = '';
+  @Prop selected: boolean = false;
+  onSelect: () => void = () => {};
+
+  build() {
+    Row({ space: 4 }) {
+      if (this.selected) {
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(14)
+          .fontColor([Color.White])
+      }
+      Text(this.label)
+        .fontSize(14)
+        .fontColor(this.selected ? Color.White : $r('app.color.text_primary'))
+        .maxLines(1)
+    }
+    .layoutWeight(1)
+    .height(36)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .borderRadius(18)
+    .backgroundColor(this.selected ? $r('app.color.brand_primary') : $r('app.color.bg_control'))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+    .accessibilityText(this.label)
+    .onClick(() => {
+      this.onSelect();
+    })
+  }
 }
 
 @Entry
@@ -25,6 +58,7 @@ struct VoiceSettings {
   @State navigationIndicatorHeight: number = 0;
   @State loaded: boolean = false;
   @State voiceLiveOutput: boolean = false;
+  @State voiceEngine: string = 'auto';
   @State keySaved: boolean = false;
   @State keyDraft: string = '';
   @State keyMessage: string = '';
@@ -81,13 +115,39 @@ struct VoiceSettings {
       const storage = await resolveStorageRoot(this.uiContext());
       this.store = await openSharedSettings(this.uiContext());
       this.voice = new VoiceSettingsStore(configDirectory(storage.root));
-      this.voiceLiveOutput = this.store.load().voiceLiveOutput;
+      const currentSettings = this.store.load();
+      this.voiceLiveOutput = currentSettings.voiceLiveOutput;
+      this.voiceEngine = currentSettings.voiceEngine;
       this.keySaved = this.voice.hasSavedKey();
       this.hotwordsDraft = (await this.voice.loadHotwords()).join('，');
       this.refreshPermissionState();
       this.loaded = true;
     } catch (_error) {
       this.keyMessage = '语音设置读取失败，请返回后重试';
+    }
+  }
+
+  private activeEngine(): string {
+    return resolveVoiceEngine(this.voiceEngine, this.keySaved);
+  }
+
+  private isXiaoyiSelected(): boolean {
+    return this.activeEngine() === 'xiaoyi';
+  }
+
+  private async selectVoiceEngine(engine: string): Promise<void> {
+    if (this.store === undefined || this.voiceEngine === engine) {
+      return;
+    }
+    const previous = this.voiceEngine;
+    const nextSettings = this.store.load();
+    nextSettings.voiceEngine = engine;
+    try {
+      this.store.save(nextSettings);
+      this.voiceEngine = nextSettings.voiceEngine;
+    } catch (_error) {
+      this.voiceEngine = previous;
+      this.showToast('识别引擎切换失败，请稍后重试');
     }
   }
 
@@ -341,6 +401,43 @@ struct VoiceSettings {
             .backgroundColor($r('app.color.bg_surface'))
             .borderRadius(16)
 
+            Column({ space: 10 }) {
+              Text('识别引擎')
+                .fontSize(16)
+                .lineHeight(24)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_primary'))
+                .width('100%')
+              Row({ space: 8 }) {
+                VoiceEngineOption({
+                  label: '小艺（本地离线）',
+                  selected: this.isXiaoyiSelected(),
+                  onSelect: () => {
+                    this.selectVoiceEngine('xiaoyi');
+                  }
+                })
+                VoiceEngineOption({
+                  label: '豆包（云端 API）',
+                  selected: !this.isXiaoyiSelected(),
+                  onSelect: () => {
+                    this.selectVoiceEngine('doubao');
+                  }
+                })
+              }
+              .width('100%')
+              Text(this.isXiaoyiSelected()
+                ? '使用华为系统本地语音识别，免 API Key，支持中文普通话。未手动切换前默认在已保存 Key 时使用豆包、未保存时使用小艺。'
+                : '使用火山引擎豆包实时语音识别，支持高准确率模型；需要联网并配置 API Key。')
+                .fontSize(12)
+                .lineHeight(18)
+                .fontColor($r('app.color.text_secondary'))
+                .width('100%')
+            }
+            .width('100%')
+            .padding(16)
+            .backgroundColor($r('app.color.bg_surface'))
+            .borderRadius(16)
+
             Column() {
               SettingsSwitchRow({
                 title: '实时输出',
@@ -379,58 +476,60 @@ struct VoiceSettings {
             .backgroundColor($r('app.color.bg_surface'))
             .borderRadius(16)
 
-            Column({ space: 10 }) {
-              Text('API Key')
-                .fontSize(16)
-                .lineHeight(24)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.text_primary'))
-                .width('100%')
-              Text(this.keySaved ? '已保存到安全存储，输入新 Key 可覆盖。' : '未配置。密钥由火山引擎语音服务使用，仅在需要时读取。')
-                .fontSize(12)
-                .lineHeight(18)
-                .fontColor($r('app.color.text_secondary'))
-                .width('100%')
-              TextInput({ text: this.keyDraft, placeholder: '输入新的 API Key' })
-                .type(InputType.Password)
-                .height(44)
-                .fontSize(15)
-                .fontColor($r('app.color.text_primary'))
-                .placeholderColor($r('app.color.text_tertiary'))
-                .backgroundColor($r('app.color.bg_surface_nested'))
-                .borderRadius(12)
-                .onChange((value: string) => {
-                  this.keyDraft = value;
-                  this.keyMessage = '';
-                })
-              Row({ space: 8 }) {
-                this.TextButton('获取 API Key', false, () => {
-                  this.openGuide();
-                })
-                Blank()
-                if (this.keySaved) {
-                  this.TextButton('清除 Key', true, () => {
-                    this.clearKey();
-                  })
-                }
-                this.PrimaryButton(this.keySaving ? '保存中' : '保存 Key', !this.keySaving && this.keyDraft.trim().length > 0, () => {
-                  this.saveKey();
-                })
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
-              if (this.keyMessage.length > 0) {
-                Text(this.keyMessage)
+            if (!this.isXiaoyiSelected()) {
+              Column({ space: 10 }) {
+                Text('API Key')
+                  .fontSize(16)
+                  .lineHeight(24)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.text_primary'))
+                  .width('100%')
+                Text(this.keySaved ? '已保存到安全存储，输入新 Key 可覆盖。' : '未配置。密钥由火山引擎语音服务使用，仅在需要时读取。')
                   .fontSize(12)
                   .lineHeight(18)
                   .fontColor($r('app.color.text_secondary'))
                   .width('100%')
+                TextInput({ text: this.keyDraft, placeholder: '输入新的 API Key' })
+                  .type(InputType.Password)
+                  .height(44)
+                  .fontSize(15)
+                  .fontColor($r('app.color.text_primary'))
+                  .placeholderColor($r('app.color.text_tertiary'))
+                  .backgroundColor($r('app.color.bg_surface_nested'))
+                  .borderRadius(12)
+                  .onChange((value: string) => {
+                    this.keyDraft = value;
+                    this.keyMessage = '';
+                  })
+                Row({ space: 8 }) {
+                  this.TextButton('获取 API Key', false, () => {
+                    this.openGuide();
+                  })
+                  Blank()
+                  if (this.keySaved) {
+                    this.TextButton('清除 Key', true, () => {
+                      this.clearKey();
+                    })
+                  }
+                  this.PrimaryButton(this.keySaving ? '保存中' : '保存 Key', !this.keySaving && this.keyDraft.trim().length > 0, () => {
+                    this.saveKey();
+                  })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+                if (this.keyMessage.length > 0) {
+                  Text(this.keyMessage)
+                    .fontSize(12)
+                    .lineHeight(18)
+                    .fontColor($r('app.color.text_secondary'))
+                    .width('100%')
+                }
               }
-            }
-            .width('100%')
-            .padding(16)
-            .backgroundColor($r('app.color.bg_surface'))
-            .borderRadius(16)
+              .width('100%')
+              .padding(16)
+              .backgroundColor($r('app.color.bg_surface'))
+              .borderRadius(16)
+              }
 
             Column({ space: 10 }) {
               Text('语音热词')
@@ -439,7 +538,9 @@ struct VoiceSettings {
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.text_primary'))
                 .width('100%')
-              Text(`使用逗号、顿号或换行分隔，最多 ${VOICE_HOTWORD_LIMIT} 个；可改善人名、品牌及专业术语识别。`)
+              Text(this.isXiaoyiSelected()
+                ? '使用逗号、顿号或换行分隔；小艺仅采用其中 2–20 个字符的热词（最多 200 个）。'
+                : `使用逗号、顿号或换行分隔，最多 ${VOICE_HOTWORD_LIMIT} 个；可改善人名、品牌及专业术语识别。`)
                 .fontSize(12)
                 .lineHeight(18)
                 .fontColor($r('app.color.text_secondary'))
@@ -481,7 +582,9 @@ struct VoiceSettings {
             .backgroundColor($r('app.color.bg_surface'))
             .borderRadius(16)
 
-            Text('云语音会将录音发送至火山引擎进行识别；本地键盘输入与整句模型不依赖该服务')
+            Text(this.isXiaoyiSelected()
+              ? '小艺语音在设备本地离线识别，录音不会发送至火山引擎'
+              : '云语音会将录音发送至火山引擎进行识别；本地键盘输入与整句模型不依赖该服务')
               .fontSize(12)
               .lineHeight(18)
               .fontColor($r('app.color.text_tertiary'))

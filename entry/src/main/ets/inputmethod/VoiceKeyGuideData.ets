@@ -8,7 +8,7 @@ export const VOICE_KEY_OFFICIAL_DOC_URL: string =
   'https://docs.volcengine.com/docs/doubao-voice/real-time-speech-recognition?lang=zh';
 
 export const VOICE_KEY_GUIDE_INTRO: string =
-  '虎码语音输入使用豆包流式语音识别模型 2.0（seed-asr-realtime-2.0）。需要在火山引擎开通服务，并获取新版豆包语音控制台的 API Key。';
+  '虎码语音输入支持小艺（本地离线）与豆包（云端 API）两种引擎。小艺免 API Key 开箱即用；本指引仅适用于选择豆包引擎时，使用豆包流式语音识别模型 2.0（seed-asr-realtime-2.0），需在火山引擎开通服务并获取 API Key。';
 
 export const VOICE_KEY_GUIDE_SECTIONS: VoiceKeyGuideSection[] = [
   {
@@ -46,6 +46,13 @@ export const VOICE_KEY_GUIDE_SECTIONS: VoiceKeyGuideSection[] = [
       '检查输入法「完整体验模式」、麦克风权限、Key 所属项目及语音识别服务开通状态。',
       '控制台入口：' + VOICE_KEY_CONSOLE_URL,
       '官方实时语音识别文档：' + VOICE_KEY_OFFICIAL_DOC_URL
+    ]
+  },
+  {
+    heading: '6. 切换到小艺（本地离线）',
+    lines: [
+      '在「设置 > 语音输入」将识别引擎切换为「小艺（本地离线）」即可，无需配置 API Key，录音在设备端侧识别、不上传云端。',
+      '小艺仅支持中文普通话，语音引擎资源是否预置取决于设备与系统版本；热词仅采用其中 2–20 个字符的词。若提示本地模型不可用或初始化失败，请检查系统语音资源或改用豆包引擎。'
     ]
   }
 ];

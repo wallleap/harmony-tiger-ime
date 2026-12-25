@@ -94,6 +94,7 @@ import {
   STORAGE_VOICE_LEVEL,
   VOICE_STATE_PERMISSION_DENIED
 } from '../inputmethod/ImeTypes';
+import { resolveVoiceEngine } from '../inputmethod/VoiceEnginePolicy';
 
 const LETTER_TOP: string[] = ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'];
 const LETTER_MIDDLE: string[] = ['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L'];
@@ -211,6 +212,7 @@ const VOICE_ACTION_TEXT_SPACE: number = 4;
 const VOICE_ACTION_LINE_PADDING: number = 6;
 const VOICE_HINT_GAP: number = 3;
 const VOICE_FOOTER_HEIGHT: number = 18;
+const VOICE_TRANSCRIPT_HEIGHT: number = 44;
 
 interface KeyTouchSample {
   y: number;
@@ -1101,6 +1103,38 @@ struct SettingSwitchRow {
 }
 
 @Component
+struct VoiceEngineSegment {
+  @Prop label: string = '';
+  @Prop selected: boolean = false;
+  onSelect: () => void = () => {};
+
+  build() {
+    Row({ space: 4 }) {
+      if (this.selected) {
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(13)
+          .fontColor([Color.White])
+      }
+      Text(this.label)
+        .fontSize(13)
+        .fontColor(this.selected ? Color.White : $r('app.color.text_primary'))
+        .maxLines(1)
+    }
+    .layoutWeight(1)
+    .height(34)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .borderRadius(17)
+    .backgroundColor(this.selected ? $r('app.color.brand_primary') : $r('app.color.bg_control'))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+    .accessibilityText(this.label)
+    .onClick(() => {
+      this.onSelect();
+    })
+  }
+}
+
+@Component
 struct CandidateItemRow {
   @Prop index: number = 0;
   @Prop display: string = '';
@@ -1917,7 +1951,7 @@ struct ImePanel {
   }
 
   private voiceTranscriptTop(): number {
-    return Math.round(this.voicePanelHeight() * 0.34 - 10);
+    return Math.max(8, this.voiceWaveTop() - 8 - VOICE_TRANSCRIPT_HEIGHT);
   }
 
   private voiceFooterText(): string {
@@ -2242,6 +2276,9 @@ struct ImePanel {
   }
 
   onVoiceKeyEntryRequested(): void {
+    if (resolveVoiceEngine(this.settings.voiceEngine, this.voiceKeySaved) === 'xiaoyi') {
+      return;
+    }
     if (!this.voiceKeyEditing && !this.voiceKeySaving && !this.voiceHotwordsEditing) {
       this.beginVoiceKeyEntry(true);
     }
@@ -7517,20 +7554,24 @@ struct ImePanel {
       }
       this.VoiceActionPill('换行', VOICE_ACTION_NEWLINE)
 
-      if (!this.settings.voiceLiveOutput && this.voiceText.length > 0) {
+      if (!this.settings.voiceLiveOutput && this.voiceText.trim().length > 0) {
         Row() {
-          Text(this.voiceText)
-            .fontSize(14)
-            .lineHeight(20)
+          Text(this.voiceText.trim())
+            .fontSize(15)
+            .lineHeight(22)
             .fontColor($r('app.color.text_primary'))
-            .maxLines(1)
+            .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .textAlign(TextAlign.Center)
+            .constraintSize({ maxHeight: VOICE_TRANSCRIPT_HEIGHT })
         }
         .width('100%')
-        .padding({ left: 28, right: 28 })
+        .height(VOICE_TRANSCRIPT_HEIGHT)
+        .padding({ left: 24, right: 24 })
         .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
         .position({ left: 0, top: this.voiceTranscriptTop() })
+        .hitTestBehavior(HitTestMode.None)
       }
 
       Row() {
@@ -10099,6 +10140,19 @@ struct ImePanel {
     return 'commentUnicode';
   }
 
+  private isXiaoyiVoiceSelected(): boolean {
+    return resolveVoiceEngine(this.settings.voiceEngine, this.voiceKeySaved) === 'xiaoyi';
+  }
+
+  private selectVoiceEngine(engine: string): void {
+    const controller = this.controller();
+    if (controller === null) {
+      return;
+    }
+    this.voiceKeyMessage = '';
+    controller.setVoiceEngine(engine);
+  }
+
   @Builder
   SettingsVoiceView() {
     Scroll() {
@@ -10138,6 +10192,39 @@ struct ImePanel {
         .backgroundColor($r('app.color.bg_surface'))
         .borderRadius(16)
 
+        Column({ space: 8 }) {
+          Text('识别引擎')
+            .fontSize(16)
+            .lineHeight(24)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_primary'))
+            .width('100%')
+          Row({ space: 8 }) {
+            VoiceEngineSegment({
+              label: '小艺（本地）',
+              selected: this.isXiaoyiVoiceSelected(),
+              onSelect: () => this.selectVoiceEngine('xiaoyi')
+            })
+            VoiceEngineSegment({
+              label: '豆包（云端）',
+              selected: !this.isXiaoyiVoiceSelected(),
+              onSelect: () => this.selectVoiceEngine('doubao')
+            })
+          }
+          .width('100%')
+          Text(this.isXiaoyiVoiceSelected()
+            ? '系统端侧离线识别，免 API Key，仅支持中文普通话。'
+            : '火山引擎豆包实时识别，需联网并配置 API Key。')
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+        }
+        .width('100%')
+        .padding(16)
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(16)
+
         Column() {
           SettingSwitchRow({
             title: '实时输出',
@@ -10151,42 +10238,44 @@ struct ImePanel {
             .strokeWidth(1)
             .margin({ left: 16, right: 16 })
 
-          Row({ space: 12 }) {
-            Column({ space: 2 }) {
-              Text('API Key')
-                .fontSize(16)
-                .lineHeight(24)
-                .fontColor($r('app.color.text_primary'))
-              Text(this.voiceKeySaved ? '已保存，点此更换' : '未配置，点此输入')
-                .fontSize(12)
-                .lineHeight(18)
-                .fontColor($r('app.color.text_secondary'))
+          if (!this.isXiaoyiVoiceSelected()) {
+            Row({ space: 12 }) {
+              Column({ space: 2 }) {
+                Text('API Key')
+                  .fontSize(16)
+                  .lineHeight(24)
+                  .fontColor($r('app.color.text_primary'))
+                Text(this.voiceKeySaved ? '已保存，点此更换' : '未配置，点此输入')
+                  .fontSize(12)
+                  .lineHeight(18)
+                  .fontColor($r('app.color.text_secondary'))
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              Text(this.voiceKeySaved ? '更换' : '去设置')
+                .fontSize(14)
+                .lineHeight(20)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.brand_primary'))
+              KeyboardIcon({
+                icon: $r('app.media.ic_chevron_right_line'),
+                tint: $r('app.color.text_tertiary'),
+                iconSize: 18
+              })
             }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-            Text(this.voiceKeySaved ? '更换' : '去设置')
-              .fontSize(14)
-              .lineHeight(20)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.brand_primary'))
-            KeyboardIcon({
-              icon: $r('app.media.ic_chevron_right_line'),
-              tint: $r('app.color.text_tertiary'),
-              iconSize: 18
-            })
-          }
-          .width('100%')
-          .constraintSize({ minHeight: 56 })
-          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-          .alignItems(VerticalAlign.Center)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
-          .accessibilityText('设置 API Key')
-          .onClick(() => this.beginVoiceKeyEntry())
+            .width('100%')
+            .constraintSize({ minHeight: 56 })
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+            .accessibilityText('设置 API Key')
+            .onClick(() => this.beginVoiceKeyEntry())
 
-          Divider()
-            .color($r('app.color.divider'))
-            .strokeWidth(1)
-            .margin({ left: 16, right: 16 })
+            Divider()
+              .color($r('app.color.divider'))
+              .strokeWidth(1)
+              .margin({ left: 16, right: 16 })
+          }
 
           Row({ space: 12 }) {
             Column({ space: 2 }) {
@@ -10228,36 +10317,45 @@ struct ImePanel {
         .backgroundColor($r('app.color.bg_surface'))
         .borderRadius(16)
 
-        Row({ space: 16 }) {
-          Text('获取 API Key ›')
+        if (!this.isXiaoyiVoiceSelected()) {
+          Row({ space: 16 }) {
+            Text('获取 API Key ›')
+              .fontSize(14)
+              .lineHeight(20)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.brand_primary'))
+              .onClick(() => { this.voiceKeyGuideVisible = true; })
+            if (this.voiceHotwords.length > 0) {
+              Text('清除热词')
+                .fontSize(14)
+                .lineHeight(20)
+                .fontColor($r('app.color.text_danger'))
+                .onClick(() => { this.clearVoiceHotwords(); })
+            }
+            if (this.voiceKeySaved) {
+              Text('清除 Key')
+                .fontSize(14)
+                .lineHeight(20)
+                .fontColor($r('app.color.text_danger'))
+                .onClick(() => {
+                  this.controller()?.saveVoiceApiKey('').then(() => {
+                    this.voiceKeyDraft = '';
+                    this.voiceKeyMessage = '已清除';
+                  }).catch(() => { this.voiceKeyMessage = '清除失败'; });
+                })
+            }
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16 })
+          .alignItems(VerticalAlign.Center)
+        } else if (this.voiceHotwords.length > 0) {
+          Text('清除热词')
             .fontSize(14)
             .lineHeight(20)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.brand_primary'))
-            .onClick(() => { this.voiceKeyGuideVisible = true; })
-          if (this.voiceHotwords.length > 0) {
-            Text('清除热词')
-              .fontSize(14)
-              .lineHeight(20)
-              .fontColor($r('app.color.text_danger'))
-              .onClick(() => { this.clearVoiceHotwords(); })
-          }
-          if (this.voiceKeySaved) {
-            Text('清除 Key')
-              .fontSize(14)
-              .lineHeight(20)
-              .fontColor($r('app.color.text_danger'))
-              .onClick(() => {
-                this.controller()?.saveVoiceApiKey('').then(() => {
-                  this.voiceKeyDraft = '';
-                  this.voiceKeyMessage = '已清除';
-                }).catch(() => { this.voiceKeyMessage = '清除失败'; });
-              })
-          }
+            .fontColor($r('app.color.text_danger'))
+            .padding({ left: 16, right: 16 })
+            .onClick(() => { this.clearVoiceHotwords(); })
         }
-        .width('100%')
-        .padding({ left: 16, right: 16 })
-        .alignItems(VerticalAlign.Center)
 
         if (this.voiceHotwordsMessage.length > 0 || this.voiceKeyMessage.length > 0) {
           Column({ space: 4 }) {
@@ -10280,7 +10378,9 @@ struct ImePanel {
           .padding({ left: 16, right: 16 })
         }
 
-        Text('使用高准确率识别；需开启完全访问并授予麦克风权限')
+        Text(this.isXiaoyiVoiceSelected()
+          ? '小艺本地离线识别，录音不上传第三方；需开启完全访问并授予麦克风权限'
+          : '豆包高准确率识别；需联网、开启完全访问并授予麦克风权限')
           .fontSize(12)
           .lineHeight(18)
           .fontColor($r('app.color.text_tertiary'))

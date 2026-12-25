@@ -1,4 +1,5 @@
 import { DEFAULT_SCHEME_ID, normalizeSchemeId, schemeName } from './SchemeCatalog';
+import { normalizeVoiceEngine } from './VoiceEnginePolicy';
 import {
   COMMENT_NORMAL_DEFAULT_ORDER,
   COMMENT_TEMP_DEFAULT_ORDER,
@@ -154,6 +155,7 @@ export interface ImeSettings {
   tempCommentOrder: string[];
   embedCode: boolean;
   voiceLiveOutput: boolean;
+  voiceEngine: string;
   tabClear: boolean;
   clearOnNoCode: boolean;
   mixedInput: boolean;
@@ -269,6 +271,7 @@ export const DEFAULT_SETTINGS: ImeSettings = {
   tempCommentOrder: COMMENT_TEMP_DEFAULT_ORDER.slice(),
   embedCode: false,
   voiceLiveOutput: false,
+  voiceEngine: 'auto',
   tabClear: true,
   clearOnNoCode: true,
   mixedInput: false,
@@ -352,6 +355,7 @@ export function cloneSettings(source: ImeSettings): ImeSettings {
     tempCommentOrder: source.tempCommentOrder.slice(),
     embedCode: source.embedCode,
     voiceLiveOutput: source.voiceLiveOutput,
+    voiceEngine: normalizeVoiceEngine(source.voiceEngine),
     tabClear: source.tabClear,
     clearOnNoCode: source.clearOnNoCode,
     mixedInput: source.mixedInput,
@@ -468,6 +472,7 @@ export function normalizeSettings(input: ImeSettings): ImeSettings {
       ? normalizeCommentOrder(input.commentOrder) : normalizeCommentOrder(input.tempCommentOrder),
     embedCode: input.embedCode === true,
     voiceLiveOutput: input.voiceLiveOutput === true,
+    voiceEngine: normalizeVoiceEngine(input.voiceEngine),
     tabClear: input.tabClear === true,
     clearOnNoCode: input.clearOnNoCode === true,
     mixedInput: input.mixedInput === true,
