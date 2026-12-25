@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+root=$PWD
+
+out=$root/entry/src/main/resources/rawfile/schemes
+stage=$root/build/data
+tool=
+dry_run=false
+stage_only=false
+only=
+
+while (( $# > 0 )); do
+  case $1 in
+    --scheme) only=${2:?需要指定方案名}; shift ;;
+    --out) out=${2:?需要指定输出目录}; shift ;;
+    --tool) tool=${2:?需要指定 tiger_data_build 路径}; shift ;;
+    --dry-run) dry_run=true ;;
+    --stage-only) stage_only=true ;;
+    -h|--help)
+      cat <<'USAGE'
+用法：bin/build-data [选项]
+
+按 data/ 下的源文件生成各方案 tcd，并拷到 rawfile/schemes。
+
+选项：
+  --scheme <名称>  只生成一个方案：tiger_char / tiger_words / tiger_sentence / wubi86 / wubi86_sentence
+  --out <目录>     产物落地目录，默认 entry/src/main/resources/rawfile/schemes
+  --tool <路径>    指定已编译的 tiger_data_build，省略则自动用 cmake 构建
+  --dry-run        只打印生成计划，不编译也不写文件
+  --stage-only     只把源文件装配到 build/data 并列出结果
+USAGE
+      exit 0 ;;
+    *) echo "未知选项：$1" >&2; exit 1 ;;
+  esac
+  shift
+done
+
+schemes=(tiger_char tiger_words tiger_sentence wubi86 wubi86_sentence)
+
+# 每个方案都带的公共码表：<源文件>|<方案目录内的文件名>
+common_codes=(
+  'data/common/快符.txt|快符.txt'
+  'data/common/常用符号.txt|符号.txt'
+)
+# 每个方案都带的公共注释
+common_comments=(
+  'data/common/unicode.注释|unicode.注释'
+)
+# 共享拼音段（词条 / 无空格拼音 / 权重）
+pinyin_dir=data/pinyin
+
+splits_for() {
+  case $1 in
+    tiger_char|tiger_words|tiger_sentence) printf '%s\n' 'data/common/虎码.拆分|虎码.拆分' ;;
+    wubi86|wubi86_sentence) printf '%s\n' 'data/common/五笔86.拆分|五笔86.拆分' ;;
+  esac
+}
+
+is_sentence_scheme() {
+  case $1 in
+    tiger_sentence|wubi86_sentence) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+plan() {
+  local scheme=$1 src name
+  echo "方案 $scheme"
+  for src in data/schemes/"$scheme"/*; do
+    [[ -f $src ]] && echo "  - $(basename "$src")"
+  done
+  while IFS='|' read -r src name; do
+    [[ -n $src && -f $src ]] && echo "  + $src -> $name"
+  done < <(printf '%s\n' "${common_codes[@]}"; splits_for "$scheme")
+  while IFS='|' read -r src name; do
+    [[ -n $src && -f $src ]] && echo "  + $src -> $name"
+  done < <(printf '%s\n' "${common_comments[@]}")
+  echo "  * 拼音段 $pinyin_dir"
+}
+
+stage_scheme() {
+  local scheme=$1 dir=$stage/$1 src name
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  for src in data/schemes/"$scheme"/*; do
+    [[ -f $src ]] || continue
+    ln -s "$root/$src" "$dir/$(basename "$src")"
+  done
+  while IFS='|' read -r src name; do
+    [[ -n $src && -f $src ]] || continue
+    ln -s "$root/$src" "$dir/$name"
+  done < <(printf '%s\n' "${common_codes[@]}"; splits_for "$scheme")
+  while IFS='|' read -r src name; do
+    [[ -n $src && -f $src ]] || continue
+    ln -s "$root/$src" "$dir/$name"
+  done < <(printf '%s\n' "${common_comments[@]}")
+}
+
+ensure_tool() {
+  [[ -n $tool ]] && return
+  tool=$root/build/host-tests/tiger_data_build
+  [[ -x $tool ]] && return
+  echo '编译 tiger_data_build…'
+  local developer=${DEVELOPER_DIR:-}
+  [[ -n $developer ]] || developer=$(xcode-select -p 2>/dev/null || true)
+  local args=(-S host-tests -B build/host-tests -DCMAKE_BUILD_TYPE=Release)
+  # 命令行工具 SDK 比 Xcode 自带 ld 新时会报 "tapi error / unknown architecture"，
+  # 此时显式指定 Xcode 平台自带的 SDK。
+  local sysroot=$developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+  if [[ -n $developer && -d $sysroot ]]; then
+    args+=(-DCMAKE_OSX_SYSROOT="$sysroot")
+  fi
+  cmake "${args[@]}" >/dev/null
+  cmake --build build/host-tests --target tiger_data_build -j >/dev/null
+}
+
+selected=()
+for scheme in "${schemes[@]}"; do
+  [[ -n $only && $only != "$scheme" ]] && continue
+  selected+=("$scheme")
+done
+if (( ${#selected[@]} == 0 )); then
+  echo "未知方案：$only" >&2
+  exit 1
+fi
+
+if [[ $dry_run == true ]]; then
+  for scheme in "${selected[@]}"; do
+    plan "$scheme"
+  done
+  exit 0
+fi
+
+if [[ $stage_only == true ]]; then
+  for scheme in "${selected[@]}"; do
+    stage_scheme "$scheme"
+    echo "已装配 $stage/$scheme"
+    ls -1 "$stage/$scheme" | sed 's/^/  /'
+  done
+  exit 0
+fi
+
+ensure_tool
+
+printf '%-18s %10s %10s  %s\n' 方案 编码数 补充语料 产物
+for scheme in "${selected[@]}"; do
+  stage_scheme "$scheme"
+  mkdir -p "$stage/out/$scheme"
+  stats=$("$tool" "$stage/$scheme" "$pinyin_dir" "$stage/out/$scheme")
+  dictionary=$(sed -n 's/.*dictionary=\([0-9]*\).*/\1/p' <<<"$stats")
+  supplement=$(sed -n 's/.*supplement=\([0-9]*\).*/\1/p' <<<"$stats")
+  mkdir -p "$out/$scheme"
+  files=(main.tcd.gz)
+  is_sentence_scheme "$scheme" && files+=(main.tcd.sentence.tcd.gz main.tcd.supplement.tcd.gz)
+  copied=()
+  for file in "${files[@]}"; do
+    source_file=$stage/out/$scheme/$file
+    if [[ -f $source_file ]]; then
+      cp "$source_file" "$out/$scheme/$file"
+      copied+=("$file")
+    fi
+  done
+  printf '%-18s %10s %10s  %s\n' "$scheme" "$dictionary" "$supplement" "${copied[*]}"
+done

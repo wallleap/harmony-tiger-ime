@@ -39,7 +39,13 @@
   确认，GPL-3.0-only 不自动覆盖外部取得的数据或模型权重。
 - 五笔86、五笔86整句、虎码字词、虎码整句的源码表，以及单字拼音、Unicode 分区
   注释和虎码拆分数据来自上述 tigirl 基准提交的 `resources/DefaultData/`。
-  其中五笔86与五笔86整句按当前产品要求未包含拆分数据。
+- 拆分数据按方案区分：虎码单字、虎码字词、虎码整句使用 `data/common/虎码.拆分`，
+  五笔86与五笔86整句使用 `data/common/五笔86.拆分`，均随对应 TCD 一并分发。
+  五笔86 拆分数据的原始来源与再分发条件同样需单独确认。
+- 仓库 `data/` 目录存放上述码表、拼音、符号、拆分与注释的源文件，构建产物由
+  `bin/build-data` 生成。其中 `data/core2022/常用字集.dict.yaml`、
+  `data/easy_english/英文.dict.yaml`、`data/emoji/emoji.txt` 目前尚未接入任何
+  方案，来源与许可待确认后再随构建产物分发。
 - 虎码单字表来自 [`zhhmn/huma-rime`](https://github.com/zhhmn/huma-rime) 的
   `tiger.dict.yaml`（提交 `fafb978e739fe41d91e02f35290f81c42b5f6162`）。
   该仓库未附带独立的 LICENSE 文件，README 说明文件取自虎码网盘安装包；使用与
