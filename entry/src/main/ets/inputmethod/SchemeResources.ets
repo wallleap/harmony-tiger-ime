@@ -2,11 +2,12 @@ import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { gzipRawFileSize, inflateRawFile } from 'libtiger_ime.so';
+import { gzipRawFileSize, inflateRawFile, rawFileSha256 } from 'libtiger_ime.so';
 import { ImeScheme } from './SchemeCatalog';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'TigerSchemeResources';
+const SCHEME_RESOURCE_MANIFEST: string = '.resources-sha256.json';
 const SCHEME_PREPARE_LOCK_WAIT_MS: number = 120;
 const SCHEME_PREPARE_LOCK_TIMEOUT_MS: number = 90000;
 const SCHEME_LOCK_CONTENTION_CODE: number = 13900034;
@@ -133,7 +134,52 @@ function cleanupTemporaryFile(path: string): void {
   }
 }
 
-function ensureSchemeResource(context: common.Context, root: string, scheme: ImeScheme, name: string): void {
+function resourceManifestPath(directory: string): string {
+  return `${directory}/${SCHEME_RESOURCE_MANIFEST}`;
+}
+
+function readResourceManifest(directory: string): Record<string, string> {
+  try {
+    const path = resourceManifestPath(directory);
+    if (!fs.accessSync(path)) {
+      return {};
+    }
+    const parsed = JSON.parse(fs.readTextSync(path)) as Record<string, string>;
+    if (parsed === null || typeof parsed !== 'object') {
+      return {};
+    }
+    return parsed;
+  } catch (_error) {
+    return {};
+  }
+}
+
+function writeResourceManifest(directory: string, manifest: Record<string, string>): void {
+  const target = resourceManifestPath(directory);
+  const temporary = `${target}.${Date.now()}.tmp`;
+  const file = fs.openSync(temporary, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+  try {
+    fs.writeSync(file.fd, JSON.stringify(manifest));
+    fs.fsyncSync(file.fd);
+  } finally {
+    fs.closeSync(file);
+  }
+  fs.renameSync(temporary, target);
+}
+
+function rawArchiveFingerprint(fd: number, offset: number, length: number): string {
+  return `${length}:${rawFileSha256(fd, offset, length)}`;
+}
+
+function destinationSize(destination: string): number {
+  try {
+    return fs.accessSync(destination) ? fs.statSync(destination).size : -1;
+  } catch (_error) {
+    return -1;
+  }
+}
+
+function ensureSchemeResource(context: common.Context, root: string, scheme: ImeScheme, name: string): string {
   const directory = schemeCoreDirectory(root, scheme);
   const temporaryDirectory = `${root}/tmp`;
   const rawName = rawResourceName(scheme, name);
@@ -144,16 +190,10 @@ function ensureSchemeResource(context: common.Context, root: string, scheme: Ime
     if (expectedSize < 0) {
       throw new Error(`内置码表格式无效：${scheme.name}/${name}`);
     }
-    let needsCopy = !fs.accessSync(destination);
-    if (!needsCopy) {
-      try {
-        needsCopy = fs.statSync(destination).size !== expectedSize;
-      } catch (_error) {
-        needsCopy = true;
-      }
-    }
-    if (!needsCopy) {
-      return;
+    const fingerprint = rawArchiveFingerprint(raw.fd, raw.offset, raw.length);
+    const manifest = readResourceManifest(directory);
+    if (manifest[name] === fingerprint && destinationSize(destination) === expectedSize) {
+      return fingerprint;
     }
     const suffix = `${Date.now()}-${Math.floor(Math.random() * 1000000)}`;
     const temporary = `${temporaryDirectory}/${scheme.id}-${name}-${suffix}.copy`;
@@ -172,6 +212,7 @@ function ensureSchemeResource(context: common.Context, root: string, scheme: Ime
       fs.unlinkSync(destination);
     }
     fs.renameSync(temporary, destination);
+    return fingerprint;
   } finally {
     try {
       context.resourceManager.closeRawFdSync(rawName);
@@ -239,12 +280,14 @@ async function prepareSchemeResourcesLocked(context: common.Context, root: strin
       continue;
     }
     try {
+      const manifest: Record<string, string> = {};
       for (let index = 0; index < scheme.resources.length; index++) {
         const name = scheme.resources[index];
         publishActivePreparation(scheme, sequence, name, index, false);
         await yieldToUi();
-        ensureSchemeResource(context, root, scheme, name);
+        manifest[name] = ensureSchemeResource(context, root, scheme, name);
       }
+      writeResourceManifest(schemeCoreDirectory(root, scheme), manifest);
       publishFinishedPreparation(scheme, sequence, '');
       return;
     } finally {
@@ -313,6 +356,7 @@ export function ensureSchemeResourcesPrepared(context: common.Context, root: str
 export function verifySchemeResources(context: common.Context, coreDirectory: string,
   scheme: ImeScheme): void {
   const directory = `${coreDirectory}/schemes/${scheme.id}`;
+  const manifest = readResourceManifest(directory);
   for (let index = 0; index < scheme.resources.length; index++) {
     const name = scheme.resources[index];
     const rawName = rawResourceName(scheme, name);
@@ -323,17 +367,13 @@ export function verifySchemeResources(context: common.Context, coreDirectory: st
       if (expectedSize < 0) {
         throw new Error(`内置码表格式无效：${scheme.name}/${name}`);
       }
-      if (!fs.accessSync(destination)) {
+      const actualSize = destinationSize(destination);
+      if (actualSize < 0) {
         throw new Error(`内置码表尚未准备：${scheme.name}/${name}，请重试或打开主应用`);
       }
-      let actualSize = 0;
-      try {
-        actualSize = fs.statSync(destination).size;
-      } catch (_error) {
-        throw new Error(`内置码表无法读取：${scheme.name}/${name}，请重试或打开主应用`);
-      }
-      if (actualSize !== expectedSize) {
-        throw new Error(`内置码表不完整：${scheme.name}/${name}，请重试或打开主应用`);
+      const fingerprint = rawArchiveFingerprint(raw.fd, raw.offset, raw.length);
+      if (actualSize !== expectedSize || manifest[name] !== fingerprint) {
+        throw new Error(`内置码表不完整或版本已更新：${scheme.name}/${name}，请重试或打开主应用`);
       }
     } finally {
       try {

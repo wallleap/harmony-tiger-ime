@@ -138,6 +138,8 @@ bool copyRawFile(int sourceFd, std::uint64_t offset, std::uint64_t length, const
 
 std::int64_t gzipRawFileSize(int sourceFd, std::uint64_t offset, std::uint64_t length);
 
+std::string rawFileSha256(int sourceFd, std::uint64_t offset, std::uint64_t length);
+
 std::int64_t inflateRawFile(
     int sourceFd,
     std::uint64_t offset,

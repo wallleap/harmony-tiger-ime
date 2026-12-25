@@ -154,6 +154,11 @@ export const gzipRawFileSize: (
   offset: number,
   length: number
 ) => number;
+export const rawFileSha256: (
+  sourceFd: number,
+  offset: number,
+  length: number
+) => string;
 export const inflateRawFile: (
   sourceFd: number,
   offset: number,

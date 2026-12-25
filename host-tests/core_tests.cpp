@@ -1876,6 +1876,21 @@ void testBridgeRawInflate(const std::filesystem::path& directory) {
     require(fd >= 0, "gzip source open");
     require(tigerime::gzipRawFileSize(fd, prefix, compressed.size()) ==
         static_cast<std::int64_t>(expected.size()), "gzip raw size");
+    const auto compressedHash = tigerime::rawFileSha256(fd, prefix, compressed.size());
+    require(compressedHash.size() == 64, "raw sha256 hex length");
+    require(tigerime::rawFileSha256(fd, 0, compressed.size() + prefix) !=
+        compressedHash, "raw sha256 covers exact range");
+    require(tigerime::rawFileSha256(fd, compressed.size() + prefix, 16).empty(),
+        "raw sha256 rejects out-of-range read");
+    {
+        const auto abcFile = root / "abc.bin";
+        { std::ofstream output(abcFile, std::ios::binary); output << "abc"; }
+        const int abcFd = ::open(abcFile.c_str(), O_RDONLY);
+        require(abcFd >= 0, "abc open");
+        require(tigerime::rawFileSha256(abcFd, 0, 3) ==
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256 abc vector");
+        ::close(abcFd);
+    }
     const auto destination = root / "destination.tcd";
     require(tigerime::inflateRawFile(fd, prefix, compressed.size(), destination.string()) ==
         static_cast<std::int64_t>(expected.size()), "inflate raw file");
