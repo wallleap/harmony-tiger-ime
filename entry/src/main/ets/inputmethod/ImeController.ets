@@ -86,6 +86,9 @@ import {
   STORAGE_CANDIDATE_FONT_FAMILY,
   STORAGE_CONTROLLER,
   STORAGE_CURSOR,
+  EditorKeyboardRequest,
+  EMPTY_EDITOR_KEYBOARD_REQUEST,
+  STORAGE_EDITOR_KEYBOARD_REQUEST,
   STORAGE_ENTER_ACTION_LABEL,
   STORAGE_FLOATING_CANDIDATES_EXPANDED,
   STORAGE_FLOATING_TOOL_REQUEST,
@@ -121,6 +124,7 @@ import {
   SYSTEM_FONT_FAMILY,
   VOICE_STATE_PERMISSION_DENIED
 } from './ImeTypes';
+import { keyboardKindForPattern, wantsEnglishForPattern } from './KeyboardPatternPolicy';
 import { hasClipboardPermission } from './ClipboardPermission';
 import { ClipboardStore } from './ClipboardStore';
 import { CandidateFontRuntime } from './CandidateFontRuntime';
@@ -411,6 +415,8 @@ export class ImeController {
   private keyboardController: inputMethodEngine.KeyboardController | null = null;
   private inputClient: inputMethodEngine.InputClient | null = null;
   private editorAttribute: inputMethodEngine.EditorAttribute | null = null;
+  private lastEditorKeyboardPattern: number = -1;
+  private editorKeyboardRequestSequence: number = 0;
   private panel: inputMethodEngine.Panel | null = null;
   private toolbarPanel: inputMethodEngine.Panel | null = null;
   private panelFlag: number = -1;
@@ -545,6 +551,8 @@ export class ImeController {
     this.localLiteralMode = false;
     const session = AppStorage.get<number>(STORAGE_INPUT_SESSION);
     AppStorage.setOrCreate(STORAGE_INPUT_SESSION, (session === undefined ? 0 : session) + 1);
+    this.lastEditorKeyboardPattern = -1;
+    this.publishEditorKeyboardRequest('letters');
     this.previewActive = false;
     this.fallbackPreviewLength = 0;
     this.previewStart = -1;
@@ -629,6 +637,7 @@ export class ImeController {
       }
     }
     this.editorAttribute = null;
+    this.lastEditorKeyboardPattern = -1;
     this.publishKeyboardImmersive();
     this.previewSupported = false;
     this.previewActive = false;
@@ -1213,6 +1222,7 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_SHIFT_LOCKED, false);
     AppStorage.setOrCreate(STORAGE_PRIVATE_INPUT, false);
     AppStorage.setOrCreate(STORAGE_INPUT_PATTERN, 0);
+    AppStorage.setOrCreate(STORAGE_EDITOR_KEYBOARD_REQUEST, EMPTY_EDITOR_KEYBOARD_REQUEST);
     AppStorage.setOrCreate(STORAGE_ENTER_ACTION_LABEL, '');
     AppStorage.setOrCreate(STORAGE_CURSOR, EMPTY_CURSOR);
     AppStorage.setOrCreate(STORAGE_VOICE_TEXT, '');
@@ -3946,6 +3956,37 @@ export class ImeController {
     this.previewSupported = attribute.isTextPreviewSupported;
     AppStorage.setOrCreate(STORAGE_INPUT_PATTERN, attribute.inputPattern);
     AppStorage.setOrCreate(STORAGE_ENTER_ACTION_LABEL, enterActionLabel(attribute.enterKeyType));
+    this.applyKeyboardForPattern(attribute.inputPattern);
+  }
+
+  private applyKeyboardForPattern(inputPattern: number): void {
+    if (this.lastEditorKeyboardPattern === inputPattern) {
+      return;
+    }
+    const previous = this.lastEditorKeyboardPattern;
+    this.lastEditorKeyboardPattern = inputPattern;
+    const kind = keyboardKindForPattern(inputPattern);
+    this.publishEditorKeyboardRequest(kind);
+    const english = wantsEnglishForPattern(inputPattern);
+    hilog.info(DOMAIN, TAG, 'editor keyboard pattern=%{public}d prev=%{public}d kind=%{public}s english=%{public}s',
+      inputPattern, previous, kind, english ? 'true' : 'false');
+    if (english && this.handle > 0) {
+      try {
+        nativeSetChinese(this.handle, false);
+        this.refreshStatus();
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'setEnglish for editor failed: %{public}s', errorText(error as Error));
+      }
+    }
+  }
+
+  private publishEditorKeyboardRequest(kind: string): void {
+    this.editorKeyboardRequestSequence++;
+    const request: EditorKeyboardRequest = {
+      sequence: this.editorKeyboardRequestSequence,
+      kind: kind
+    };
+    AppStorage.setOrCreate(STORAGE_EDITOR_KEYBOARD_REQUEST, request);
   }
 
   private isPrivatePattern(pattern: number): boolean {

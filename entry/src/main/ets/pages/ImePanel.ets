@@ -52,6 +52,8 @@ import {
   DEFAULT_TOOLBAR_SHORTCUT_IDS,
   DEFAULT_TRADITIONAL_INPUT_SETTINGS,
   EMPTY_FLOATING_TOOL_REQUEST,
+  EditorKeyboardRequest,
+  EMPTY_EDITOR_KEYBOARD_REQUEST,
   EMPTY_SNAPSHOT,
   FLOATING_CANDIDATE_BAR_HEIGHT,
   FloatingToolRequest,
@@ -67,6 +69,7 @@ import {
   STORAGE_CLIPBOARD_PERMISSION_REQUESTING,
   STORAGE_CANDIDATE_FONT_FAMILY,
   STORAGE_CHINESE,
+  STORAGE_EDITOR_KEYBOARD_REQUEST,
   STORAGE_ENTER_ACTION_LABEL,
   STORAGE_FLOATING_CANDIDATES_EXPANDED,
   STORAGE_FLOATING_TOOL_REQUEST,
@@ -1391,6 +1394,7 @@ struct ImePanel {
     clipboardPermissionGranted: boolean = false;
   @StorageLink(STORAGE_CLIPBOARD_PERMISSION_REQUESTING) clipboardPermissionRequesting: boolean = false;
   @StorageLink(STORAGE_INPUT_SESSION) @Watch('onInputSessionChanged') inputSession: number = 0;
+  @StorageLink(STORAGE_EDITOR_KEYBOARD_REQUEST) @Watch('onEditorKeyboardRequestChanged') editorKeyboardRequest: EditorKeyboardRequest = EMPTY_EDITOR_KEYBOARD_REQUEST;
   @StorageLink(STORAGE_VOICE_TEXT) voiceText: string = '';
   @StorageLink(STORAGE_VOICE_STATE) @Watch('onVoiceStateChanged') voiceState: string = 'idle';
   @StorageLink(STORAGE_VOICE_LEVEL) voiceLevel: number = 0;
@@ -1572,6 +1576,7 @@ struct ImePanel {
     this.lastModelState = this.model.state;
     this.refreshPhraseCandidates();
     this.presentClipboardCandidateIfNeeded();
+    this.applyEditorKeyboardRequest();
     const listener = this.getUIContext().getMediaQuery().matchMediaSync('(dark-mode: true)');
     this.applySystemDarkMode(listener.matches);
     listener.on('change', this.onDarkModeChanged);
@@ -2116,6 +2121,34 @@ struct ImePanel {
     }
     this.leaveSymbolKeyboard();
     return true;
+  }
+
+  onEditorKeyboardRequestChanged(): void {
+    this.applyEditorKeyboardRequest();
+  }
+
+  private applyEditorKeyboardRequest(): void {
+    if (this.editorKeyboardRequest.sequence <= 0) {
+      return;
+    }
+    const kind = this.editorKeyboardRequest.kind;
+    this.symbolPanelMode = false;
+    if (kind === 'number') {
+      this.symbolPanelOrigin = 'numbers';
+      this.symbolMode = false;
+      this.numberMode = true;
+      this.symbolRecommendationsVisible = false;
+    } else if (kind === 'symbols') {
+      this.symbolPanelOrigin = 'symbols';
+      this.symbolMode = true;
+      this.numberMode = false;
+      this.symbolRecommendationsVisible = true;
+    } else {
+      this.symbolPanelOrigin = 'letters';
+      this.symbolMode = false;
+      this.numberMode = false;
+      this.symbolRecommendationsVisible = false;
+    }
   }
 
   onInputSessionChanged(): void {

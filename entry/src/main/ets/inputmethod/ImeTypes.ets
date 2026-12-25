@@ -35,6 +35,7 @@ export const STORAGE_SOFT_SHIFT: string = 'imeSoftShift';
 export const STORAGE_SHIFT_LOCKED: string = 'imeShiftLocked';
 export const STORAGE_PRIVATE_INPUT: string = 'imePrivateInput';
 export const STORAGE_INPUT_PATTERN: string = 'imeInputPattern';
+export const STORAGE_EDITOR_KEYBOARD_REQUEST: string = 'imeEditorKeyboardRequest';
 export const STORAGE_ENTER_ACTION_LABEL: string = 'imeEnterActionLabel';
 export const STORAGE_CURSOR: string = 'imeCursor';
 export const STORAGE_CONTROLLER: string = 'imeController';
@@ -99,6 +100,13 @@ export interface FloatingToolRequest {
 }
 
 export const EMPTY_FLOATING_TOOL_REQUEST: FloatingToolRequest = { id: 0, action: '' };
+
+export interface EditorKeyboardRequest {
+  sequence: number;
+  kind: string;
+}
+
+export const EMPTY_EDITOR_KEYBOARD_REQUEST: EditorKeyboardRequest = { sequence: 0, kind: '' };
 
 export interface CandidateView {
   display: string;
