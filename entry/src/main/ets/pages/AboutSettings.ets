@@ -16,6 +16,7 @@ struct AboutSettings {
   @State versionCode: number = 0;
   private mainWindow: window.Window | undefined = undefined;
   private readonly projectUrl: string = 'https://github.com/wallleap/harmony-tiger-ime';
+  private readonly icpUrl: string = 'https://beian.miit.gov.cn/';
 
   private uiContext(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -173,6 +174,15 @@ struct AboutSettings {
             .fontColor($r('app.color.text_tertiary'))
             .width('100%')
             .padding({ left: 16, right: 16 })
+
+          Text('赣ICP备20000895号-5A')
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor($r('app.color.text_tertiary'))
+            .width('100%')
+            .textAlign(TextAlign.Center)
+            .padding({ left: 16, right: 16 })
+            .onClick(() => this.openExternal(this.icpUrl))
         }
         .width('100%')
         .constraintSize({ maxWidth: 720 })
