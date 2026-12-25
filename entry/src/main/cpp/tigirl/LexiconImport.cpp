@@ -179,8 +179,8 @@ void appendImportedAnnotations(std::map<std::u16string,std::u16string>& target,s
         const auto end=text.find_first_of(u"\r\n");const auto line=trim(text.substr(0,end));
         if(end==text.npos) text={};else text.remove_prefix(end+1);
         if(line.empty() || line.front()==u'#') continue;
-        const auto parts=split(line,true);if(parts.size()<2) continue;
-        const auto key=decodeLexiconEscapes(parts[0]),value=decodeLexiconEscapes(parts[1]);
+        const auto tab=line.find(u'\t');if(tab==line.npos) continue;
+        const auto key=decodeLexiconEscapes(trim(line.substr(0,tab))),value=decodeLexiconEscapes(trim(line.substr(tab+1)));
         if(key.empty() || value.empty()) continue;
         const auto found=target.find(key);
         if(found==target.end()) target.emplace(key,value);

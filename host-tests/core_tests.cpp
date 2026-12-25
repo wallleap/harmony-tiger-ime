@@ -20,6 +20,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -126,6 +127,22 @@ void testImporterMergesRows() {
     require(imported.main[0].candidates.size() == 1, "duplicate candidate merge");
     require(imported.construct.count(u"我") == 1, "single character construction");
     require(imported.construct.at(u"我") == u"wo", "single character construction code");
+}
+
+void testAnnotationKeepsMultiPronunciations() {
+    std::map<std::u16string, std::u16string> comments;
+    appendImportedAnnotations(comments,
+        u"行\tháng xíng\n重\tzhòng chóng\n音\tyīn\n的\t基本\n", false);
+    require(comments.at(u"行") == u"háng xíng", "multi pronunciation preserved");
+    require(comments.at(u"重") == u"zhòng chóng", "zhong multi pronunciation preserved");
+    require(comments.at(u"音") == u"yīn", "single pronunciation unchanged");
+    require(comments.at(u"的") == u"基本", "category annotation unchanged");
+    appendImportedAnnotations(comments, u"行\thàng\n", false);
+    require(comments.at(u"行") == u"háng xíng hàng", "later file appends with space");
+    std::map<std::u16string, std::u16string> splits;
+    appendImportedAnnotations(splits, u"行\t彳亍\n", true);
+    appendImportedAnnotations(splits, u"行\t彳 亍\n", true);
+    require(splits.at(u"行") == u"彳 亍", "split map overwrites");
 }
 
 void testFullCodeSkipsSymbolPrefixes() {
@@ -1924,6 +1941,7 @@ int main() {
         std::filesystem::remove_all(temp);
         std::filesystem::create_directories(temp);
         testImporterMergesRows();
+    testAnnotationKeepsMultiPronunciations();
     testFullCodeSkipsSymbolPrefixes();
         testUppercaseAndTimerParsing();
         testDictionaryRoundTripAndTyping(temp);
