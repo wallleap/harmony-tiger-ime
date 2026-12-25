@@ -13,7 +13,9 @@ bin/release --bump current --stage stable
 ```
 
 `major`、`minor`、`patch` 开始新版本；`current` 只接续最近的 Beta 或发布该 Beta
-对应的正式版。交互执行可省略参数。实际发版会创建带注释的 tag 并推送，由 Release
+对应的正式版。交互执行可省略参数，会用 ↑/↓ 方向键选择版本增量、发布阶段和最终确认
+（Enter 确认、Esc 取消，也可按数字键跳选或输入 j/k 移动），菜单中直接预览目标 tag；
+非终端环境回退为编号输入。实际发版会创建带注释的 tag 并推送，由 Release
 工作流继续签名、上传和发布。
 
 也可以在 GitHub Actions 手动运行 `Release`：填写 `version`，保持 `dry_run=true`

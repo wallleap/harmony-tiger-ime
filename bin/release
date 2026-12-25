@@ -20,6 +20,111 @@ while (( $# > 0 )); do
 done
 
 branch=${RELEASE_BRANCH:-main}
+
+SELECT_RESULT=
+
+select_option() {
+  local prompt=$1 default_index=$2
+  shift 2
+  local options=("$@")
+  local count=${#options[@]}
+  local i line item_label
+  SELECT_RESULT=
+
+  if [[ ! -t 0 || ! -t 1 ]]; then
+    printf '%s\n' "$prompt" >&2
+    for ((i = 0; i < count; i++)); do
+      item_label=${options[$i]#*|}
+      printf '  %d) %s\n' "$((i + 1))" "$item_label" >&2
+    done
+    IFS= read -r -p "请选择（默认 $((default_index + 1))）：" line || return 1
+    if [[ -z $line ]]; then
+      SELECT_RESULT=${options[$default_index]%%|*}
+      return 0
+    fi
+    for ((i = 0; i < count; i++)); do
+      if [[ $line == "$((i + 1))" || $line == "${options[$i]%%|*}" ]]; then
+        SELECT_RESULT=${options[$i]%%|*}
+        return 0
+      fi
+    done
+    echo "无效选项：$line" >&2
+    return 1
+  fi
+
+  local index=$default_index key rest
+  clear_menu() {
+    printf '\r\033[%dA\033[J\033[?25h' "$count" >/dev/tty
+  }
+  trap 'clear_menu 2>/dev/null || true' EXIT
+  printf '%s（↑/↓ 选择，Enter 确认，Esc 取消）\n' "$prompt" >/dev/tty
+  printf '\033[?25l' >/dev/tty
+
+  while true; do
+    for ((i = 0; i < count; i++)); do
+      item_label=${options[$i]#*|}
+      if (( i == index )); then
+        printf '\r\033[K  \033[36m❯ %s\033[0m\n' "$item_label" >/dev/tty
+      else
+        printf '\r\033[K    %s\n' "$item_label" >/dev/tty
+      fi
+    done
+
+    key=''
+    if ! IFS= read -r -s -n 1 key </dev/tty; then
+      clear_menu
+      trap - EXIT
+      return 1
+    fi
+    if [[ -z $key || $key == $'\r' ]]; then
+      clear_menu
+      item_label=${options[$index]#*|}
+      printf '  \033[32m✔\033[0m %s\n' "$item_label" >/dev/tty
+      trap - EXIT
+      SELECT_RESULT=${options[$index]%%|*}
+      return 0
+    fi
+    if [[ $key == $'\e' ]]; then
+      rest=''
+      IFS= read -r -s -n 2 -t 1 rest </dev/tty || true
+      case $rest in
+        '[A'|'OA') key=up ;;
+        '[B'|'OB') key=down ;;
+        '')
+          clear_menu
+          trap - EXIT
+          return 1
+          ;;
+        *) key='' ;;
+      esac
+    fi
+
+    case $key in
+      up|k)
+        if (( index > 0 )); then
+          index=$((index - 1))
+        fi
+        ;;
+      down|j)
+        if (( index + 1 < count )); then
+          index=$((index + 1))
+        fi
+        ;;
+      q|Q)
+        clear_menu
+        trap - EXIT
+        return 1
+        ;;
+      [1-9])
+        if (( key <= count )); then
+          index=$((key - 1))
+        fi
+        ;;
+    esac
+    printf '\r\033[%dA' "$count" >/dev/tty
+  done
+}
+
 git fetch origin "$branch" --tags
 source_ref="refs/remotes/origin/$branch"
 git rev-parse --verify "$source_ref^{commit}" >/dev/null
@@ -39,7 +144,7 @@ if [[ -z $latest ]]; then
   [[ $VERSION_STAGE == stable ]]
   beta=1
   if [[ -n $bump && $bump != current ]]; then
-    echo "首次发布使用工程版本 $base，请选择 current" >&2
+    echo "首次发布使用工程版本 ${base}，请选择 current" >&2
     exit 1
   fi
 else
@@ -47,7 +152,19 @@ else
   major=$VERSION_MAJOR minor=$VERSION_MINOR patch=$VERSION_PATCH
   if [[ -z $bump ]]; then
     echo "当前版本 $latest"
-    read -r -p '版本增量 [major/minor/patch/current]：' bump
+    bump_options=(
+      "patch|patch（修订版本）→ v$major.$minor.$((patch + 1))"
+      "minor|minor（次版本）→ v$major.$((minor + 1)).0"
+      "major|major（主版本）→ v$((major + 1)).0.0"
+    )
+    if [[ $VERSION_STAGE == beta ]]; then
+      bump_options+=("current|current（继续当前 Beta）→ v$VERSION_BASE-beta.$((VERSION_BETA + 1))")
+    fi
+    if ! select_option '选择版本增量' 0 "${bump_options[@]}"; then
+      echo '已取消'
+      exit 0
+    fi
+    bump=$SELECT_RESULT
   fi
   beta=1
   case $bump in
@@ -63,7 +180,13 @@ else
 fi
 
 if [[ -z $stage ]]; then
-  read -r -p '发布阶段 [beta/stable]：' stage
+  if ! select_option '选择发布阶段' 0 \
+    "beta|beta（测试版）→ v$base-beta.$beta" \
+    "stable|stable（正式版）→ v$base"; then
+    echo '已取消'
+    exit 0
+  fi
+  stage=$SELECT_RESULT
 fi
 case $stage in
   beta) target=v$base-beta.$beta ;;
@@ -80,7 +203,11 @@ printf '版本 %s，包内 %s (%s)，来源 %s@%s，日志起点 %s\n' \
 if [[ $dry_run == true ]]; then
   exit 0
 fi
-read -r -p '确认创建、推送发版 tag 并触发 AGC 上传？[y/N] ' confirm
-[[ $confirm == [yY] ]] || exit 0
+if ! select_option '确认创建、推送发版 tag 并触发 AGC 上传？' 0 \
+  'no|暂不发布（取消）' \
+  "yes|确认发布（创建并推送 ${target}）"; then
+  exit 0
+fi
+[[ $SELECT_RESULT == yes ]] || exit 0
 git tag -a "$target" "$commit" -m "Release $target"
 git push origin "refs/tags/$target"
