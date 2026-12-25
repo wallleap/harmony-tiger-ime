@@ -108,11 +108,14 @@ ImportedLexicon buildImportedLexicon(ParsedLexiconRows rows,const ParsedLexiconR
     ImportedLexicon result;result.main=mergeCodedLexiconRows(rows.coded);
     result.construct=constructLookup(result.main,construction);
     applyImportedAdjustments(result.main,adjustments);
-    for(const auto& entry:result.main) for(const auto& packed:entry.candidates) {
-        const auto text=std::u16string(commitText(packed));if(text.empty()) continue;
-        const auto found=result.fullCodes.find(text);
-        if(found==result.fullCodes.end()) result.fullCodes.emplace(text,entry.code);
-        else if(found->second.size()<entry.code.size()) found->second=entry.code;
+    for(const auto& entry:result.main) {
+        if(!entry.code.empty() && (entry.code.front()==u'/' || entry.code.front()==u';' || entry.code.front()==u'[')) continue;
+        for(const auto& packed:entry.candidates) {
+            const auto text=std::u16string(commitText(packed));if(text.empty()) continue;
+            const auto found=result.fullCodes.find(text);
+            if(found==result.fullCodes.end()) result.fullCodes.emplace(text,entry.code);
+            else if(found->second.size()<entry.code.size()) found->second=entry.code;
+        }
     }
     buildMainIndex(result);
     return result;

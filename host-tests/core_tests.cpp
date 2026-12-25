@@ -128,6 +128,16 @@ void testImporterMergesRows() {
     require(imported.construct.at(u"我") == u"wo", "single character construction code");
 }
 
+void testFullCodeSkipsSymbolPrefixes() {
+    auto parsed = parseLexiconRows(
+        u"音\txy\n音\txyx\t10\n音\t/kx\n引\tbgs\n引\t;aaaa\n印\tbfz\n印\tbfzj\n", false);
+    const auto imported = buildImportedLexicon(parsed, nullptr);
+    require(imported.fullCodes.count(u"音") == 1, "yin full code present");
+    require(imported.fullCodes.at(u"音") == u"xyx", "slash code must not win yin full code");
+    require(imported.fullCodes.at(u"引") == u"bgs", "semicolon code must not win yin full code");
+    require(imported.fullCodes.at(u"印") == u"bfzj", "longest ordinary code still wins");
+}
+
 void testUppercaseAndTimerParsing() {
     require(uppercaseCurrency(u"S123.45") == u"壹佰贰拾叁元肆角伍分", "uppercase currency");
     require(uppercaseCurrency(u"S0") == u"", "uppercase zero currency");
@@ -1914,6 +1924,7 @@ int main() {
         std::filesystem::remove_all(temp);
         std::filesystem::create_directories(temp);
         testImporterMergesRows();
+    testFullCodeSkipsSymbolPrefixes();
         testUppercaseAndTimerParsing();
         testDictionaryRoundTripAndTyping(temp);
         testCommonCharsetFilter(temp);
