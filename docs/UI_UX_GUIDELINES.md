@@ -300,6 +300,87 @@ UI/UX 规范。新增或修改界面时应遵循本规范，并结合
 - 页面不可见时暂停循环动效。
 - 系统开启减少动态效果时，降低位移和缩放幅度，但保留状态变化反馈。
 
+### 8.1 ArkUI 响应式刷新与动效落地
+
+点击后回调已经执行、界面却不变化时，先判断原因：
+
+1. 业务状态没有变化，或者状态对象被原地修改但界面持有的仍是旧值。
+2. 业务状态已经更新，但渲染该状态的 UI 没有建立响应式依赖。典型错误是把
+   `@State` 状态按值传给 `@Builder`，或交给子组件的普通成员变量展示。
+3. 只有上述两种情况都排除后，才检查是否缺少动画。界面没有收到新值，
+   给旧节点补 `.animation()` 也不会产生任何变化。
+
+ArkUI V1 中按以下规则选择状态传递方式：
+
+| 场景 | 推荐写法 | 是否实时刷新 / 说明 |
+| --- | --- | --- |
+| 动态行由 `@Builder` 接收状态对象并渲染 | `@Component` 子组件 + `@Prop` | 推荐。父组件状态变化会同步给子组件，适合按钮、进度、副标题、对勾等随异步状态切换的整行 UI |
+| `@Builder` 按值接收状态参数，如 `Row(view: FontPackView)` | 不要这样传动态状态 | **不刷新**。`this.Row(this.minimalView)` 传进去的是当次值的副本，后续 `@State` 被替换也不会更新 Builder 内部界面 |
+| `@Builder` 需要引用状态且只是简单展示 | 按引用传参 `Row($$: { view: FontPackView })`，调用 `this.Row({ view: this.minimalView })` | 可以刷新；对象实参的属性必须直接引用 `@State`。逻辑较完整、含多个状态分支的行优先改用 `@Component + @Prop` |
+| `@Builder` 无状态参数，内部直接读取 `this.xxx` | 可以直接读取 | 读取的是响应式状态，可以刷新；不要再把该状态转成按值的 Builder 参数 |
+| 子组件只展示父组件数据 | `@Prop` | 单向同步。父组件必须给子组件传入新值或新对象 |
+| 子组件需要修改父组件状态 | `@Link` 或父组件回调 | `@Prop` 是单向的，子组件修改副本不会回写父组件 |
+| 仅传递点击回调 | 普通成员函数，如 `onTap: () => void` | 回调不需要装饰器；标签、颜色、显隐等动态显示值必须使用 `@Prop` |
+| 对象内部深层字段原地修改 | `@Observed` 类 + `@ObjectLink`，或替换为新对象 | 普通 `@State` / `@Prop` 对深层原地修改不保证刷新。本项目管理器的 `view()` 每次返回新对象、`refreshViews()` 整体赋值，因此适合 `@Prop view: FontPackView` |
+| `ForEach` 中的行含动态状态、选中态或进度 | 行使用 `@Component + @Prop / @ObjectLink` | 不要只在按值的 Builder 中读取 `item`。数据顺序变化时 key 要能反映身份或位置变化 |
+
+以下情况必须使用 `@Prop` 子组件，或确认改用按引用传递的 Builder：
+
+- 行的内容来自管理器、下载任务、服务回调、定时器或其他异步结果，点击后需要
+  实时显示下载、暂停、校验、解压、启用、失败等状态。
+- 同一行同时驱动按钮文案、按钮样式、对勾、加载指示器、进度条、副标题和错误色
+  多个分支，状态变化后整行必须一起更新。
+- 状态切换需要触发入场、缩放、颜色或进度动画。动画依赖真实的新旧属性值，
+  先保证响应式刷新，再给发生变化的具体属性添加动画。
+- 行会放进 `ForEach`、`LazyForEach` 或复用容器，不同数据项会独立改变状态。
+
+项目中的真实反例与修正：
+
+```ts
+// 错误：view 是按值传入的 Builder 参数。
+// refreshViews() 更新 minimalView 后，行内按钮、进度和副标题仍保持旧值。
+@Builder
+PackRow(packId: string, view: FontPackView) {
+  Text(fontPackViewSubtitle(packId, view, this.importing))
+}
+
+this.PackRow(FONT_PACK_MINIMAL, this.minimalView)
+```
+
+```ts
+// 正确：动态行改为子组件，以 @Prop 接收状态对象。
+@Component
+struct FontSourceRow {
+  @Prop packId: string = FONT_PACK_MINIMAL;
+  @Prop view: FontPackView = defaultFontPackView(FONT_PACK_MINIMAL);
+
+  build() {
+    // 按钮、对勾、进度条和副标题都读取 this.view。
+  }
+}
+
+FontSourceRow({
+  packId: FONT_PACK_MINIMAL,
+  view: this.minimalView,
+  onPause: () => {
+    this.pauseDownload(FONT_PACK_MINIMAL);
+  }
+})
+```
+
+动效落地规则：
+
+- 按钮按下使用 `clickEffect(ClickEffectLevel.LIGHT, scale)` 或系统 `stateEffect`；
+  小胶囊按钮建议缩放 0.92–0.95，整行点击区域避免大幅缩放。
+- 对勾、选中标记等新出现的节点，在子组件 `aboutToAppear` 中从较小
+  `scale` / `opacity` 过渡到 1，并用 200–260ms `Curve.EaseOut`；
+  仅改变已存在节点的属性时直接使用 `.animation()`。
+- 下载进度条的填充宽度与颜色变化使用约 220ms `Curve.EaseOut`；
+  下载、校验、解压等不确定过程使用 `LoadingProgress`，保留其内置旋转动画。
+- 按钮和副标题的颜色切换使用约 180–200ms `Curve.EaseInOut`。
+- 条件分支切换导致节点销毁并重建时，普通属性 `.animation()` 不会补出过渡；
+  在新建的子组件内做入场动画，或明确使用组件过渡能力。
+
 ## 9. 其它界面规范
 
 ### 9.1 列表与卡片
@@ -626,4 +707,9 @@ UI/UX 规范。新增或修改界面时应遵循本规范，并结合
 - [ ] 所有可点击项有箭头/颜色/按钮形态及明确点击反馈。
 - [ ] 所有 `Image` 图标已设置 `.draggable(false)`。
 - [ ] 动效不使用线性曲线，时长与曲线符合第 8 节。
+- [ ] 随状态变化的 `@Builder` 参数没有按值传递；异步状态行使用
+  `@Component + @Prop` 或按引用传参，点击后按钮、进度、对勾和副标题实时刷新。
+- [ ] 状态变化具备按压、入场、颜色或进度动画；下载、校验过程显示明确的动态指示。
+- [ ] `@Prop` 对象通过新对象驱动更新；深层原地修改使用 `@Observed + @ObjectLink`
+  或替换对象。
 - [ ] 点击热区不小于 48×48vp，并补充无障碍语义。

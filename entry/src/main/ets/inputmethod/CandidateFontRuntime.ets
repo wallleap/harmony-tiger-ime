@@ -9,6 +9,7 @@ import {
   loadFontPackManifest
 } from './FontPackConfig';
 import {
+  FONT_PACK_CUSTOM,
   FONT_PACK_OFF,
   normalizeFontPackId,
   STORAGE_CANDIDATE_FONT_FAMILY,
@@ -18,6 +19,16 @@ import {
 const DOMAIN: number = 0x0001;
 const TAG: string = 'TigerCandidateFont';
 const FONT_LOAD_DELAY_MS: number = 24;
+const SYSTEM_EMOJI_FONT_FAMILY: string = 'HMOS Color Emoji';
+const SYSTEM_EMOJI_FLAGS_FONT_FAMILY: string = 'HMOS Color Emoji Flags';
+const SYSTEM_SYMBOL_FONT_FAMILY: string = 'Noto Sans Symbols';
+const SYSTEM_SYMBOL_EXT_FONT_FAMILY: string = 'Noto Sans Symbols 2';
+const SYSTEM_GLYPH_FALLBACK_FAMILIES: string = [
+  SYSTEM_EMOJI_FONT_FAMILY,
+  SYSTEM_EMOJI_FLAGS_FONT_FAMILY,
+  SYSTEM_SYMBOL_FONT_FAMILY,
+  SYSTEM_SYMBOL_EXT_FONT_FAMILY
+].join(',');
 
 export class CandidateFontRuntime {
   private root: string;
@@ -25,6 +36,7 @@ export class CandidateFontRuntime {
   private generation: number = 0;
   private timer: number = -1;
   private loadedFamilies: string[] = [];
+  private activePackId: string = FONT_PACK_OFF;
 
   constructor(root: string) {
     this.root = root;
@@ -41,6 +53,7 @@ export class CandidateFontRuntime {
 
   sync(packId: string): void {
     const normalized = normalizeFontPackId(packId);
+    this.activePackId = normalized;
     if (normalized === FONT_PACK_OFF) {
       if (this.signature === 'off') {
         return;
@@ -79,6 +92,7 @@ export class CandidateFontRuntime {
   dispose(): void {
     this.stopCurrent();
     this.signature = '';
+    this.activePackId = FONT_PACK_OFF;
     this.publishFamily();
   }
 
@@ -194,9 +208,15 @@ export class CandidateFontRuntime {
   }
 
   private publishFamily(): void {
-    let chain = SYSTEM_FONT_FAMILY;
+    let chain = `${SYSTEM_FONT_FAMILY},${SYSTEM_GLYPH_FALLBACK_FAMILIES},${SYSTEM_FONT_FAMILY}`;
     if (this.loadedFamilies.length > 0) {
-      chain = `${this.loadedFamilies.join(',')},${SYSTEM_FONT_FAMILY}`;
+      const families = this.loadedFamilies.join(',');
+      // System emoji and symbol fonts must precede fallback packs. HarmonyOS Sans
+      // does not contain emoji or many symbols, so pack fonts would otherwise
+      // win with monochrome glyphs before the system fallback is reached.
+      chain = this.activePackId === FONT_PACK_CUSTOM
+        ? `${families},${SYSTEM_FONT_FAMILY},${SYSTEM_GLYPH_FALLBACK_FAMILIES},${SYSTEM_FONT_FAMILY}`
+        : `${SYSTEM_FONT_FAMILY},${SYSTEM_GLYPH_FALLBACK_FAMILIES},${families},${SYSTEM_FONT_FAMILY}`;
     }
     AppStorage.setOrCreate(STORAGE_CANDIDATE_FONT_FAMILY, chain);
   }
