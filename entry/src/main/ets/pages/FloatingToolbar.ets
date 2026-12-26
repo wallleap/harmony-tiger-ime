@@ -18,6 +18,7 @@ const FLOATING_TOOLBAR_ITEM_WIDTH = 42;
 const FLOATING_TOOLBAR_SIDE_PADDING = 4;
 const FLOATING_TOOLBAR_ICON_SIZE = 22;
 const FLOATING_TOOLBAR_APP_ICON_SIZE = 30;
+const FLOATING_TOOLBAR_DRAG_THRESHOLD = 6;
 const FLOATING_VOICE_CAPSULE_WIDTH = 152;
 const FLOATING_VOICE_CAPSULE_PC_WIDTH = 186;
 const FLOATING_VOICE_CAPSULE_WIDE_WIDTH = 236;
@@ -159,6 +160,7 @@ struct FloatingToolbar {
   private touchStartX: number = 0;
   private touchStartY: number = 0;
   private touchMoved: boolean = false;
+  private suppressToolbarClick: boolean = false;
   private darkModeListener?: mediaquery.MediaQueryListener;
   private readonly onDarkModeChanged = (result: mediaquery.MediaQueryResult): void => {
     this.darkSkin = result.matches;
@@ -319,6 +321,30 @@ struct FloatingToolbar {
     return null;
   }
 
+  private isPointerMoved(x: number, y: number): boolean {
+    return Math.abs(x - this.touchStartX) > FLOATING_TOOLBAR_DRAG_THRESHOLD ||
+      Math.abs(y - this.touchStartY) > FLOATING_TOOLBAR_DRAG_THRESHOLD;
+  }
+
+  private updateTouchMoved(touch: TouchObject | null): void {
+    if (touch !== null && this.isPointerMoved(touch.displayX, touch.displayY)) {
+      this.touchMoved = true;
+    }
+  }
+
+  private handleToolbarClick(event: ClickEvent, onTap: () => void): void {
+    const pointerClickMoved = event.sourceTool !== SourceTool.Unknown &&
+      this.isPointerMoved(event.displayX, event.displayY);
+    const shouldSuppress = this.suppressToolbarClick || this.touchMoved || pointerClickMoved;
+    this.suppressToolbarClick = false;
+    this.touchMoved = false;
+    if (shouldSuppress) {
+      return;
+    }
+    triggerToolbarHaptic();
+    onTap();
+  }
+
   private handleToolbarTouch(event: TouchEvent): void {
     if (event.type === TouchType.Down) {
       if (event.touches.length !== 1) {
@@ -329,6 +355,7 @@ struct FloatingToolbar {
       this.touchStartX = touch.displayX;
       this.touchStartY = touch.displayY;
       this.touchMoved = false;
+      this.suppressToolbarClick = false;
       this.startDrag(touch.displayX, touch.displayY);
       return;
     }
@@ -338,17 +365,15 @@ struct FloatingToolbar {
     const touch = this.findTouchById(event, this.activeTouchId);
     if (event.type === TouchType.Move) {
       if (touch !== null) {
-        if (!this.touchMoved &&
-          (Math.abs(touch.displayX - this.touchStartX) > 6 ||
-            Math.abs(touch.displayY - this.touchStartY) > 6)) {
-          this.touchMoved = true;
-        }
+        this.updateTouchMoved(touch);
         this.dragToolbar(touch.displayX, touch.displayY);
       }
       return;
     }
     if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
       this.activeTouchId = -1;
+      this.updateTouchMoved(touch);
+      this.suppressToolbarClick = this.touchMoved || event.type === TouchType.Cancel;
       const finishVoiceByTap = event.type === TouchType.Up && !this.touchMoved &&
         this.showVoiceCapsule() && this.isToolbarVoiceTriggered();
       if (touch !== null) {
@@ -379,10 +404,9 @@ struct FloatingToolbar {
     .borderRadius(20)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
     .accessibilityText(label)
-    .onClick(() => {
-      triggerToolbarHaptic();
-      onTap();
-    })
+    .onClick((event: ClickEvent) => {
+      this.handleToolbarClick(event, onTap);
+    }, FLOATING_TOOLBAR_DRAG_THRESHOLD)
   }
 
   @Builder
@@ -454,10 +478,11 @@ struct FloatingToolbar {
           .justifyContent(FlexAlign.Center)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
           .accessibilityText('虎码设置')
-          .onClick(() => {
-            triggerToolbarHaptic();
-            this.openSettings();
-          })
+          .onClick((event: ClickEvent) => {
+            this.handleToolbarClick(event, () => {
+              this.openSettings();
+            });
+          }, FLOATING_TOOLBAR_DRAG_THRESHOLD)
 
           Row()
             .width(1)
@@ -476,10 +501,11 @@ struct FloatingToolbar {
           .justifyContent(FlexAlign.Center)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
           .accessibilityText(this.chinese ? '切换到英文' : '切换到中文')
-          .onClick(() => {
-            triggerToolbarHaptic();
-            this.toggleChinese();
-          })
+          .onClick((event: ClickEvent) => {
+            this.handleToolbarClick(event, () => {
+              this.toggleChinese();
+            });
+          }, FLOATING_TOOLBAR_DRAG_THRESHOLD)
 
           if (!this.is2in1) {
             this.ToolbarAction($r('app.media.ic_voice_line'), '语音输入', () => {
