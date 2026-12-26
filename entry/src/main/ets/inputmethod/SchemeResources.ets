@@ -1,4 +1,4 @@
-import { common } from '@kit.AbilityKit';
+import { bundleManager, common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -11,6 +11,10 @@ const SCHEME_RESOURCE_MANIFEST: string = '.resources-sha256.json';
 const SCHEME_PREPARE_LOCK_WAIT_MS: number = 120;
 const SCHEME_PREPARE_LOCK_TIMEOUT_MS: number = 90000;
 const SCHEME_LOCK_CONTENTION_CODE: number = 13900034;
+const SCHEME_RESOURCE_MANIFEST_VERSION: string = '2';
+const SCHEME_RESOURCE_MANIFEST_VERSION_KEY: string = '$version';
+const SCHEME_RESOURCE_MANIFEST_REVISION_KEY: string = '$sourceRevision';
+const SCHEME_RESOURCE_MANIFEST_SIZE_PREFIX: string = '$size:';
 
 export const STORAGE_SCHEME_PREPARATION: string = 'imeSchemePreparation';
 
@@ -38,6 +42,8 @@ export const EMPTY_SCHEME_PREPARATION_STATE: SchemePreparationState = {
 
 const schemePreparationTasks: Map<string, Promise<void>> = new Map<string, Promise<void>>();
 let schemePreparationSequence: number = 0;
+let cachedSourceRevision: string = '';
+let sourceRevisionResolved: boolean = false;
 
 function schemeCoreDirectory(root: string, scheme: ImeScheme): string {
   return `${root}/core/schemes/${scheme.id}`;
@@ -167,6 +173,42 @@ function writeResourceManifest(directory: string, manifest: Record<string, strin
   fs.renameSync(temporary, target);
 }
 
+function resourceSourceRevision(): string {
+  if (sourceRevisionResolved) {
+    return cachedSourceRevision;
+  }
+  sourceRevisionResolved = true;
+  try {
+    const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+    cachedSourceRevision =
+      `${info.versionCode}:${info.versionName}:${info.installTime}:${info.updateTime}`;
+  } catch (error) {
+    hilog.warn(DOMAIN, TAG, 'bundle source revision unavailable: %{public}s', JSON.stringify(error));
+    cachedSourceRevision = '';
+  }
+  return cachedSourceRevision;
+}
+
+function storedResourceSize(manifest: Record<string, string>, name: string): number {
+  const text = manifest[`${SCHEME_RESOURCE_MANIFEST_SIZE_PREFIX}${name}`];
+  if (text === undefined || text.length === 0) {
+    return -1;
+  }
+  const parsed = Number(text);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || `${parsed}` !== text) {
+    return -1;
+  }
+  return parsed;
+}
+
+function initializeManifestMetadata(manifest: Record<string, string>, revision: string): void {
+  if (revision.length === 0) {
+    return;
+  }
+  manifest[SCHEME_RESOURCE_MANIFEST_VERSION_KEY] = SCHEME_RESOURCE_MANIFEST_VERSION;
+  manifest[SCHEME_RESOURCE_MANIFEST_REVISION_KEY] = revision;
+}
+
 function rawArchiveFingerprint(fd: number, offset: number, length: number): string {
   return `${length}:${rawFileSha256(fd, offset, length)}`;
 }
@@ -281,11 +323,17 @@ async function prepareSchemeResourcesLocked(context: common.Context, root: strin
     }
     try {
       const manifest: Record<string, string> = {};
+      const revision = resourceSourceRevision();
+      initializeManifestMetadata(manifest, revision);
       for (let index = 0; index < scheme.resources.length; index++) {
         const name = scheme.resources[index];
         publishActivePreparation(scheme, sequence, name, index, false);
         await yieldToUi();
         manifest[name] = ensureSchemeResource(context, root, scheme, name);
+        const size = destinationSize(`${schemeCoreDirectory(root, scheme)}/${name}`);
+        if (size > 0) {
+          manifest[`${SCHEME_RESOURCE_MANIFEST_SIZE_PREFIX}${name}`] = `${size}`;
+        }
       }
       writeResourceManifest(schemeCoreDirectory(root, scheme), manifest);
       publishFinishedPreparation(scheme, sequence, '');
@@ -357,6 +405,40 @@ export function verifySchemeResources(context: common.Context, coreDirectory: st
   scheme: ImeScheme): void {
   const directory = `${coreDirectory}/schemes/${scheme.id}`;
   const manifest = readResourceManifest(directory);
+  const startedAt = Date.now();
+  const revision = resourceSourceRevision();
+  if (revision.length > 0 &&
+    manifest[SCHEME_RESOURCE_MANIFEST_VERSION_KEY] === SCHEME_RESOURCE_MANIFEST_VERSION &&
+    manifest[SCHEME_RESOURCE_MANIFEST_REVISION_KEY] === revision) {
+    let complete = true;
+    for (let index = 0; index < scheme.resources.length; index++) {
+      const name = scheme.resources[index];
+      const expectedSize = storedResourceSize(manifest, name);
+      if (expectedSize < 0) {
+        complete = false;
+        break;
+      }
+      const actualSize = destinationSize(`${directory}/${name}`);
+      if (actualSize < 0) {
+        throw new Error(`内置码表尚未准备：${scheme.name}/${name}，请重试或打开主应用`);
+      }
+      if (actualSize !== expectedSize) {
+        throw new Error(`内置码表不完整：${scheme.name}/${name}，请重试或打开主应用`);
+      }
+    }
+    if (complete) {
+      hilog.info(
+        DOMAIN,
+        TAG,
+        'verified %{public}s resources from cached manifest: %{public}d ms',
+        scheme.id,
+        Date.now() - startedAt
+      );
+      return;
+    }
+  }
+  const verifiedManifest: Record<string, string> = {};
+  initializeManifestMetadata(verifiedManifest, revision);
   for (let index = 0; index < scheme.resources.length; index++) {
     const name = scheme.resources[index];
     const rawName = rawResourceName(scheme, name);
@@ -375,6 +457,8 @@ export function verifySchemeResources(context: common.Context, coreDirectory: st
       if (actualSize !== expectedSize || manifest[name] !== fingerprint) {
         throw new Error(`内置码表不完整或版本已更新：${scheme.name}/${name}，请重试或打开主应用`);
       }
+      verifiedManifest[name] = fingerprint;
+      verifiedManifest[`${SCHEME_RESOURCE_MANIFEST_SIZE_PREFIX}${name}`] = `${expectedSize}`;
     } finally {
       try {
         context.resourceManager.closeRawFdSync(rawName);
@@ -383,4 +467,18 @@ export function verifySchemeResources(context: common.Context, coreDirectory: st
       }
     }
   }
+  if (revision.length > 0) {
+    try {
+      writeResourceManifest(directory, verifiedManifest);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'update resource manifest failed: %{public}s', JSON.stringify(error));
+    }
+  }
+  hilog.info(
+    DOMAIN,
+    TAG,
+    'verified %{public}s resources: %{public}d ms',
+    scheme.id,
+    Date.now() - startedAt
+  );
 }

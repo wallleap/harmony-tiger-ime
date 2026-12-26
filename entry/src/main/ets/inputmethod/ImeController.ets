@@ -3854,7 +3854,6 @@ export class ImeController {
     try {
       this.settings = this.settingsStore.load();
       const scheme = findScheme(this.settings.schemeId);
-      this.verifyCoreResources(scheme);
       this.publishSettings();
       const installedModel = scheme.hasSentence && this.modelManager.hasInstalledModel()
         ? this.modelManager.getModelPath()
