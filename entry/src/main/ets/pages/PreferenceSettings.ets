@@ -274,7 +274,7 @@ struct PreferenceSettings {
         this.DividerRow()
         SettingsSwitchRow({
           title: '按键下滑符号功能',
-          subtitle: '显示并启用字母键下滑符号及撤销、重做、全选、剪切、复制、粘贴和左右移光标；删除键下滑撤销始终可用',
+          subtitle: '显示并启用字母键下滑符号及撤销、重做、全选、剪切、复制、粘贴和左右移光标；删除键下滑撤销、空格下滑 Tab 及回车下滑换行始终可用',
           isOn: this.settings.keySwipeDownEnabled,
           onToggle: (value: boolean) => this.saveBoolean('keySwipeDownEnabled', value)
         })

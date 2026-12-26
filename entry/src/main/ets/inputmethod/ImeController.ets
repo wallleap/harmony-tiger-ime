@@ -2438,26 +2438,14 @@ export class ImeController {
   }
 
   enterNewline(): void {
-    if (!this.ready || this.handle <= 0 || this.inputClient === null) {
-      return;
-    }
-    if (this.localTarget !== null) {
-      if (!this.localLiteralMode) {
-        this.localTarget.insert('\n');
-      }
-      return;
-    }
-    this.enqueueEditorOperation(async (client: inputMethodEngine.InputClient, generation: number) => {
-      if (!this.editorSessionActive(generation)) {
-        return;
-      }
-      const position = this.localEditorCursorPosition();
-      this.fireHostCall(
-        () => client.sendKeyFunction(inputMethodEngine.ENTER_KEY_TYPE_NEWLINE),
-        'sendKeyFunction'
-      );
-      this.recordInsertedText('\n', position);
-    });
+    // InputClient 不提供任意原始按键分发；直接插入字面换行，避免宿主
+    // 将 ENTER_KEY_TYPE_NEWLINE 当成发送动作。
+    this.insertSymbol('\n');
+  }
+
+  pressTab(): void {
+    // 同样使用字面 Tab，保证输入到编辑框而不是被宿主用于焦点切换。
+    this.insertSymbol('\t');
   }
 
   space(): void {

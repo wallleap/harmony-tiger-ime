@@ -3853,16 +3853,27 @@ struct ImePanel {
     }
   }
 
-  private runEnterSwipeUp(newlineEnabled: boolean): void {
+  private runSpaceSwipeDown(): void {
+    const controller = this.controller();
+    if (controller !== null) {
+      controller.pressTab();
+    }
+  }
+
+  private runEnterSwipeUp(): void {
+    if (!this.hasInputCandidates()) {
+      return;
+    }
     const controller = this.controller();
     if (controller === null) {
       return;
     }
-    if (this.hasInputCandidates()) {
-      controller.pressDigit('3');
-      return;
-    }
-    if (newlineEnabled) {
+    controller.pressDigit('3');
+  }
+
+  private runEnterSwipeDown(): void {
+    const controller = this.controller();
+    if (controller !== null) {
       controller.enterNewline();
     }
   }
@@ -8294,6 +8305,8 @@ struct ImePanel {
           icon: $r('app.media.ic_space_line'),
           longPressActionEnabled: true,
           swipeUpEnabled: this.hasInputCandidates(),
+          swipeDownEnabled: true,
+          swipeDownPreview: 'Tab',
           onLongPressStart: (_windowX: number, _windowY: number) => this.beginVoiceGesture(),
           onLongPressMove: (x: number, y: number) => this.updateVoiceGesture(x, y),
           onLongPressEnd: (x: number, y: number) => this.finishVoiceGesture(x, y),
@@ -8306,6 +8319,9 @@ struct ImePanel {
           },
           onSwipeUp: () => {
             this.runSpaceSwipeUp();
+          },
+          onSwipeDown: () => {
+            this.runSpaceSwipeDown();
           }
         }).layoutWeight(this.activeKeyboardLayout() === 9 ? 5 : 3)
         if (this.activeKeyboardLayout() !== 9) {
@@ -8348,9 +8364,9 @@ struct ImePanel {
             ? undefined : $r('app.media.ic_return_line'),
           fontSize: FUNCTION_KEY_FONT_SIZE,
           accent: true,
-          swipeUpEnabled: this.hasInputCandidates() || this.phraseEditorField === 'text' ||
-            (this.phraseEditorField.length === 0 && this.enterActionLabel.length > 0),
-          swipeUpPreview: this.hasInputCandidates() ? '' : '换行',
+          swipeUpEnabled: this.hasInputCandidates(),
+          swipeDownEnabled: true,
+          swipeDownPreview: '换行',
           onTap: () => {
             const controller = this.controller();
             if (controller !== null) {
@@ -8358,8 +8374,10 @@ struct ImePanel {
             }
           },
           onSwipeUp: () => {
-            this.runEnterSwipeUp(this.phraseEditorField === 'text' ||
-              (this.phraseEditorField.length === 0 && this.enterActionLabel.length > 0));
+            this.runEnterSwipeUp();
+          },
+          onSwipeDown: () => {
+            this.runEnterSwipeDown();
           }
         }).width(this.activeKeyboardLayout() === 9 ? KEYPAD_SIDE_WIDTH : BOTTOM_EDGE_KEY_WIDTH)
       }
@@ -8761,6 +8779,8 @@ struct ImePanel {
           icon: $r('app.media.ic_space_line'),
           longPressActionEnabled: true,
           swipeUpEnabled: this.hasInputCandidates(),
+          swipeDownEnabled: true,
+          swipeDownPreview: 'Tab',
           onLongPressStart: (_windowX: number, _windowY: number) => this.beginVoiceGesture(),
           onLongPressMove: (x: number, y: number) => this.updateVoiceGesture(x, y),
           onLongPressEnd: (x: number, y: number) => this.finishVoiceGesture(x, y),
@@ -8773,6 +8793,9 @@ struct ImePanel {
           },
           onSwipeUp: () => {
             this.runSpaceSwipeUp();
+          },
+          onSwipeDown: () => {
+            this.runSpaceSwipeDown();
           }
         }).layoutWeight(5.4)
         KeyCap({
@@ -8791,8 +8814,9 @@ struct ImePanel {
           icon: this.enterActionLabel.length > 0 ? undefined : $r('app.media.ic_return_line'),
           fontSize: FUNCTION_KEY_FONT_SIZE,
           accent: true,
-          swipeUpEnabled: this.hasInputCandidates() || this.enterActionLabel.length > 0,
-          swipeUpPreview: this.hasInputCandidates() ? '' : '换行',
+          swipeUpEnabled: this.hasInputCandidates(),
+          swipeDownEnabled: true,
+          swipeDownPreview: '换行',
           onTap: () => {
             const controller = this.controller();
             if (controller !== null) {
@@ -8800,7 +8824,10 @@ struct ImePanel {
             }
           },
           onSwipeUp: () => {
-            this.runEnterSwipeUp(this.enterActionLabel.length > 0);
+            this.runEnterSwipeUp();
+          },
+          onSwipeDown: () => {
+            this.runEnterSwipeDown();
           }
         }).width(BOTTOM_EDGE_KEY_WIDTH)
       }
@@ -8984,6 +9011,8 @@ struct ImePanel {
           icon: $r('app.media.ic_space_line'),
           longPressActionEnabled: true,
           swipeUpEnabled: this.hasInputCandidates(),
+          swipeDownEnabled: true,
+          swipeDownPreview: 'Tab',
           onLongPressStart: (_windowX: number, _windowY: number) => this.beginVoiceGesture(),
           onLongPressMove: (x: number, y: number) => this.updateVoiceGesture(x, y),
           onLongPressEnd: (x: number, y: number) => this.finishVoiceGesture(x, y),
@@ -8996,6 +9025,9 @@ struct ImePanel {
           },
           onSwipeUp: () => {
             this.runSpaceSwipeUp();
+          },
+          onSwipeDown: () => {
+            this.runSpaceSwipeDown();
           }
         }).layoutWeight(2)
         KeyCap({
@@ -9003,8 +9035,9 @@ struct ImePanel {
           icon: this.enterActionLabel.length > 0 ? undefined : $r('app.media.ic_return_line'),
           fontSize: FUNCTION_KEY_FONT_SIZE,
           accent: true,
-          swipeUpEnabled: this.hasInputCandidates() || this.enterActionLabel.length > 0,
-          swipeUpPreview: this.hasInputCandidates() ? '' : '换行',
+          swipeUpEnabled: this.hasInputCandidates(),
+          swipeDownEnabled: true,
+          swipeDownPreview: '换行',
           onTap: () => {
             const controller = this.controller();
             if (controller !== null) {
@@ -9012,7 +9045,10 @@ struct ImePanel {
             }
           },
           onSwipeUp: () => {
-            this.runEnterSwipeUp(this.enterActionLabel.length > 0);
+            this.runEnterSwipeUp();
+          },
+          onSwipeDown: () => {
+            this.runEnterSwipeDown();
           }
         }).width(KEYPAD_SIDE_WIDTH)
       }
@@ -9859,7 +9895,7 @@ struct ImePanel {
             .margin({ left: 16, right: 16 })
           SettingSwitchRow({
             title: '按键下滑符号功能',
-            subtitle: '显示并启用字母键下滑符号及撤销、重做、全选、剪切、复制、粘贴和左右移光标；删除键下滑撤销始终可用',
+            subtitle: '显示并启用字母键下滑符号及撤销、重做、全选、剪切、复制、粘贴和左右移光标；删除键下滑撤销、空格下滑 Tab 及回车下滑换行始终可用',
             isOn: this.settings.keySwipeDownEnabled,
             onToggle: (value: boolean) => {
               this.updateBoolean('keySwipeDownEnabled', value);
