@@ -267,14 +267,14 @@ struct PreferenceSettings {
       } else if (this.section === 'keys') {
         SettingsSwitchRow({
           title: '按键上滑数字符号',
-          subtitle: '在字母键显示并启用上滑数字和符号；删除键清空、逗号句号上滑及有候选时空格/回车上滑不受影响',
+          subtitle: '在字母键显示并启用上滑数字和符号；删除键清空提示与手势、逗号句号上滑及有候选时空格/回车上滑不受影响',
           isOn: this.settings.keySwipeUpEnabled,
           onToggle: (value: boolean) => this.saveBoolean('keySwipeUpEnabled', value)
         })
         this.DividerRow()
         SettingsSwitchRow({
           title: '按键下滑符号功能',
-          subtitle: '显示并启用字母键下滑符号及撤销、重做、全选、剪切、复制、粘贴和左右移光标；删除键下滑撤销、空格下滑 Tab 及回车下滑换行始终可用',
+          subtitle: '显示并启用字母键下滑符号及撤销、重做、全选、剪切、复制、粘贴和左右移光标；删除键下滑撤销提示与手势、空格下滑 Tab 及回车下滑换行始终可用',
           isOn: this.settings.keySwipeDownEnabled,
           onToggle: (value: boolean) => this.saveBoolean('keySwipeDownEnabled', value)
         })

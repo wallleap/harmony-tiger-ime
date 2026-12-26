@@ -926,9 +926,12 @@ struct KeyCap {
             }
             const speed = this.recentVerticalSwipeSpeed(moveTime);
             if (this.activeSwipeDirection.length === 0 && Math.sign(deltaY) * speed >= KEY_FAST_SWIPE_SPEED) {
-              this.hideGestureBubble();
+              const hasPreview = this.gestureBubbleText(direction).length > 0;
+              this.showGestureBubble(direction);
+              if (!hasPreview) {
+                triggerKeyHaptic();
+              }
               this.gestureHandled = true;
-              triggerKeyHaptic();
               this.runSwipe(direction);
             } else {
               this.activeSwipeDirection = direction;
@@ -7918,8 +7921,8 @@ struct ImePanel {
       muted: true,
       swipeUpEnabled: true,
       swipeDownEnabled: true,
-      swipeUpPreview: this.settings.keySwipeUpEnabled ? '上滑清空' : '',
-      swipeDownPreview: this.settings.keySwipeDownEnabled ? '下滑撤销' : '',
+      swipeUpPreview: '上滑清空',
+      swipeDownPreview: '下滑撤销',
       swipeUpHint: this.settings.keySwipeUpEnabled ? '清空' : '',
       swipeDownHint: this.settings.keySwipeDownEnabled ? '撤销' : '',
       swipeUpPreviewDanger: true,
@@ -8190,8 +8193,8 @@ struct ImePanel {
           muted: true,
           swipeUpEnabled: true,
           swipeDownEnabled: true,
-          swipeUpPreview: this.settings.keySwipeUpEnabled ? '上滑清空' : '',
-          swipeDownPreview: this.settings.keySwipeDownEnabled ? '下滑撤销' : '',
+          swipeUpPreview: '上滑清空',
+          swipeDownPreview: '下滑撤销',
           swipeUpHint: this.settings.keySwipeUpEnabled ? '清空' : '',
           swipeDownHint: this.settings.keySwipeDownEnabled ? '撤销' : '',
           swipeUpPreviewDanger: true,
@@ -8305,6 +8308,7 @@ struct ImePanel {
           icon: $r('app.media.ic_space_line'),
           longPressActionEnabled: true,
           swipeUpEnabled: this.hasInputCandidates(),
+          swipeUpPreview: this.hasInputCandidates() ? '次选' : '',
           swipeDownEnabled: true,
           swipeDownPreview: 'Tab',
           onLongPressStart: (_windowX: number, _windowY: number) => this.beginVoiceGesture(),
@@ -8365,6 +8369,7 @@ struct ImePanel {
           fontSize: FUNCTION_KEY_FONT_SIZE,
           accent: true,
           swipeUpEnabled: this.hasInputCandidates(),
+          swipeUpPreview: this.hasInputCandidates() ? '三选' : '',
           swipeDownEnabled: true,
           swipeDownPreview: '换行',
           onTap: () => {
@@ -8558,8 +8563,8 @@ struct ImePanel {
           muted: true,
           swipeUpEnabled: true,
           swipeDownEnabled: true,
-          swipeUpPreview: this.settings.keySwipeUpEnabled ? '上滑清空' : '',
-          swipeDownPreview: this.settings.keySwipeDownEnabled ? '下滑撤销' : '',
+          swipeUpPreview: '上滑清空',
+          swipeDownPreview: '下滑撤销',
           swipeUpHint: this.settings.keySwipeUpEnabled ? '清空' : '',
           swipeDownHint: this.settings.keySwipeDownEnabled ? '撤销' : '',
           swipeUpPreviewDanger: true,
@@ -8691,8 +8696,8 @@ struct ImePanel {
           muted: true,
           swipeUpEnabled: true,
           swipeDownEnabled: true,
-          swipeUpPreview: this.settings.keySwipeUpEnabled ? '上滑清空' : '',
-          swipeDownPreview: this.settings.keySwipeDownEnabled ? '下滑撤销' : '',
+          swipeUpPreview: '上滑清空',
+          swipeDownPreview: '下滑撤销',
           swipeUpHint: this.settings.keySwipeUpEnabled ? '清空' : '',
           swipeDownHint: this.settings.keySwipeDownEnabled ? '撤销' : '',
           swipeUpPreviewDanger: true,
@@ -8779,6 +8784,7 @@ struct ImePanel {
           icon: $r('app.media.ic_space_line'),
           longPressActionEnabled: true,
           swipeUpEnabled: this.hasInputCandidates(),
+          swipeUpPreview: this.hasInputCandidates() ? '次选' : '',
           swipeDownEnabled: true,
           swipeDownPreview: 'Tab',
           onLongPressStart: (_windowX: number, _windowY: number) => this.beginVoiceGesture(),
@@ -8815,6 +8821,7 @@ struct ImePanel {
           fontSize: FUNCTION_KEY_FONT_SIZE,
           accent: true,
           swipeUpEnabled: this.hasInputCandidates(),
+          swipeUpPreview: this.hasInputCandidates() ? '三选' : '',
           swipeDownEnabled: true,
           swipeDownPreview: '换行',
           onTap: () => {
@@ -8869,8 +8876,8 @@ struct ImePanel {
               muted: true,
               swipeUpEnabled: true,
               swipeDownEnabled: true,
-              swipeUpPreview: this.settings.keySwipeUpEnabled ? '上滑清空' : '',
-              swipeDownPreview: this.settings.keySwipeDownEnabled ? '下滑撤销' : '',
+              swipeUpPreview: '上滑清空',
+              swipeDownPreview: '下滑撤销',
               swipeUpHint: this.settings.keySwipeUpEnabled ? '清空' : '',
               swipeDownHint: this.settings.keySwipeDownEnabled ? '撤销' : '',
               swipeUpPreviewDanger: true,
@@ -9011,6 +9018,7 @@ struct ImePanel {
           icon: $r('app.media.ic_space_line'),
           longPressActionEnabled: true,
           swipeUpEnabled: this.hasInputCandidates(),
+          swipeUpPreview: this.hasInputCandidates() ? '次选' : '',
           swipeDownEnabled: true,
           swipeDownPreview: 'Tab',
           onLongPressStart: (_windowX: number, _windowY: number) => this.beginVoiceGesture(),
@@ -9036,6 +9044,7 @@ struct ImePanel {
           fontSize: FUNCTION_KEY_FONT_SIZE,
           accent: true,
           swipeUpEnabled: this.hasInputCandidates(),
+          swipeUpPreview: this.hasInputCandidates() ? '三选' : '',
           swipeDownEnabled: true,
           swipeDownPreview: '换行',
           onTap: () => {
@@ -9883,7 +9892,7 @@ struct ImePanel {
         Column() {
           SettingSwitchRow({
             title: '按键上滑数字符号',
-            subtitle: '在字母键显示并启用上滑数字和符号；删除键清空、逗号句号上滑及有候选时空格/回车上滑不受影响',
+            subtitle: '在字母键显示并启用上滑数字和符号；删除键清空提示与手势、逗号句号上滑及有候选时空格/回车上滑不受影响',
             isOn: this.settings.keySwipeUpEnabled,
             onToggle: (value: boolean) => {
               this.updateBoolean('keySwipeUpEnabled', value);
@@ -9895,7 +9904,7 @@ struct ImePanel {
             .margin({ left: 16, right: 16 })
           SettingSwitchRow({
             title: '按键下滑符号功能',
-            subtitle: '显示并启用字母键下滑符号及撤销、重做、全选、剪切、复制、粘贴和左右移光标；删除键下滑撤销、空格下滑 Tab 及回车下滑换行始终可用',
+            subtitle: '显示并启用字母键下滑符号及撤销、重做、全选、剪切、复制、粘贴和左右移光标；删除键下滑撤销提示与手势、空格下滑 Tab 及回车下滑换行始终可用',
             isOn: this.settings.keySwipeDownEnabled,
             onToggle: (value: boolean) => {
               this.updateBoolean('keySwipeDownEnabled', value);
