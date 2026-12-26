@@ -119,13 +119,16 @@ void Engine::cancel() {
     raw_.clear(); pageRaw_.clear(); page_ = 0;
     mode_ = chinese() ? Mode::Idle : Mode::English;
 }
-bool Engine::setCompositionRaw(std::u16string raw) {
+bool Engine::setCompositionRaw(std::u16string raw,int editStart) {
     if (raw.empty()) {
         cancel();
         return true;
     }
     if (mode_ == Mode::Sentence) {
-        sentence_.start(std::move(raw), sentenceResources_, false);
+        if (raw.size()>128)return false;
+        if (editStart>=0) {
+            if (!sentence_.editLive(raw,editStart))return false;
+        } else sentence_.start(std::move(raw), sentenceResources_, false);
         syncSentenceRaw();
         return true;
     }
@@ -140,7 +143,7 @@ bool Engine::setCompositionRaw(std::u16string raw) {
     refreshPage();
     return true;
 }
-bool Engine::setCompositionGroups(const std::vector<std::u16string>& groups) {
+bool Engine::setCompositionGroups(const std::vector<std::u16string>& groups,int editStart) {
     if(groups.empty()) {
         cancel();
         return true;
@@ -155,6 +158,13 @@ bool Engine::setCompositionGroups(const std::vector<std::u16string>& groups) {
     if(pinyin)raw.push_back(u'\u00b7');
     for(std::size_t index=pinyin?1u:0u;index<groups.size();++index) {
         auto source=groups[index];
+        if(!pinyin && mode_==Mode::Sentence && source.size()==1 &&
+           ((source.front()>=u'0' && source.front()<=u'9') ||
+            (source.front()==u';' && config_.semicolonSecond) ||
+            (source.front()==u'\'' && config_.quoteThird))) {
+            raw.push_back(source.front());
+            continue;
+        }
         std::u16string letters;
         for(auto c:source) {
             if(c>=u'A'&&c<=u'Z')c+=u'a'-u'A';
@@ -175,7 +185,7 @@ bool Engine::setCompositionGroups(const std::vector<std::u16string>& groups) {
         refreshPage();
         return true;
     }
-    return setCompositionRaw(std::move(raw));
+    return setCompositionRaw(std::move(raw),editStart);
 }
 void Engine::focusChanged() {
     // Focus is not an edit, but it is a new input-target session. Keep the
@@ -543,7 +553,8 @@ KeyResult Engine::idle(const KeyEvent& key) {
     if (vk == Return) return {false, false, u"\n"};
     return {};
 }
-void Engine::enableSentenceInput(bool enabled,std::uint64_t revision,bool automatic,int retainedRaw) {
+void Engine::enableSentenceInput(bool enabled,std::uint64_t revision,bool automatic,int retainedRaw,int minimumCharacters) {
+    sentence_.setMinimumCommitCharacters(minimumCharacters);
     if(sentenceAutomatic_!=automatic || sentenceRetainedRaw_!=retainedRaw)sentence_.resetAutomaticState();
     sentenceAutomatic_=automatic;sentenceRetainedRaw_=retainedRaw;
     sentenceEnabled_=enabled;sentenceResources_=revision;
@@ -552,9 +563,9 @@ void Engine::enableSentenceInput(bool enabled,std::uint64_t revision,bool automa
         else {sentence_.changeResources(revision);syncSentenceRaw();}
     }
 }
-KeyResult Engine::autoCommitSentence(const SentencePathQueries& queries) {
+KeyResult Engine::autoCommitSentence(const SentencePathQueries& queries,int liveCursor) {
     if(mode_!=Mode::Sentence)return {};
-    auto commit=sentence_.tryAutoCommit(sentenceAutomatic_,sentenceRetainedRaw_,queries);
+    auto commit=sentence_.tryAutoCommit(sentenceAutomatic_,sentenceRetainedRaw_,queries,liveCursor);
     if(!commit)return {};
     syncSentenceRaw();KeyResult result{true,false,std::move(*commit)};result.learning=sentence_.takeLearning();return result;
 }

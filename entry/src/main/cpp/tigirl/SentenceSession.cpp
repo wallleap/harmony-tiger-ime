@@ -41,7 +41,73 @@ void SentenceSession::beginInputSession() {
     hasResult_=false;result_=std::make_shared<SentenceDecodeResult>();
     selected_=0;++generation_;
 }
-void SentenceSession::edited(){learningBaseline_.reset();selected_=0;++generation_;}
+void SentenceSession::edited(){
+    learningBaseline_.reset();selected_=0;++generation_;
+    compactCommitted();
+}
+void SentenceSession::compactCommitted(std::shared_ptr<const SentencePathBoundary> end) {
+    // Rebase only after an edit invalidates the menu. Until then selection
+    // and learning must still see the exact offsets of the published result.
+    constexpr int batchCodes=16;
+    constexpr int contextEdges=18; // 16-character learned span + two context characters
+    const auto prior=activeLock();
+    const int locked=prior?static_cast<int>(prior->rawCode.size()):0;
+    if(!end && (!hasResult_ || tabPending_ || !pendingLearning_.empty() || emptyCodePending_ ||
+       committedRaw_-locked<batchCodes))return;
+    if(!end)for(const auto& c:result_->candidates) {
+        if(!starts(c.text,committed_))continue;
+        auto b=c.boundary;
+        while(b && b->rawLength>committedRaw_)b=b->previous;
+        if(b && b->rawLength==committedRaw_ && b->textLength==static_cast<int>(committed_.size())){
+            end=b;break;
+        }
+    }
+    // Incomplete tails may lack a visible segmentation. Defer until a
+    // matching path is available rather than guessing a code boundary.
+    if(!end)return;
+    std::vector<const SentencePathBoundary*> keep;
+    auto cut=end;
+    while(cut && keep.size()<contextEdges){keep.push_back(cut.get());cut=cut->previous;}
+    const int dropRaw=cut?cut->rawLength:0,dropText=cut?cut->textLength:0;
+    auto seed=std::make_shared<SentenceLockedPrefix>();
+    seed->supplement=result_->supplemental;
+    seed->learning=result_->learningSnapshot;
+    seed->learningMode=result_->learningMode;
+    if(auto graph=result_->supplemental;graph && !graph->empty()) {
+        if(prior && prior->supplement.lock()==graph)seed->supplementStart=prior->supplementStart;
+        for(const auto& element:wordTextElements(std::u16string_view(committed_).substr(0,dropText))) {
+            double reward=0;
+            seed->supplementStart=graph->advance(seed->supplementStart,element,reward);
+        }
+    }
+    for(auto i=keep.rbegin();i!=keep.rend();++i) {
+        auto b=std::make_shared<SentencePathBoundary>(**i);
+        b->previous=seed->boundary;b->rawLength-=dropRaw;b->textLength-=dropText;
+        b->learningScore-=cut?cut->learningScore:0;
+        b->learningRawStart=std::max(0,b->learningRawStart-dropRaw);
+        b->learningTextStart=std::max(0,b->learningTextStart-dropText);
+        b->textHash=0; // recomputed by the decoder from the retained edges
+        seed->boundary=std::move(b);
+    }
+    raw_.erase(0,dropRaw);committed_.erase(0,dropText);committedRaw_-=dropRaw;
+    lastAutoCommitRaw_=std::max(0,lastAutoCommitRaw_-dropRaw);
+    seed->rawCode=raw_.substr(0,committedRaw_);seed->text=committed_;
+    locks_.assign(1,std::move(seed));
+    resetAutomaticState();hasResult_=false;result_=std::make_shared<SentenceDecodeResult>();
+}
+bool SentenceSession::editLive(std::u16string_view live,int editStart) {
+    if(live.empty() || live.size()>128 || editStart<0)return false;
+    const auto old=std::u16string_view(raw_).substr(committedRaw_);
+    const auto same=std::mismatch(old.begin(),old.end(),live.begin(),live.end()).first-old.begin();
+    const int unchanged=committedRaw_+std::min(editStart,static_cast<int>(same));
+    if(old.size()+1==live.size() || live.size()+1==old.size())autoCommit_.noteEdit(unchanged);
+    else autoCommit_.reset();
+    resetEmptyCodePending();tabPending_=false;suspended_=false;
+    while(!locks_.empty() && locks_.back()->rawCode.size()>static_cast<std::size_t>(unchanged))locks_.pop_back();
+    std::erase_if(pendingLearning_,[&](const auto& event){return event.rawEnd>unchanged;});
+    raw_.resize(committedRaw_);raw_.append(live);
+    edited();return true;
+}
 bool SentenceSession::append(char16_t code) {
     if(raw_.size()-committedRaw_>=128)return false;
     raw_+=static_cast<char16_t>(code==0x0130?code:unicode::toLower(code));edited();return true;
@@ -59,7 +125,38 @@ void SentenceSession::backspace() {
 void SentenceSession::changeResources(std::uint64_t resources) {
     if(resources_==resources)return;
     resetAutomaticState();
-    tabPending_=false;locks_.clear();learningBaseline_.reset();pendingLearning_.clear();readyLearning_.clear();
+    // Delivered text is immutable even when the new dictionary or selection
+    // policy cannot generate it. Never carry unconfirmed locks or old rewards.
+    if(committedRaw_>0) {
+        auto fixed=std::make_shared<SentenceLockedPrefix>();
+        fixed->rawCode=raw_.substr(0,committedRaw_);
+        fixed->text=committed_;
+        if(auto prior=activeLock()) {
+            fixed->supplementStart=prior->supplementStart;
+            fixed->supplement=prior->supplement;
+            if(prior->rawCode==fixed->rawCode && prior->text==committed_)
+                fixed->boundary=prior->boundary;
+        }
+        if(!fixed->boundary)for(const auto& candidate:result_->candidates) {
+            if(!starts(candidate.text,committed_))continue;
+            auto b=candidate.boundary;
+            while(b && b->rawLength>committedRaw_)b=b->previous;
+            if(b && b->rawLength==committedRaw_ && b->textLength==static_cast<int>(committed_.size())){
+                fixed->boundary=b;break;
+            }
+        }
+        if(!fixed->boundary) {
+            // An incomplete tail can have no menu. Preserve the known end
+            // without inventing internal cuts for cross-boundary learning.
+            auto end=std::make_shared<SentencePathBoundary>();
+            end->rawLength=committedRaw_;
+            end->textLength=static_cast<int>(committed_.size());
+            end->actualCode=fixed->rawCode;
+            fixed->boundary=end;
+        }
+        locks_.assign(1,std::move(fixed));
+    } else locks_.clear();
+    tabPending_=false;learningBaseline_.reset();pendingLearning_.clear();readyLearning_.clear();
     resources_=resources;hasResult_=false;result_=std::make_shared<SentenceDecodeResult>();edited();
 }
 std::optional<SentenceDecodeTicket> SentenceSession::request() const {
@@ -139,12 +236,13 @@ std::u16string SentenceSession::applyPrefix(std::u16string_view text,int rawLeng
     result_=std::move(filtered);selected_=0;return commit;
 }
 std::optional<std::u16string> SentenceSession::tryAutoCommit(bool enabled,int minimumRetained,
-    const SentencePathQueries& queries) {
-    if(result_->learningAffected && result_->earlyCommitEvidence.confidenceTruncated){resetAutomaticState();return {};}
+    const SentencePathQueries& queries,int liveCursor) {
     SentenceAutoCommitInput input;
+    input.liveCursor=liveCursor;
     input.enabled=enabled;input.suspended=suspended_;input.matchingLexicon=hasResult_ && resultResources_==resources_;
     input.raw=raw_;input.committedText=committed_;input.committedRaw=committedRaw_;
     input.lastAutoCommitRaw=lastAutoCommitRaw_;input.configuredRetained=minimumRetained;
+    input.minimumCharacters=minimumCommitCharacters_;
     input.competingBoundaryEnd=queries.competingBoundaryEnd;
     auto decision=autoCommit_.evaluate(input,*result_);if(!decision)return {};
     const bool wasCurrent=current();
@@ -166,17 +264,27 @@ std::optional<std::u16string> SentenceSession::appendAutomatic(char16_t code,boo
         const auto selected=result_->candidates[selected_];
         if(selected.boundary && selected.boundary->rawLength>committedRaw_ &&
             selected.boundary->rawLength<=static_cast<int>(raw_.size())) {
-            locks_.push_back(std::make_shared<SentenceLockedPrefix>(SentenceLockedPrefix{
-                raw_.substr(0,selected.boundary->rawLength),selected.text,selected.boundary}));
             std::optional<std::u16string> commit;
             if(enabled) {
                 auto events=learningThrough(selected.text,selected.boundary->rawLength);
                 readyLearning_.insert(readyLearning_.end(),events.begin(),events.end());
                 commit=selected.text.substr(committed_.size());committed_=selected.text;
                 committedRaw_=lastAutoCommitRaw_=selected.boundary->rawLength;
+                compactCommitted(selected.boundary);
+            } else {
+                auto lock=std::make_shared<SentenceLockedPrefix>();
+                lock->rawCode=raw_.substr(0,selected.boundary->rawLength);
+                lock->text=selected.text;lock->boundary=selected.boundary;
+                if(auto prior=activeLock()) {
+                    lock->supplementStart=prior->supplementStart;
+                    lock->supplement=prior->supplement;
+                }
+                locks_.push_back(std::move(lock));
             }
             continuation_=suspended_=false;resetAutomaticState();
-            auto fixed=std::make_shared<SentenceDecodeResult>();fixed->rawCode=result_->rawCode;fixed->candidates={selected};result_=std::move(fixed);
+            if(!enabled) {
+                auto fixed=std::make_shared<SentenceDecodeResult>();fixed->rawCode=result_->rawCode;fixed->candidates={selected};result_=std::move(fixed);
+            }
             append(normalized);return commit;
         }
     }
@@ -206,14 +314,18 @@ std::optional<std::u16string> SentenceSession::appendAutomatic(char16_t code,boo
                 double total=0;for(auto c:eligible)total+=std::exp(c->confidenceScore-maximum);
                 strong=total>0 && std::exp(top.confidenceScore-maximum)/total>=.99999;
             }
-            if(strong && top.text.size()>committed_.size() && starts(top.text,committed_)) {
+            if(strong && top.text.size()>committed_.size() && starts(top.text,committed_) &&
+               static_cast<int>(wordTextElements(std::u16string_view(top.text).substr(committed_.size())).size())>=minimumCommitCharacters_) {
                 int lastStart=top.boundary && top.boundary->previous?top.boundary->previous->rawLength:0;
                 captured=EmptyCodePending{top.text,committed_,static_cast<int>(raw_.size()),lastStart,eligible.size()==1};
             }
         }
     }
+    const bool hadCurrentResult=current();
     if(!letter)resetEmptyCodePending();
     append(normalized);
+    // A rebase invalidated the captured candidate's absolute offsets.
+    if(hadCurrentResult && !hasResult_)return {};
     if(letter && (emptyCodePending_ || captured)) {
         if(!queries.complete || !queries.properPrefix)resetEmptyCodePending();
         else if(queries.complete(raw_,committed_,{},false,activeLock().get()))resetEmptyCodePending();
@@ -245,6 +357,9 @@ std::optional<std::u16string> SentenceSession::appendAutomatic(char16_t code,boo
             }
         }
     }
+    // Do not feed a stale result back to the policy for each queued key.
+    // The next completed decode checks the entire append gap.
+    if(!hadCurrentResult)return {};
     return tryAutoCommit(enabled,minimumRetained,queries);
 }
 std::vector<SentenceLearningEvent> SentenceSession::takeLearning() {

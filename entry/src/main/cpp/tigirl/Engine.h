@@ -104,9 +104,10 @@ public:
     // Input one complete soft-keyboard group (for example qw or pqrs). The
     // group occupies exactly one logical code position.
     KeyResult pressLetterGroup(std::u16string_view letters,const SentencePathQueries& queries={});
-    void enableSentenceInput(bool enabled,std::uint64_t resourceRevision,bool automatic=false,int retainedRaw=0);
-    KeyResult autoCommitSentence(const SentencePathQueries& queries={});
+    void enableSentenceInput(bool enabled,std::uint64_t resourceRevision,bool automatic=false,int retainedRaw=0,int minimumCharacters=1);
+    KeyResult autoCommitSentence(const SentencePathQueries& queries={},int liveCursor=-1);
     std::optional<SentenceDecodeTicket> sentenceRequest() const;
+    const char* sentenceCommitDecision() const {return sentence_.commitDecision();}
     bool sentenceDecodePending() const { return mode_==Mode::Sentence && !sentence_.current(); }
     bool applySentenceResult(const SentenceDecodeTicket& ticket,SentenceDecodeResult result);
     // When pageOnly is true, only the current page is materialized in
@@ -121,8 +122,8 @@ public:
     std::optional<KeyResult> selectCandidate(std::uint32_t index);
     KeyResult setChinese(bool chinese);
     void cancel();
-    bool setCompositionRaw(std::u16string raw);
-    bool setCompositionGroups(const std::vector<std::u16string>& groups);
+    bool setCompositionRaw(std::u16string raw,int editStart=-1);
+    bool setCompositionGroups(const std::vector<std::u16string>& groups,int editStart=-1);
     void focusChanged();
     void configure(Config config);
     bool chinese() const noexcept { return mode_ != Mode::English; }

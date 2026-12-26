@@ -16,6 +16,8 @@ import {
   configureShortcut,
   createEngine,
   decodeSentence,
+  takeSentenceAutoCommit,
+  takeSentenceTrace,
   destroyEngine,
   focusChanged,
   getSnapshot,
@@ -150,7 +152,8 @@ import {
   withBooleanSetting,
   withCandidateFontPackId,
   withCommentOrder,
-  withNumberSetting
+  withNumberSetting,
+  withSentenceDefaults
 } from './SettingsMutations';
 import { validateVoiceApiKeyConnection, VoiceAsr } from './VoiceAsr';
 import { resolveVoiceEngine, VoiceEngineName } from './VoiceEnginePolicy';
@@ -476,6 +479,7 @@ export class ImeController {
   private deleteRunActive: boolean = false;
   private deleteRunStartCursor: number = -1;
   private compositionCursor: number = 0;
+  private readonly editedPhysicalKeys: Set<number> = new Set<number>();
   private selectionBegin: number = -1;
   private selectionEnd: number = -1;
   private editorMirrorText: string = '';
@@ -505,6 +509,10 @@ export class ImeController {
   private editorQueue: Promise<void> = Promise.resolve();
   private decodeListenerHandle: number = 0;
   private latestDecodeRequestSequence: number = 0;
+  private tracePublishStart: number = 0;
+  private tracePublishVersion: number = 0;
+  private tracePublishSequence: number = 0;
+  private decodeEditorGeneration: number = -1;
   private localTarget: LocalTextTarget | null = null;
   private localLiteralMode: boolean = false;
   private voice: VoiceAsr | XiaoyiVoiceAsr | null = null;
@@ -561,6 +569,7 @@ export class ImeController {
     this.undoHistory = [];
     this.redoHistory = [];
     this.compositionCursor = 0;
+    this.editedPhysicalKeys.clear();
     this.selectionBegin = -1;
     this.selectionEnd = -1;
     this.resetEditorMirror();
@@ -677,6 +686,7 @@ export class ImeController {
     const previousClient = this.inputClient;
     const fallbackLength = this.fallbackPreviewLength;
     this.editorSessionGeneration++;
+    this.tracePublishStart = 0;
     this.editorQueue = Promise.resolve();
     this.previewActive = false;
     this.fallbackPreviewLength = 0;
@@ -985,6 +995,7 @@ export class ImeController {
   }
 
   private readonly onKeyboardHide = (): void => {
+    this.traceSentenceEvent('keyboard_hide');
     if (this.destroyed) {
       return;
     }
@@ -1033,6 +1044,7 @@ export class ImeController {
   };
 
   private readonly onPanelHide = (): void => {
+    this.traceSentenceEvent('panel_hide');
     if (this.destroyed || !this.temporarySoftKeyboard) {
       return;
     }
@@ -1053,6 +1065,7 @@ export class ImeController {
   };
 
   private readonly onPanelShow = (): void => {
+    this.traceSentenceEvent('panel_show');
     this.syncCandidateFontFromSettings();
     this.refreshSystemPanelInsets().catch((error: Error) => {
       hilog.warn(DOMAIN, TAG, 'refresh system panel insets failed: %{public}s', errorText(error));
@@ -1401,7 +1414,14 @@ export class ImeController {
     return this.settings;
   }
 
-  completeCandidateDisplay(rawLength: number, candidateCount: number): void {
+  completeCandidateDisplay(rawLength: number, candidateCount: number, version: number): void {
+    if (this.tracePublishStart > 0 && this.tracePublishVersion === version) {
+      if (this.settings.performanceDiagnostics && !this.privateInput) {
+        hilog.info(DOMAIN, 'TigerSentence', 'seq=%{public}d panel=%{public}d candidates=%{public}d',
+          this.tracePublishSequence, elapsedMicros(this.tracePublishStart), candidateCount);
+      }
+      this.tracePublishStart = 0;
+    }
     if (!this.settings.performanceDiagnostics || rawLength === 0 || candidateCount === 0) {
       return;
     }
@@ -1498,6 +1518,10 @@ export class ImeController {
     if (!this.ready || this.handle <= 0) {
       return;
     }
+    if (this.snapshot.mode === 5 && raw.length > 128) {
+      this.traceSentenceEvent('live_limit');
+      return;
+    }
     this.beginPerformanceRequest('composition-edit');
     this.queuedNativeActions = [];
     const minimum = raw.startsWith('·') ? 1 : 0;
@@ -1512,9 +1536,14 @@ export class ImeController {
       this.applyEditorState('', emptyView, true);
       return;
     }
-    this.compositionCursor = Math.max(minimum, Math.min(cursor, raw.length));
     try {
-      nativeSetCompositionRaw(this.handle, raw);
+      const editStart = Math.min(this.compositionCursor, cursor);
+      if (!nativeSetCompositionRaw(this.handle, raw, editStart)) {
+        this.traceSentenceEvent(raw.length > 128 ? 'live_limit' : 'edit_rejected');
+        return;
+      }
+      this.compositionCursor = Math.max(minimum, Math.min(cursor, raw.length));
+      this.traceSentenceEvent('composition_edit');
       this.ensureSentenceDecodedAsync();
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'set composition raw failed: %{public}s', errorText(error as Error));
@@ -1526,6 +1555,10 @@ export class ImeController {
 
   private replaceCompositionGroups(groups: string[], cursor: number): void {
     if (!this.ready || this.handle <= 0) {
+      return;
+    }
+    if (this.snapshot.mode === 5 && groups.length > 128) {
+      this.traceSentenceEvent('live_limit');
       return;
     }
     this.beginPerformanceRequest('composition-edit');
@@ -1541,9 +1574,14 @@ export class ImeController {
       this.applyEditorState('', emptyView, true);
       return;
     }
-    this.compositionCursor = Math.max(0, Math.min(cursor, groups.length));
     try {
-      nativeSetCompositionGroups(this.handle, groups);
+      const editStart = Math.min(this.compositionCursor, cursor);
+      if (!nativeSetCompositionGroups(this.handle, groups, editStart)) {
+        this.traceSentenceEvent(groups.length > 128 ? 'live_limit' : 'edit_rejected');
+        return;
+      }
+      this.compositionCursor = Math.max(0, Math.min(cursor, groups.length));
+      this.traceSentenceEvent('group_edit');
       this.ensureSentenceDecodedAsync();
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'set composition groups failed: %{public}s', errorText(error as Error));
@@ -1556,6 +1594,52 @@ export class ImeController {
   private groupedCompositionActive(): boolean {
     return this.snapshot.compositionGroups.length === this.snapshot.raw.length &&
       this.snapshot.compositionGroups.some((group: string) => group.length > 1);
+  }
+
+  // Use the same logical code positions as the native sentence decoder.
+  // Shifted punctuation and system shortcuts stay on their normal paths.
+  private editSentenceKey(vk: number, physical: boolean): boolean {
+    if (this.snapshot.mode !== 5 || this.snapshot.raw.length === 0 ||
+      (this.localTarget !== null && this.localLiteralMode)) {
+      return false;
+    }
+    if (physical && (vk === 37 || vk === 39)) {
+      this.moveCursor(vk === 37 ? -1 : 1);
+      return true;
+    }
+    if (this.compositionCursor >= this.snapshot.raw.length) {
+      return false;
+    }
+    if (physical && vk === 8) {
+      this.deleteCompositionBeforeCursor();
+      return true;
+    }
+    if (physical && vk === 46) {
+      const cursor = this.compositionCursor;
+      if (this.groupedCompositionActive()) {
+        const groups = this.snapshot.compositionGroups.slice();
+        groups.splice(cursor, 1);
+        this.replaceCompositionGroups(groups, cursor);
+      } else {
+        this.replaceCompositionRaw(this.snapshot.raw.slice(0, cursor) + this.snapshot.raw.slice(cursor + 1), cursor);
+      }
+      return true;
+    }
+    let code = '';
+    if (vk >= 48 && vk <= 57) {
+      code = String.fromCharCode(vk);
+    } else if (physical && vk >= 96 && vk <= 105) {
+      code = String.fromCharCode(vk - 96 + 48);
+    } else if (vk === 186 || vk === 222) {
+      code = vk === 186 ? ';' : "'";
+    } else if (physical && vk >= 65 && vk <= 90) {
+      code = String.fromCharCode(vk + 32);
+    }
+    if (code.length === 0) {
+      return false;
+    }
+    this.insertCompositionText(code);
+    return true;
   }
 
   private insertCompositionText(text: string): void {
@@ -1606,9 +1690,10 @@ export class ImeController {
       return;
     }
     if (this.snapshot.raw.length > 0 && this.compositionCursor < this.snapshot.raw.length) {
-      if (this.groupedCompositionActive()) {
+      if (this.groupedCompositionActive() || this.snapshot.mode === 5) {
         const cursor = Math.max(0, Math.min(this.compositionCursor, this.snapshot.raw.length));
-        const groups = this.snapshot.compositionGroups.slice();
+        const groups = this.snapshot.compositionGroups.length === this.snapshot.raw.length ?
+          this.snapshot.compositionGroups.slice() : this.snapshot.raw.split('');
         groups.splice(cursor, 0, letters);
         this.replaceCompositionGroups(groups, cursor + 1);
         return;
@@ -1640,7 +1725,7 @@ export class ImeController {
     }
   }
 
-  moveCursor(delta: number): void {
+  moveCursor(delta: number, fromSwipe: boolean = false): void {
     if (delta === 0 || !this.ready || this.handle <= 0) {
       return;
     }
@@ -1649,6 +1734,7 @@ export class ImeController {
       const next = Math.max(minimum, Math.min(this.compositionCursor + delta, this.snapshot.raw.length));
       if (next !== this.compositionCursor) {
         this.compositionCursor = next;
+        this.traceSentenceEvent(fromSwipe ? 'cursor_swipe' : 'cursor_step');
         this.publishSnapshot(this.snapshot);
       }
       return;
@@ -1705,6 +1791,7 @@ export class ImeController {
       return;
     }
     this.beginPerformanceRequest('letter');
+    const keyStart = this.settings.performanceDiagnostics && !this.privateInput ? performanceNanos() : 0;
     if (this.snapshot.raw.length > 0 && this.compositionCursor < this.snapshot.raw.length) {
       const mixed = this.snapshot.surface.length > 0 && this.snapshot.mode !== 5;
       const text = uppercase && mixed ? upper : letter.toLowerCase();
@@ -1741,6 +1828,15 @@ export class ImeController {
     const up = this.runNativeKey(upInput);
     const combined = mergeOutcome(down, up);
     const view = this.readSnapshotView();
+    if (keyStart > 0 && view.mode === 5) {
+      if (this.queuedNativeActions.length > 0) {
+        this.traceSentenceEvent('letter_queued', keyStart);
+      } else if (view.raw.length >= 128 && view.raw === this.snapshot.raw) {
+        this.traceSentenceEvent('live_limit', keyStart);
+      } else if (elapsedMicros(keyStart) >= 50000) {
+        this.traceSentenceEvent('slow_letter', keyStart);
+      }
+    }
     if (view.sentenceDecodePending && !combined.awaitSentenceDecode) {
       this.ensureSentenceDecodedAsync();
     }
@@ -2554,12 +2650,33 @@ export class ImeController {
     AppStorage.setOrCreate(STORAGE_SHIFT_LOCKED, value);
   }
 
+  private traceSentenceEvent(event: string, start: number = 0): void {
+    if (!this.settings.performanceDiagnostics || this.privateInput || this.destroyed) {
+      return;
+    }
+    hilog.info(DOMAIN, 'TigerSentence',
+      'event=%{public}s live=%{public}d queued=%{public}d elapsed=%{public}d cursor=%{public}d',
+      event, this.snapshot.raw.length, this.queuedNativeActions.length, start > 0 ? elapsedMicros(start) : 0,
+      this.compositionCursor);
+  }
+
   hideKeyboard(): void {
+    const start = this.settings.performanceDiagnostics && !this.privateInput ? performanceNanos() : 0;
+    this.traceSentenceEvent('hide_request');
     this.setLocalTextTarget(null);
     if (this.keyboardController !== null) {
-      this.keyboardController.hide().catch((error: Error) => {
+      this.keyboardController.hide().then(() => {
+        if (start > 0) {
+          this.traceSentenceEvent('hide_resolved', start);
+        }
+      }).catch((error: Error) => {
+        if (start > 0) {
+          this.traceSentenceEvent('hide_failed', start);
+        }
         hilog.warn(DOMAIN, TAG, 'hide keyboard failed: %{public}s', errorText(error));
       });
+    } else {
+      this.traceSentenceEvent('hide_no_controller');
     }
   }
 
@@ -2976,6 +3093,10 @@ export class ImeController {
 
   setTempCommentOrder(order: string[]): void {
     this.applySettings(withCommentOrder(this.settings, true, order));
+  }
+
+  resetSentenceSettings(): void {
+    this.applySettings(withSentenceDefaults(this.settings));
   }
 
   setSettingNumber(name: string, value: number): void {
@@ -3681,6 +3802,11 @@ export class ImeController {
       clearOnNoCode: this.settings.clearOnNoCode,
       mixedInput: this.settings.mixedInput,
       autoCommit: this.settings.autoCommit,
+      minimumRetainedRaw: this.settings.minimumRetainedRaw,
+      minimumCommitCharacters: this.settings.minimumCommitCharacters,
+      autoSelectMinCodeLength: this.settings.autoSelectMinCodeLength,
+      commonCharacterLimit: this.settings.commonCharacterLimit,
+      fullCodeWhitelist: this.settings.fullCodeWhitelist,
       selfLearning: this.settings.selfLearning,
       commonCharsetOnly: this.effectiveCharsetCommonOnly()
     };
@@ -3697,6 +3823,7 @@ export class ImeController {
     try {
       nativeSetPerformanceDiagnostics(this.handle, this.settings.performanceDiagnostics);
       if (!this.settings.performanceDiagnostics) {
+        this.tracePublishStart = 0;
         this.clearPerformanceRequest();
       }
     } catch (error) {
@@ -3940,6 +4067,7 @@ export class ImeController {
     }
     if (privateInput !== this.privateInput) {
       this.privateInput = privateInput;
+      this.tracePublishStart = 0;
       if (this.handle > 0) {
         try {
           setPrivateInput(this.handle, privateInput);
@@ -4660,6 +4788,7 @@ export class ImeController {
       return false;
     }
     if (event.action === InputAction.CANCEL) {
+      this.editedPhysicalKeys.clear();
       this.cancelComposition();
       return false;
     }
@@ -4673,6 +4802,15 @@ export class ImeController {
     const vk = this.mapKeyCode(event.key.code);
     if (vk <= 0) {
       return false;
+    }
+    // Consume the matching release even if the edit emptied the composition.
+    if (!down && this.editedPhysicalKeys.delete(event.key.code)) {
+      return true;
+    }
+    if (down && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.logoKey && !event.capsLock &&
+      this.editSentenceKey(vk, true)) {
+      this.editedPhysicalKeys.add(event.key.code);
+      return true;
     }
     const input: NativeKeyInput = {
       vk: vk,
@@ -4721,6 +4859,9 @@ export class ImeController {
     allowQueue: boolean = true
   ): void {
     if (!this.ready || this.handle <= 0 || this.inputClient === null) {
+      return;
+    }
+    if (!shift && !ctrl && !alt && this.editSentenceKey(vk, false)) {
       return;
     }
     if (!allowQueue && this.pendingNativeWork()) {
@@ -4988,6 +5129,7 @@ export class ImeController {
       const sequence = nativeRequestSentenceDecode(this.handle);
       if (sequence > 0) {
         this.latestDecodeRequestSequence = sequence;
+        this.decodeEditorGeneration = this.editorSessionGeneration;
       }
       return sequence;
     } catch (error) {
@@ -5072,26 +5214,53 @@ export class ImeController {
 
   private handleSentenceDecodeCompletion(sequence: number, applied: boolean): void {
     if (this.destroyed || this.handle <= 0 || this.inputClient === null ||
-      sequence < this.latestDecodeRequestSequence) {
+      sequence !== this.latestDecodeRequestSequence || this.decodeEditorGeneration !== this.editorSessionGeneration) {
       return;
     }
     const hadQueuedInputs = this.queuedNativeActions.length > 0;
     let queuedOutcomeTotal = emptyOutcome();
     try {
+      let completedSequence = applied ? sequence : -1;
       queuedOutcomeTotal = this.flushNativeActions();
       if (this.queuedNativeActions.length === 0) {
         if (!applied && sequence === this.latestDecodeRequestSequence && nativeSentenceDecodePending(this.handle)) {
           const decodeStart = this.performanceStageStart();
+          this.traceSentenceEvent('sync_start');
           try {
-            decodeSentence(this.handle);
+            if (decodeSentence(this.handle)) {
+              completedSequence = 0;
+            }
           } finally {
             this.logPerformanceStage('sync-decode-fallback', decodeStart);
+            this.traceSentenceEvent('sync_end', decodeStart);
           }
+        }
+        // Drain explicit selections first. Native verifies the exact ticket
+        // before advancing the prefix, including for the synchronous fallback.
+        if (completedSequence >= 0 && !hadQueuedInputs && this.settings.autoCommit) {
+          queuedOutcomeTotal.commit = takeSentenceAutoCommit(this.handle, completedSequence, this.compositionCursor);
         }
         this.ensureSentenceDecodedAsync();
       }
+      const trace = this.settings.performanceDiagnostics && !this.privateInput && applied;
+      const snapshotStart = trace ? performanceNanos() : 0;
       const view = this.readSnapshotView();
-      if (hadQueuedInputs) {
+      if (trace) {
+        const snapshotTime = elapsedMicros(snapshotStart);
+        try {
+          const detail = takeSentenceTrace(this.handle, sequence);
+          if (detail.length > 0) {
+            hilog.info(DOMAIN, 'TigerSentence', '%{public}s', detail + ' snapshot=' + snapshotTime);
+            this.tracePublishSequence = sequence;
+            this.tracePublishVersion = view.version;
+            this.tracePublishStart = performanceNanos();
+          }
+        } catch (_error) {
+          // Diagnostics must never interrupt delivery of an approved prefix.
+          this.tracePublishStart = 0;
+        }
+      }
+      if (hadQueuedInputs || queuedOutcomeTotal.commit.length > 0) {
         this.applyEditorState(queuedOutcomeTotal.commit, view, true);
       } else {
         const previewChanged = view.raw !== this.snapshot.raw || view.surface !== this.snapshot.surface;
@@ -5330,6 +5499,9 @@ export class ImeController {
       this.compositionCursor = Math.max(0, Math.min(cursorOverride, view.raw.length));
     } else if (previousRaw.length === 0 || this.compositionCursor >= previousRaw.length) {
       this.compositionCursor = view.raw.length;
+    } else if (commit.length > 0 && view.mode === 5 && previousRaw.endsWith(view.raw)) {
+      // The committed prefix disappeared to the left of the editing caret.
+      this.compositionCursor = Math.max(0, this.compositionCursor - (previousRaw.length - view.raw.length));
     } else {
       this.compositionCursor = Math.min(this.compositionCursor, view.raw.length);
     }

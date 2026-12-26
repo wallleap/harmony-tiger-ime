@@ -91,6 +91,11 @@ export interface ConfigureOptions {
   clearOnNoCode: boolean;
   mixedInput: boolean;
   autoCommit: boolean;
+  minimumRetainedRaw: number;
+  minimumCommitCharacters: number;
+  autoSelectMinCodeLength: number;
+  commonCharacterLimit: number;
+  fullCodeWhitelist: string;
   selfLearning: boolean;
   commonCharsetOnly: boolean;
 }
@@ -119,8 +124,10 @@ export const selectCandidateChecked: (
   commit: string
 ) => KeyOutcome;
 export const setChinese: (handle: number, chinese: boolean) => KeyOutcome;
-export const setCompositionRaw: (handle: number, raw: string) => boolean;
-export const setCompositionGroups: (handle: number, groups: string[]) => boolean;
+export const setCompositionRaw: (handle: number, raw: string, editStart?: number) => boolean;
+export const setCompositionGroups: (handle: number, groups: string[], editStart?: number) => boolean;
+export const takeSentenceTrace: (handle: number, sequence: number) => string;
+export const takeSentenceAutoCommit: (handle: number, sequence: number, liveCursor?: number) => string;
 export const decodeSentence: (handle: number) => boolean;
 export const sentenceDecodePending: (handle: number) => boolean;
 export const requestSentenceDecode: (handle: number) => number;

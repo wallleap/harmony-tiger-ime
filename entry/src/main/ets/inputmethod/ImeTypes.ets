@@ -160,6 +160,11 @@ export interface ImeSettings {
   clearOnNoCode: boolean;
   mixedInput: boolean;
   autoCommit: boolean;
+  minimumRetainedRaw: number;
+  minimumCommitCharacters: number;
+  autoSelectMinCodeLength: number;
+  commonCharacterLimit: number;
+  fullCodeWhitelist: string;
   selfLearning: boolean;
   clipboardCandidateDisplay: boolean;
   keySwipeUpEnabled: boolean;
@@ -276,6 +281,11 @@ export const DEFAULT_SETTINGS: ImeSettings = {
   clearOnNoCode: true,
   mixedInput: false,
   autoCommit: true,
+  minimumRetainedRaw: 0,
+  minimumCommitCharacters: 1,
+  autoSelectMinCodeLength: 3,
+  commonCharacterLimit: 1500,
+  fullCodeWhitelist: '便深候整调脸照病增响剑哪微营修愿密脑续假值弹您球激游模静源副座喝富宣呼检救嘴税探脱误释跳睡减蒙镇域洞湾卖暴输缓熟庭俄韩混词授摆诺稳塔潜硬萧侵懂蒋赞赛胸偷烧墙爆操挑撤筑戴植援凭聚凌梁箭圈惨飘旗牌废缩碎挺晓桥赫凝潮掩拔播艘滚兽隆薄愤漫爹撒佩绕',
   selfLearning: true,
   clipboardCandidateDisplay: true,
   keySwipeUpEnabled: true,
@@ -360,6 +370,11 @@ export function cloneSettings(source: ImeSettings): ImeSettings {
     clearOnNoCode: source.clearOnNoCode,
     mixedInput: source.mixedInput,
     autoCommit: source.autoCommit,
+    minimumRetainedRaw: source.minimumRetainedRaw,
+    minimumCommitCharacters: source.minimumCommitCharacters,
+    autoSelectMinCodeLength: source.autoSelectMinCodeLength,
+    commonCharacterLimit: source.commonCharacterLimit,
+    fullCodeWhitelist: source.fullCodeWhitelist,
     selfLearning: source.selfLearning,
     clipboardCandidateDisplay: source.clipboardCandidateDisplay,
     keySwipeUpEnabled: source.keySwipeUpEnabled,
@@ -445,6 +460,20 @@ export function clampSettingNumber(value: number, fallback: number, minimum: num
   return Math.max(minimum, Math.min(maximum, rounded));
 }
 
+// Iterate Unicode scalars so extension-plane characters count once.
+export function normalizeWhitelist(text: string): string {
+  const seen = new Set<string>();
+  for (const char of Array.from(text)) {
+    const code = char.codePointAt(0) ?? 0;
+    if ((code >= 0x3400 && code <= 0x4DBF) || (code >= 0x4E00 && code <= 0x9FFF) ||
+      (code >= 0xF900 && code <= 0xFAFF) || (code >= 0x20000 && code <= 0x2EE5F) ||
+      (code >= 0x2F800 && code <= 0x2FA1F) || (code >= 0x30000 && code <= 0x3347F) || code === 0x3007) {
+      seen.add(char);
+    }
+  }
+  return Array.from(seen).join('');
+}
+
 export function normalizeSettings(input: ImeSettings): ImeSettings {
   const legacyCommentEnabled = input.showComment === true;
   const commentPinyin = input.commentPinyin === undefined ? legacyCommentEnabled : input.commentPinyin === true;
@@ -477,6 +506,12 @@ export function normalizeSettings(input: ImeSettings): ImeSettings {
     clearOnNoCode: input.clearOnNoCode === true,
     mixedInput: input.mixedInput === true,
     autoCommit: input.autoCommit === true,
+    minimumRetainedRaw: clampSettingNumber(input.minimumRetainedRaw, DEFAULT_SETTINGS.minimumRetainedRaw, 0, 32),
+    minimumCommitCharacters: clampSettingNumber(input.minimumCommitCharacters, DEFAULT_SETTINGS.minimumCommitCharacters, 1, 5),
+    autoSelectMinCodeLength: clampSettingNumber(input.autoSelectMinCodeLength, DEFAULT_SETTINGS.autoSelectMinCodeLength, 0, 4),
+    commonCharacterLimit: clampSettingNumber(input.commonCharacterLimit, DEFAULT_SETTINGS.commonCharacterLimit, 0, 20000),
+    fullCodeWhitelist: typeof input.fullCodeWhitelist === 'string'
+      ? normalizeWhitelist(input.fullCodeWhitelist) : DEFAULT_SETTINGS.fullCodeWhitelist,
     selfLearning: input.selfLearning === true,
     clipboardCandidateDisplay: input.clipboardCandidateDisplay !== false,
     keySwipeUpEnabled: input.keySwipeUpEnabled !== false,

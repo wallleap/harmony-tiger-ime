@@ -1,6 +1,7 @@
 #include "napi/native_api.h"
 #include "ime_bridge.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -567,12 +568,26 @@ napi_value SetChinese(napi_env env, napi_callback_info info) {
     });
 }
 
+// Optional third argument preserves whole-composition replacement for older callers.
+int optionalCompositionOffset(napi_env env, napi_callback_info info) {
+    std::array<napi_value,3> args{};
+    std::size_t count=args.size();
+    if(napi_get_cb_info(env,info,&count,args.data(),nullptr,nullptr)!=napi_ok)
+        throw std::runtime_error("cannot read composition offset");
+    if(count<3)return -1;
+    napi_valuetype type=napi_undefined;
+    if(napi_typeof(env,args[2],&type)==napi_ok && type==napi_undefined)return -1;
+    const auto offset=int64Value(env,args[2],"composition offset");
+    if(offset<0 || offset>2147483647)throw std::runtime_error("invalid composition offset");
+    return static_cast<int>(offset);
+}
+
 napi_value SetCompositionRaw(napi_env env, napi_callback_info info) {
     return guard(env, [&]() {
         const auto args = getArgs(env, info, 2);
         napi_value result = nullptr;
         napi_get_boolean(env,
-            setCompositionRaw(handleValue(env, args[0]), string16FromValue(env, args[1], "raw")),
+            setCompositionRaw(handleValue(env, args[0]), string16FromValue(env, args[1], "raw"), optionalCompositionOffset(env, info)),
             &result);
         return result;
     });
@@ -603,8 +618,26 @@ napi_value SetCompositionGroups(napi_env env, napi_callback_info info) {
             groups.push_back(string16FromValue(env, item, "group"));
         }
         napi_value result = nullptr;
-        napi_get_boolean(env, setCompositionGroups(handleValue(env, args[0]), groups), &result);
+        napi_get_boolean(env, setCompositionGroups(handleValue(env, args[0]), groups, optionalCompositionOffset(env, info)), &result);
         return result;
+    });
+}
+
+napi_value TakeSentenceTrace(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        const auto trace = takeSentenceTrace(handleValue(env, args[0]), int64Value(env, args[1], "sequence"));
+        napi_value result = nullptr;
+        napi_create_string_utf8(env, trace.c_str(), trace.size(), &result);
+        return result;
+    });
+}
+
+napi_value TakeSentenceAutoCommit(napi_env env, napi_callback_info info) {
+    return guard(env, [&]() {
+        const auto args = getArgs(env, info, 2);
+        return utf16String(env, takeSentenceAutoCommit(
+            handleValue(env, args[0]), int64Value(env, args[1], "sequence"), optionalCompositionOffset(env, info)));
     });
 }
 
@@ -773,6 +806,14 @@ napi_value ConfigureShortcut(napi_env env, napi_callback_info info) {
         const auto args = getArgs(env, info, 2);
         const auto handle = handleValue(env, args[0]);
         const auto options = args[1];
+        tiger::SentenceSettings sentence;
+        sentence.minimumRetainedRaw = std::clamp(intProperty(env, options, "minimumRetainedRaw", 0), 0, 32);
+        sentence.minimumCommitCharacters = std::clamp(intProperty(env, options, "minimumCommitCharacters", 1), 1, 5);
+        sentence.autoSelectMinCodeLength = std::clamp(intProperty(env, options, "autoSelectMinCodeLength", 3), 0, 4);
+        sentence.commonCharacterLimit = std::clamp(intProperty(env, options, "commonCharacterLimit", 1500), 0, 20000);
+        if (hasProperty(env, options, "fullCodeWhitelist")) {
+            sentence.fullCodeWhitelist = string16FromValue(env, property(env, options, "fullCodeWhitelist"), "fullCodeWhitelist");
+        }
         const bool ok = configureShortcut(
             handle,
             intProperty(env, options, "maxCodeLength", 4),
@@ -785,7 +826,7 @@ napi_value ConfigureShortcut(napi_env env, napi_callback_info info) {
             boolProperty(env, options, "mixedInput", false),
             boolProperty(env, options, "autoCommit", true),
             boolProperty(env, options, "selfLearning", true),
-            boolProperty(env, options, "commonCharsetOnly", false));
+            boolProperty(env, options, "commonCharsetOnly", false), sentence);
         napi_value result = nullptr;
         napi_get_boolean(env, ok, &result);
         return result;
@@ -987,6 +1028,8 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "setChinese", nullptr, SetChinese, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setCompositionRaw", nullptr, SetCompositionRaw, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setCompositionGroups", nullptr, SetCompositionGroups, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "takeSentenceTrace", nullptr, TakeSentenceTrace, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "takeSentenceAutoCommit", nullptr, TakeSentenceAutoCommit, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "decodeSentence", nullptr, DecodeSentence, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "sentenceDecodePending", nullptr, SentenceDecodePending, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "requestSentenceDecode", nullptr, RequestSentenceDecode, nullptr, nullptr, nullptr, napi_default, nullptr },

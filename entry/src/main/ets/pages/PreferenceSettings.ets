@@ -1,10 +1,11 @@
+import { SentencePreferences } from '../components/SentencePreferences';
 import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { SETTINGS_HEADER_CONTENT_TOP_INSET, SettingsCharsetRow, SettingsImmersiveHeader, SettingsNumberRow, SettingsSwitchRow } from '../components/SettingsComponents';
 import { navigateBackFromMainApp } from '../inputmethod/MainAppNavigation';
 import { cloneSettings, DEFAULT_SETTINGS, ImeSettings } from '../inputmethod/ImeTypes';
 import { findScheme } from '../inputmethod/SchemeCatalog';
-import { withBooleanSetting, withNumberSetting } from '../inputmethod/SettingsMutations';
+import { withBooleanSetting, withNumberSetting, withSentenceDefaults } from '../inputmethod/SettingsMutations';
 import { SettingsStore } from '../inputmethod/SettingsStore';
 import { openSharedSettings } from '../inputmethod/SharedStorage';
 
@@ -92,6 +93,29 @@ struct PreferenceSettings {
       }
       this.store.save(next);
       this.settings = next;
+    } catch (_error) {
+      this.showToast('设置保存失败，请重试');
+    }
+  }
+
+  private saveSentence(name: string, value: number, whitelist: string = ''): void {
+    if (this.store === undefined) {
+      return;
+    }
+    try {
+      const current = this.store.load();
+      let next: ImeSettings | null = current;
+      if (name === 'reset') {
+        next = withSentenceDefaults(current);
+      } else if (name === 'fullCodeWhitelist') {
+        next.fullCodeWhitelist = whitelist;
+      } else {
+        next = withNumberSetting(current, name, value);
+      }
+      if (next !== null) {
+        this.store.save(next);
+        this.settings = next;
+      }
     } catch (_error) {
       this.showToast('设置保存失败，请重试');
     }
@@ -255,18 +279,12 @@ struct PreferenceSettings {
           onToggle: (value: boolean) => this.saveBoolean('keySwipeDownEnabled', value)
         })
       } else {
-        SettingsSwitchRow({
-          title: '整句自动上屏',
-          subtitle: '模型判定整句可确定时自动提交',
-          isOn: this.settings.autoCommit,
-          onToggle: (value: boolean) => this.saveBoolean('autoCommit', value)
-        })
-        this.DividerRow()
-        SettingsSwitchRow({
-          title: '整句自学习',
-          subtitle: '根据你的选词调整后续整句候选',
-          isOn: this.settings.selfLearning,
-          onToggle: (value: boolean) => this.saveBoolean('selfLearning', value)
+        SentencePreferences({
+          settings: this.settings,
+          onToggle: (name: string, value: boolean) => this.saveBoolean(name, value),
+          onNumber: (name: string, value: number) => this.saveSentence(name, value),
+          onWhitelist: (value: string) => this.saveSentence('fullCodeWhitelist', 0, value),
+          onReset: () => this.saveSentence('reset', 0)
         })
       }
     }

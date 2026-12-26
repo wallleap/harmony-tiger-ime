@@ -23,8 +23,12 @@ public:
     SentenceSession();
     void start(std::u16string raw,std::uint64_t resources,bool continuation=false);
     bool append(char16_t code);
+    bool editLive(std::u16string_view live,int editStart);
     std::optional<std::u16string> appendAutomatic(char16_t code,bool enabled,int minimumRetained,
         const SentencePathQueries& queries);
+    void setMinimumCommitCharacters(int value) {
+        if(minimumCommitCharacters_!=value) {minimumCommitCharacters_=value;resetAutomaticState();}
+    }
     void resetAutomaticState();
     std::vector<SentenceLearningEvent> takeLearning();
     void resetEmptyCodePending();
@@ -48,7 +52,7 @@ public:
     // Evaluate current or immediately previous same-resource evidence and
     // atomically commit its approved boundary, retaining the full raw context.
     std::optional<std::u16string> tryAutoCommit(bool enabled,int minimumRetained=0,
-        const SentencePathQueries& queries={});
+        const SentencePathQueries& queries={},int liveCursor=-1);
     std::u16string displayCode() const;
     std::u16string liveRaw() const;
     std::u16string candidateText(int index) const;
@@ -58,12 +62,16 @@ public:
     bool active() const {return !raw_.empty();}
     bool current() const;
     bool tabSelectionPending() const {return tabPending_;}
+    const char* commitDecision() const {
+        return autoCommit_.decision();
+    }
     bool autoCommitSuspended() const {return suspended_;}
     std::uint64_t stateVersion() const {
         return identity_ * 1099511628211ULL ^ generation_ * 1315423911ULL ^ resources_;
     }
 private:
     void edited();
+    void compactCommitted(std::shared_ptr<const SentencePathBoundary> confirmed={});
     void captureLearning(int index);
     std::vector<SentenceLearningEvent> learningThrough(std::u16string_view text,int rawEnd);
     std::optional<SentenceCandidate> learningBaseline_;
@@ -73,6 +81,7 @@ private:
     std::uint64_t identity_=0,generation_=0,resources_=0,appliedGeneration_=0,resultResources_=0;
     std::u16string raw_,committed_;
     int committedRaw_=0,selected_=0;
+    int minimumCommitCharacters_=1;
     int lastAutoCommitRaw_=0;
     SentenceAutoCommit autoCommit_;
     struct EmptyCodePending {

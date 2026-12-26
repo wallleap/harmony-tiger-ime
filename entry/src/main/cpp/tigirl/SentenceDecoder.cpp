@@ -18,6 +18,9 @@ constexpr std::u16string_view bos=u"\x02",eos=u"\x03";
 int searchWidth(std::u16string_view raw, int configured) {
     return groupedCodePresent(raw) ? std::min(configured, 64) : configured;
 }
+bool simpleElement(char16_t c) {
+    return (c>=0x4e00 && c<=0x9fff) || (c>=u'a' && c<=u'z') || (c>=u'A' && c<=u'Z');
+}
 constexpr double supplementEarlyScale=.05,supplementEarlyCap=.75;
 constexpr std::uint64_t textHashSeed=14695981039346656037ull,textHashPrime=1099511628211ull;
 inline std::uint64_t appendTextHash(std::uint64_t hash,std::u16string_view text) {for(char16_t c:text){hash^=c;hash*=textHashPrime;}return hash;}
@@ -203,6 +206,17 @@ struct SentenceDecoder::Lattice {
         std::uint64_t textHash=textHashSeed;
         std::u16string actualCode;
     };
+    // One immutable boundary shared by many paths. Keep the model histories
+    // and alternate segmentations intact; an index is valid only in this lattice.
+    struct PrefixCache {
+        int boundary=-1;
+        std::u16string text;
+        bool simple=false;
+        std::optional<double> isolationBeforeTail;
+        std::optional<double> pathPenalty;
+        double lastWeight=0;
+        std::u16string lastElement;
+    } prefix;
     std::vector<Boundary> boundaries;
     std::unordered_map<int,std::shared_ptr<const SentencePathBoundary>> publishedBoundaries;
     int addBoundary(Boundary value) {boundaries.push_back(std::move(value));return static_cast<int>(boundaries.size()-1);}
@@ -222,11 +236,27 @@ struct SentenceDecoder::Lattice {
         const auto length = boundary < 0 ? 0 : boundaries[boundary].textLength;
         std::u16string result(length + tail.size(), u'\0');
         for (int i = boundary; i >= 0; i = boundaries[i].previous) {
+            if (i == prefix.boundary) {
+                prefix.text.copy(result.data(), prefix.text.size());
+                break;
+            }
             const auto& b = boundaries[i];
             b.edge.copy(result.data() + (b.textLength - b.edge.size()), b.edge.size());
         }
         if (!tail.empty()) tail.copy(result.data() + length, tail.size());
         return result;
+    }
+    void preparePrefix(int node, std::size_t committedLength) {
+        // A path may cross the commit point in a single edge. Reuse only
+        // complete edges, and only when the exact node occurs in a path.
+        while(node>=0 && static_cast<std::size_t>(boundaries[node].textLength)>committedLength)
+            node=boundaries[node].previous;
+        if(node==prefix.boundary)return;
+        prefix={};
+        if(node<0)return;
+        prefix.text=materialize(node);
+        prefix.boundary=node;
+        prefix.simple=prefix.text.size()>=3 && std::all_of(prefix.text.begin(),prefix.text.end(),simpleElement);
     }
     bool equalText(const State& a,const State& b) const {
         if(a.textLength!=b.textLength || a.textHash!=b.textHash)return false;if(a.boundary==b.boundary)return true;
@@ -254,6 +284,28 @@ struct SentenceDecoder::Lattice {
     // Long graphemes bypass it. Owned by the lattice, never shared or global.
     std::unique_ptr<std::array<ScoreEntry,4096>> scores;
     bool learningAffected=false;
+    // Hits can be encountered out of order when edges have different lengths.
+    // All ordinary backspaces retain a prefix, so the earliest end suffices.
+    int firstLearningEnd=std::numeric_limits<int>::max();
+    void noteLearning(int end) {
+        firstLearningEnd=std::min(firstLearningEnd,end);
+        learningAffected=true;
+    }
+    void shorten(int length) {
+        states.resize(length+1);
+        if(firstLearningEnd>length) {
+            learningAffected=false;
+            firstLearningEnd=std::numeric_limits<int>::max();
+        }
+        // A retained node can only point backwards to a shorter raw prefix.
+        // Drop trailing allocations before recycling their integer indices.
+        while(!boundaries.empty() && boundaries.back().rawLength>length) {
+            int index=static_cast<int>(boundaries.size()-1);
+            if(prefix.boundary==index)prefix={};
+            publishedBoundaries.erase(index);
+            boundaries.pop_back();
+        }
+    }
     struct Positions {
         int first=0;
         std::deque<Bucket> values;
@@ -391,12 +443,17 @@ SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit
         if(lockedPrefix) {
             lattice.states[0]=Bucket{};State seed;if(historyModel_)seed.history=historyModel_->beginHistory();seed.textLength=static_cast<int>(lockedPrefix->text.size());seed.textHash=appendTextHash(textHashSeed,lockedPrefix->text);
             std::vector<std::shared_ptr<const SentencePathBoundary>> boundaries;
+            if(supplement_ && lockedPrefix->supplement.lock()==supplement_)
+                seed.supplementState=lockedPrefix->supplementStart;
+            const bool restoreLearning=learning_ && lockedPrefix->learning.lock()==learning_ &&
+                lockedPrefix->learningMode==learningMode_;
             for(auto b=lockedPrefix->boundary;b;b=b->previous)boundaries.push_back(b);
             int lockedTextStart=0;std::uint64_t lockedHash=textHashSeed;
             for(auto i=boundaries.rbegin();i!=boundaries.rend();++i) {
                 const int lockedTextEnd=std::clamp((*i)->textLength,lockedTextStart,static_cast<int>(lockedPrefix->text.size()));
                 auto edge=std::u16string_view(lockedPrefix->text).substr(lockedTextStart,lockedTextEnd-lockedTextStart);lockedHash=appendTextHash(lockedHash,edge);
-                seed.boundary=lattice.addBoundary(Lattice::Boundary{seed.boundary,lockedTextEnd,(*i)->rawLength,edge,0,(*i)->codeScore,
+                seed.learningScore=restoreLearning?(*i)->learningScore:0;
+                seed.boundary=lattice.addBoundary(Lattice::Boundary{seed.boundary,lockedTextEnd,(*i)->rawLength,edge,seed.learningScore,(*i)->codeScore,
                     (*i)->protectsRareCharacter,(*i)->codeLength,0,0,0,lockedHash,(*i)->actualCode});lockedTextStart=lockedTextEnd;
             }
             seed.codeScore=lockedPrefix->boundary?lockedPrefix->boundary->codeScore:0;
@@ -410,7 +467,9 @@ SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit
                 }
                 seed.previous2=seed.previous1;seed.previous1=target;
             }
-            seed.mass=seed.score-seed.supplementScore;lattice.states[start].add(std::move(seed),[&](const State& a,const State& b){return lattice.equalText(a,b);});
+            seed.mass=seed.score-seed.supplementScore;
+            seed.score+=seed.learningScore;
+            lattice.states[start].add(std::move(seed),[&](const State& a,const State& b){return lattice.equalText(a,b);});
         }
         const auto expandStart=metrics?Clock::now():Clock::time_point{};
         expanded=expand(raw,lattice,start);
@@ -422,33 +481,53 @@ SentenceDecodeResult SentenceDecoder::decode(std::u16string_view input,int limit
         next->lattice=std::move(previous->lattice);reused=true;
         ++stats.resultReuse;stats.lastPath=SentenceDecodeCachePath::ResultReuse;
         stats.lastReason=SentenceDecodeRebuildReason::None;
-    }else if(previous && previous->lattice && !previous->lattice->learningAffected) {
+    }else if(previous && previous->lattice) {
+        // With score-first pruning, learning cannot switch the beam comparator.
+        // Rewards depend only on the path so far. setLearning invalidates the
+        // cache when the snapshot or mode changes. Deletion can remove a hit.
+        const bool fixedScoreOrder=options_.autoSelectMinCodeLength>0;
         const int oldLength=static_cast<int>(previous->raw.size());
         // Whole-input eligibility/reward can include an arbitrarily long numeric
         // selector. Never reuse such a generation as an internal sentence edge.
         const bool safeWhole=lockedPrefix || (static_cast<std::int64_t>(oldLength)>static_cast<std::int64_t>(maxCode)+selectorTail(previous->raw) &&
             static_cast<std::int64_t>(length)>static_cast<std::int64_t>(maxCode)+selectorTail(raw));
-        const int from=static_cast<int>(std::max<std::int64_t>(start,static_cast<std::int64_t>(oldLength)+1-maxCode-selectorTail(raw)));
-        if(safeWhole && length>oldLength && raw.compare(0,oldLength,previous->raw)==0 &&
-           !selector(raw[oldLength]) && from>=previous->lattice->states.first) {
-            next->lattice=std::move(previous->lattice);next->lattice->states.resize(length+1);
+        const int common=static_cast<int>(std::mismatch(raw.begin(),raw.end(),
+            previous->raw.begin(),previous->raw.end()).first-raw.begin());
+        // Selectors bind to the preceding edge. Only reuse a middle cut
+        // between ordinary code tokens, with the complete lookback available.
+        const bool middle=common>start+maxCode && common<std::min(length,oldLength) &&
+            inputCodeToken(raw[common-1]) && inputCodeToken(raw[common]) &&
+            inputCodeToken(previous->raw[common]);
+        const int from=static_cast<int>(std::max<std::int64_t>(start,static_cast<std::int64_t>(common)+1-maxCode-selectorTail(raw)));
+        // Rank-first pruning becomes score-first after the first learning hit.
+        // A hit ending before the replay window is guaranteed to survive.
+        const bool stableOrder=fixedScoreOrder || previous->lattice->firstLearningEnd<=from;
+        if((stableOrder || !previous->lattice->learningAffected) &&
+           safeWhole && (middle || (length>oldLength && common==oldLength && !selector(raw[oldLength]))) &&
+           from>=previous->lattice->states.first) {
+            next->lattice=std::move(previous->lattice);
+            if(middle)next->lattice->shorten(common);
+            next->lattice->states.resize(length+1);
             next->lattice->evaluated.clear();next->lattice->segments.clear();
             const auto expandStart=metrics?Clock::now():Clock::time_point{};
-            expanded=expand(raw,*next->lattice,from,oldLength);
+            expanded=expand(raw,*next->lattice,from,common);
             if(metrics)metrics->expandMicros=static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-expandStart).count());
-            // Newly reached learning hints can change global beam ordering. An
-            // influenced generation is always reconstructed with fresh order.
-            if(next->lattice->learningAffected)next->lattice.reset();
+            // Rank-first pruning may have switched order at a new learning hit.
+            if(!stableOrder && next->lattice->learningAffected)next->lattice.reset();
             if(next->lattice){
-                reused=true;++stats.appendReuse;stats.lastPath=SentenceDecodeCachePath::AppendReuse;
+                reused=true;
+                if(!middle)++stats.appendReuse;
+                stats.lastPath=middle?SentenceDecodeCachePath::MiddleReuse:SentenceDecodeCachePath::AppendReuse;
                 stats.lastReason=SentenceDecodeRebuildReason::None;
             }
-        }else if(safeWhole && length<oldLength && previous->raw.compare(0,length,raw)==0 &&
-                 static_cast<std::int64_t>(length)>=static_cast<std::int64_t>(previous->lattice->states.first)+maxCode &&
+        }else if((stableOrder || !previous->lattice->learningAffected) && safeWhole &&
+                 length<oldLength && previous->raw.compare(0,length,raw)==0 &&
+                 (lockedPrefix || static_cast<std::int64_t>(length)>=static_cast<std::int64_t>(previous->lattice->states.first)+maxCode) &&
+                 length>=previous->lattice->states.first &&
                  std::all_of(previous->raw.begin()+length,previous->raw.end(),[](char16_t c){return inputCodeToken(c);}) &&
                  !selector(raw.back())) {
-            next->lattice=std::move(previous->lattice);next->lattice->states.resize(length+1);
+            next->lattice=std::move(previous->lattice);next->lattice->shorten(length);
             next->lattice->evaluated.clear();next->lattice->segments.clear();
             reused=true;++stats.backspaceReuse;stats.lastPath=SentenceDecodeCachePath::BackspaceReuse;
             stats.lastReason=SentenceDecodeRebuildReason::None;
@@ -496,13 +575,15 @@ bool SentenceDecoder::isProperCodePrefix(std::u16string_view raw) const {
 int SentenceDecoder::competingBoundaryEnd(std::u16string_view input,int committedRaw,int proposedRaw,int targetTextElements) const {
     const auto raw=normalizeRawCode(input);
     if(proposedRaw<=committedRaw || committedRaw<0 || proposedRaw>static_cast<int>(raw.size()) || targetTextElements<1)return proposedRaw;
-    std::vector<std::vector<bool>> reachable(raw.size()+1,
+    // Only the live tail participates in competing segmentations. Keep
+    // absolute offsets for queries and the returned protection boundary.
+    std::vector<std::vector<bool>> reachable(raw.size()-committedRaw+1,
         std::vector<bool>(static_cast<std::size_t>(targetTextElements)+1,false));
-    reachable[static_cast<std::size_t>(committedRaw)][0]=true;
+    reachable[0][0]=true;
     int furthest=proposedRaw;
     for(int start=committedRaw;start<static_cast<int>(raw.size());++start) {
         for(int count=0;count<targetTextElements;++count) {
-            if(!reachable[static_cast<std::size_t>(start)][static_cast<std::size_t>(count)])continue;
+            if(!reachable[static_cast<std::size_t>(start-committedRaw)][static_cast<std::size_t>(count)])continue;
             for(int length:lexicon_->codeLengths()) {
                 const int finish=start+length;
                 if(finish>static_cast<int>(raw.size()))continue;
@@ -512,7 +593,7 @@ int SentenceDecoder::competingBoundaryEnd(std::u16string_view input,int committe
                     const int next=count+static_cast<int>(candidate.textElements.size());
                     if(next==targetTextElements)furthest=std::max(furthest,finish);
                     else if(next<targetTextElements)
-                        reachable[static_cast<std::size_t>(finish)][static_cast<std::size_t>(next)]=true;
+                        reachable[static_cast<std::size_t>(finish-committedRaw)][static_cast<std::size_t>(next)]=true;
                 }
             }
         }
@@ -636,17 +717,20 @@ bool SentenceDecoder::observed(Lattice& lattice,std::u16string_view a,std::u16st
 }
 double SentenceDecoder::isolation(Lattice& lattice,std::u16string_view text) const {
     if(options_.isolationRankThreshold<=0 || options_.isolationLambda<=0)return 0;
-    // These ranges are individual graphemes when the entire text consists of
-    // them. Avoid allocating two vectors and a string per character for every
-    // beam candidate. All other Unicode text keeps the original segmentation.
-    const bool simple=std::all_of(text.begin(),text.end(),[](char16_t c){
-        return (c>=0x4e00 && c<=0x9fff) || (c>=u'a' && c<=u'z') || (c>=u'A' && c<=u'Z');
-    });
+    // A combining mark in the live tail can join the last committed
+    // character and affect its neighbour's isolation. Recompute both, plus
+    // keep one simple character of left context for the bigram lookup.
+    auto& prefix=lattice.prefix;
+    const bool shared=prefix.simple && text.starts_with(prefix.text);
+    const bool resume=shared && prefix.isolationBeforeTail.has_value();
+    if(resume)text.remove_prefix(prefix.text.size()-3);
+    const bool simple=std::all_of(text.begin(),text.end(),simpleElement);
     std::vector<std::u16string> elements;if(!simple)elements=wordTextElements(text);
     const auto count=simple?text.size():elements.size();
     auto element=[&](std::size_t i)->std::u16string_view{return simple?text.substr(i,1):std::u16string_view(elements[i]);};
-    double penalty=0;
-    for(std::size_t i=0;i<count;++i) {
+    double penalty=resume?*prefix.isolationBeforeTail:0;
+    for(std::size_t i=resume?1:0;i<count;++i) {
+        if(shared && !resume && i+2==prefix.text.size())prefix.isolationBeforeTail=penalty;
         int rank=sentenceCharacterRank(element(i));if(rank<=options_.isolationRankThreshold)continue;
         if(model_ && ((i && observed(lattice,element(i-1),element(i))) ||
             (i+1<count && observed(lattice,element(i),element(i+1)))))continue;
@@ -659,9 +743,19 @@ double SentenceDecoder::pathIsolation(Lattice& lattice,std::u16string_view text,
     if(options_.canonicalIsolationFactor>=1 || boundary<0)return isolation(lattice,text);
     if(options_.isolationRankThreshold<=0 || options_.isolationLambda<=0)return 0;
     std::vector<const Lattice::Boundary*> chain;chain.reserve(32);
-    for(int current=boundary;current>=0;current=lattice.boundaries[current].previous)chain.push_back(&lattice.boundaries[current]);
-    std::reverse(chain.begin(),chain.end());
+    auto& prefix=lattice.prefix;
     double penalty=0,previousWeight=0;std::u16string previousOwned;std::u16string_view previous;std::size_t textStart=0;
+    for(int current=boundary;current>=0;current=lattice.boundaries[current].previous) {
+        if(current==prefix.boundary && prefix.pathPenalty) {
+            penalty=*prefix.pathPenalty;
+            previousWeight=prefix.lastWeight;
+            previous=prefix.lastElement;
+            textStart=prefix.text.size();
+            break;
+        }
+        chain.push_back(&lattice.boundaries[current]);
+    }
+    std::reverse(chain.begin(),chain.end());
     const auto weight=[&](int rank,double factor) {
         if(rank<=options_.isolationRankThreshold)return 0.0;
         const double base=options_.isolationUseLogRank?options_.isolationLambda*std::log(
@@ -678,9 +772,7 @@ double SentenceDecoder::pathIsolation(Lattice& lattice,std::u16string_view text,
         if(own){previousOwned.assign(current);previous=previousOwned;}else previous=current;
     };
     const auto consume=[&](std::u16string_view edge,double factor) {
-        const bool simple=std::all_of(edge.begin(),edge.end(),[](char16_t c){
-            return (c>=0x4e00 && c<=0x9fff) || (c>=u'a' && c<=u'z') || (c>=u'A' && c<=u'Z');
-        });
+        const bool simple=std::all_of(edge.begin(),edge.end(),simpleElement);
         if(simple) { for(std::size_t i=0;i<edge.size();++i)consumeOne(edge.substr(i,1),factor,false);return; }
         for(const auto& value:wordTextElements(edge))consumeOne(value,factor,true);
     };
@@ -689,6 +781,11 @@ double SentenceDecoder::pathIsolation(Lattice& lattice,std::u16string_view text,
         const double factor=current->protectsRareCharacter &&
             current->codeLength>=options_.canonicalIsolationMinCodeLength?options_.canonicalIsolationFactor:1;
         consume(text.substr(textStart,textEnd-textStart),factor);textStart=textEnd;
+        if(prefix.boundary>=0 && current==&lattice.boundaries[prefix.boundary]) {
+            prefix.lastElement=previous;
+            prefix.lastWeight=previousWeight;
+            prefix.pathPenalty=penalty;
+        }
     }
     if(textStart<text.size())consume(text.substr(textStart),1);
     return penalty;
@@ -768,9 +865,9 @@ int SentenceDecoder::expand(std::u16string_view raw,Lattice& lattice,int from,in
                             const auto context=learningContext(std::u16string_view(nextText).substr(0,textStart));
                             auto reward=learning_->score(learningMode_,learningCode,fragment,context);
                             double potential=learning_->prefixScore(learningMode_,learningCode,fragment,context);
-                            if(potential>0){lattice.learningAffected=true;next.learningPotential=std::max(next.learningPotential,potential);}
+                            if(potential>0){lattice.noteLearning(consumed);next.learningPotential=std::max(next.learningPotential,potential);}
                             if(reward>0) {
-                                lattice.learningAffected=true;
+                                lattice.noteLearning(consumed);
                                 const double candidateLearning=(startBoundary?startBoundary->learningScore:0)+reward;
                                 const double candidateBonus=directEdge?0:std::max(item.learningEarlyCommitBonus,
                                     learningEarlyContribution(learning_->confidenceScore(
@@ -800,7 +897,8 @@ int SentenceDecoder::expand(std::u16string_view raw,Lattice& lattice,int from,in
     return expanded;
 }
 void SentenceDecoder::applyDirectOrdering(std::vector<SentenceCandidate>& candidates) const {
-    if(candidates.size()<2)return;
+    if(candidates.size()<2 || std::none_of(candidates.begin(),candidates.end(),
+        [](const auto& c){return (c.source&SentenceSourceDirect)!=0;}))return;
     std::map<std::u16string,std::size_t,std::less<>> base;
     for(std::size_t i=0;i<candidates.size();++i)base.try_emplace(candidates[i].text,i);
     std::vector<SentenceCandidate> direct,composed;
@@ -839,6 +937,8 @@ SentenceDecodeResult SentenceDecoder::emit(std::u16string_view raw,Lattice& latt
     auto& completed=states[length];const bool completedScoreFirst=(options_.autoSelectMinCodeLength>0) || lattice.learningAffected;
     lattice.limitBucket(completed, completedScoreFirst);
     bool scoreFirst=false;
+    if(!requiredTextPrefix.empty() && !completed.values.empty())
+        lattice.preparePrefix(completed.values.front().boundary,requiredTextPrefix.size());
     auto evaluate=[&](const State& state) {
         auto text=lattice.materialize(state.boundary);auto history=state.history;const double eosScore=step(lattice,history,state.previous2,state.previous1,eos);
         double adjustment=eosScore-pathIsolation(lattice,text,state.boundary)+state.codeScore;
@@ -891,7 +991,9 @@ SentenceDecodeResult SentenceDecoder::emit(std::u16string_view raw,Lattice& latt
     result.confidenceCandidates=cached->second;
     const auto& all=*result.confidenceCandidates;
     const auto displayLimit=static_cast<std::size_t>(std::max(1,candidateLimit));
-    const bool learnedMenu=std::any_of(all.begin(),all.end(),[](const auto& c){return c.learningScore>0;});
+    const bool learnedMenu=std::any_of(all.begin(),all.end(),[](const auto& c){return c.learningScore>0;}) &&
+        ((lexicalPrior_ && options_.lexicalPriorWeight>0) ||
+         std::any_of(all.begin(),all.end(),[](const auto& c){return (c.source&SentenceSourceDirect)!=0;}));
     // A learned Direct may carry higher table ranks. Keep those paths until
     // after the numerical source merge, even with a one-slot display.
     result.candidates.assign(all.begin(),all.begin()+(learnedMenu?all.size():std::min(all.size(),displayLimit)));
@@ -938,7 +1040,8 @@ SentenceDecodeResult SentenceDecoder::emit(std::u16string_view raw,Lattice& latt
         std::unordered_map<Key,std::size_t,CandidatePoolHash> poolIndex;poolIndex.reserve(all.size()+16);
         auto add=[&](const SentenceCandidate& c) {
             if(c.text.empty())return;
-            auto [it,inserted]=poolIndex.emplace(Key{c.text,c.boundary?c.boundary->rawLength:0},pool.size());
+            const auto liveText=std::u16string_view(c.text).substr(requiredTextPrefix.size());
+            auto [it,inserted]=poolIndex.emplace(Key{liveText,c.boundary?c.boundary->rawLength:0},pool.size());
             if(inserted){pool.push_back(c);return;}
             auto& old=pool[it->second];
             double top=std::max(old.confidenceScore,c.confidenceScore);
@@ -983,26 +1086,52 @@ SentenceDecodeResult SentenceDecoder::emit(std::u16string_view raw,Lattice& latt
             double baseTotal=0,earlyTotal=0;
             struct PrefixKey {std::u16string_view text;int raw=0;std::uint64_t hash=0;};
             struct PrefixHash {std::size_t operator()(const PrefixKey& key) const noexcept {return combineHash(foldTextHash(key.hash),static_cast<std::size_t>(key.raw));}};
-            struct PrefixEqual {bool operator()(const PrefixKey& a,const PrefixKey& b) const noexcept {return a.raw==b.raw && a.text==b.text;}};
+            // Every pooled candidate already matched the required prefix.
+            struct PrefixEqual {
+                std::size_t skip;
+                bool operator()(const PrefixKey& a,const PrefixKey& b) const noexcept {
+                    return a.raw==b.raw && a.text.substr(skip)==b.text.substr(skip);
+                }
+            };
             struct Mass {PrefixKey key;double base=0,early=0;};
-            std::unordered_map<PrefixKey,std::size_t,PrefixHash,PrefixEqual> massIndex;std::vector<Mass> mass;
+            std::unordered_map<PrefixKey,std::size_t,PrefixHash,PrefixEqual> massIndex(
+                0,PrefixHash{},PrefixEqual{requiredTextPrefix.size()});
+            std::vector<Mass> mass;
             massIndex.reserve(std::min<std::size_t>(65536,pool.size()*8+1));
             std::vector<double> boundaryMass(static_cast<std::size_t>(length)+1,0.0);
+            // Different segmentations of the same text may reach the same raw
+            // offset. Count ALL mass at live offsets, including shorter texts.
+            int firstLiveRaw=0;
+            const int committedLength=static_cast<int>(requiredTextPrefix.size());
+            if(committedLength>0) {
+                firstLiveRaw=length;
+                for(const auto& c:pool) {
+                    checkCancelled();
+                    for(auto b=c.boundary.get();b && b->textLength>committedLength;b=b->previous.get())
+                        firstLiveRaw=std::min(firstLiveRaw,b->rawLength);
+                }
+            }
             for(const auto& c:pool) {
                 checkCancelled();
                 double baseWeight=std::exp(c.confidenceScore-baseMaximum);
                 double earlyWeight=std::exp(earlyScore(c)-earlyMaximum);
                 baseTotal+=baseWeight;earlyTotal+=earlyWeight;
-                for(auto b=c.boundary;b;b=b->previous)if(b->textLength>0 && b->textLength<=static_cast<int>(c.text.size())) {
+                for(auto b=c.boundary.get();b && b->rawLength>=firstLiveRaw;b=b->previous.get()) {
+                    if(b->textLength<=0 || b->textLength>static_cast<int>(c.text.size()))continue;
+                    if(b->rawLength<=length)boundaryMass[static_cast<std::size_t>(b->rawLength)]+=baseWeight;
+                    if(b->textLength<=committedLength)continue;
                     auto prefix=std::u16string_view(c.text).substr(0,b->textLength);
                     PrefixKey key{prefix,b->rawLength,b->textHash?b->textHash:appendTextHash(textHashSeed,prefix)};
-                    auto [it,inserted]=massIndex.emplace(key,mass.size());
+                    auto [it,inserted]=massIndex.try_emplace(key,mass.size());
                     if(inserted)mass.push_back({key,0,0});
                     mass[it->second].base+=baseWeight;mass[it->second].early+=earlyWeight;
-                    if(b->rawLength>=0 && b->rawLength<=length)boundaryMass[static_cast<std::size_t>(b->rawLength)]+=baseWeight;
                 }
             }
             if(baseTotal>0 && earlyTotal>0)for(const auto& item:mass) {
+                // Learned truncated generations never retain weak trackers. Sum
+                // every path first, but materialize only eligible prefix strings.
+                if(result.learningAffected && evidence.confidenceTruncated &&
+                   (item.base/baseTotal<.999 || item.early/earlyTotal<.99))continue;
                 double boundaryShare=item.key.raw>=0 && item.key.raw<=length?boundaryMass[static_cast<std::size_t>(item.key.raw)]/baseTotal:0;
                 evidence.prefixes.push_back({std::u16string(item.key.text),item.key.raw,item.early/earlyTotal,
                     boundaryShare,boundaryShare>=0.99999,item.base/baseTotal});

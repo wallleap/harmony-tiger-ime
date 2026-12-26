@@ -3,6 +3,7 @@
 
 #include "tigirl/Dictionary.h"
 #include "tigirl/Engine.h"
+#include "tigirl/GroupedCode.h"
 #include "tigirl/Lexicon.h"
 #include "tigirl/MappedSentenceSupplement.h"
 #include "tigirl/SentenceCharacterRanks.h"
@@ -28,6 +29,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <sys/stat.h>
@@ -39,7 +41,22 @@ namespace tigerime {
 namespace {
 
 struct Session;
+std::u16string sentenceLearningMode(const tiger::SentenceSettings& settings);
 void stopDecodeWorker(Session& session);
+
+using PerfClock = std::chrono::steady_clock;
+
+// Only numerical measurements and fixed decision labels cross the diagnostic
+// boundary. Do not retain tickets, candidates or learning records here.
+struct SentenceTrace {
+    std::uint64_t sequence=0, queue=0, learning=0, lock=0, apply=0, commit=0;
+    std::size_t raw=0, live=0;
+    bool enabled=false, affected=false, truncated=false, model=false;
+    tiger::SentenceDecodeMetrics timing;
+    tiger::SentenceDecoderCacheStats cache;
+    PerfClock::time_point ready{};
+    const char* decision="skipped";
+};
 
 struct Session {
     std::mutex mutex;
@@ -53,8 +70,16 @@ struct Session {
         std::shared_ptr<tiger::SentenceDecoder> decoder;
         bool autoCommit = false;
         std::uint64_t sequence = 0;
+        std::u16string learningMode;
+        PerfClock::time_point queued{};
     };
+    SentenceTrace lastTrace;
     std::optional<DecodeRequest> pendingDecode;
+    std::optional<tiger::SentenceDecodeTicket> completedTicket;
+    std::uint64_t completedSequence = 0;
+    tiger::SentenceSettings sentence;
+    std::u16string learningMode = sentenceLearningMode(sentence);
+    std::shared_ptr<const tiger::Dictionary> sentenceDictionary;
     std::optional<tiger::SentenceDecodeTicket> runningTicket;
     std::shared_ptr<std::atomic<bool>> runningCancellation;
     std::uint64_t runningSequence = 0;
@@ -101,7 +126,6 @@ std::mutex sessionsMutex;
 std::map<std::intptr_t, std::shared_ptr<Session>> sessions;
 std::intptr_t nextHandle = 1;
 
-using PerfClock = std::chrono::steady_clock;
 
 std::uint64_t elapsedMicros(PerfClock::time_point start) {
     return static_cast<std::uint64_t>(
@@ -207,7 +231,7 @@ std::shared_ptr<Session> findSession(std::intptr_t handle) {
     return found->second;
 }
 
-tiger::SentenceDecoderOptions sentenceDecoderOptions() {
+tiger::SentenceDecoderOptions sentenceDecoderOptions(const tiger::SentenceSettings& settings) {
     tiger::SentenceDecoderOptions options;
     options.emittedCharacterReward = 2;
     options.wholeInputSingleCharacterReward = 5;
@@ -216,16 +240,29 @@ tiger::SentenceDecoderOptions sentenceDecoderOptions() {
     options.canonicalIsolationMinCodeLength = 4;
     options.lexicalPriorWeight = 0.1;
     options.lexicalCandidateLimit = 5;
-    options.autoSelectMinCodeLength = 3;
+    options.autoSelectMinCodeLength = settings.autoSelectMinCodeLength;
     options.preserveTruncatedEarlyCommitEvidence = true;
     return options;
 }
 
-std::u16string sentenceLearningMode() {
-    return u"sentence-v2|tiger-ime|single=1|common=1500";
+std::u16string sentenceLearningMode(const tiger::SentenceSettings& settings) {
+    // Preserve existing records for the default dictionary and selection policy.
+    static const tiger::SentenceSettings defaults;
+    std::string mode = "sentence-v2|tiger-ime|single=1|common=" + std::to_string(settings.commonCharacterLimit);
+    if (settings.autoSelectMinCodeLength != defaults.autoSelectMinCodeLength) {
+        mode += "|select=" + std::to_string(settings.autoSelectMinCodeLength);
+    }
+    if (settings.commonCharacterLimit && settings.fullCodeWhitelist != defaults.fullCodeWhitelist) {
+        // Keep the mode identifier bounded even for very long custom lists.
+        std::uint64_t id = 14695981039346656037ULL;
+        for (char16_t c : settings.fullCodeWhitelist) id = (id ^ c) * 1099511628211ULL;
+        mode += "|list=" + std::to_string(id);
+    }
+    return {mode.begin(), mode.end()};
 }
 
 std::shared_ptr<tiger::SentenceDecoder> makeDecoder(
+    const tiger::SentenceSettings& settings,
     const std::shared_ptr<const tiger::SentenceLexicon>& lexicon,
     const std::shared_ptr<const tiger::SentenceLanguageModel>& model,
     const std::shared_ptr<const tiger::SentenceLexicalPrior>& lexicalPrior,
@@ -236,7 +273,7 @@ std::shared_ptr<tiger::SentenceDecoder> makeDecoder(
     return std::make_shared<tiger::SentenceDecoder>(
         lexicon,
         model,
-        sentenceDecoderOptions(),
+        sentenceDecoderOptions(settings),
         supplement,
         lexicalPrior);
 }
@@ -252,12 +289,28 @@ bool sameTicket(const tiger::SentenceDecodeTicket& left,
         left.committedRaw == right.committedRaw;
 }
 
+bool continuousTailEdit(const tiger::SentenceDecodeTicket& running,
+    const tiger::SentenceDecodeTicket& next) {
+    const auto size = running.raw.size();
+    return next.session == running.session && next.resources == running.resources &&
+        next.committedRaw == running.committedRaw && next.requiredPrefix == running.requiredPrefix &&
+        next.lockedPrefix == running.lockedPrefix && next.raw.size() != size &&
+        (next.raw.size() > size ?
+            next.generation - running.generation == next.raw.size() - size &&
+            next.raw.starts_with(running.raw) &&
+            std::all_of(next.raw.begin() + size, next.raw.end(), tiger::inputCodeToken) :
+            next.generation - running.generation == size - next.raw.size() &&
+            running.raw.starts_with(next.raw) &&
+            std::all_of(running.raw.begin() + next.raw.size(), running.raw.end(), tiger::inputCodeToken));
+}
+
 std::shared_ptr<tiger::SentenceDecoder> decoderLocked(Session& session) {
     if (!session.sentenceLexicon) {
         return {};
     }
     if (!session.decoder || session.decoderResources != session.sentenceResources) {
         session.decoder = makeDecoder(
+            session.sentence,
             session.sentenceLexicon,
             session.model,
             session.lexicalPrior,
@@ -281,6 +334,8 @@ void cancelDecodeLocked(Session& session) {
     if (session.runningCancellation) {
         session.runningCancellation->store(true, std::memory_order_release);
     }
+    session.completedTicket.reset();
+    session.lastTrace = {};
     session.pendingDecode.reset();
 }
 
@@ -320,6 +375,16 @@ void runDecodeWorker(Session& session) {
             delayMs = session.testDecodeDelayMs;
         }
 
+        const bool trace = request.queued != PerfClock::time_point{};
+        SentenceTrace sample;
+        if (trace) {
+            sample.sequence = request.sequence;
+            sample.queue = elapsedMicros(request.queued);
+            sample.raw = request.ticket.raw.size();
+            sample.live = sample.raw - request.ticket.committedRaw;
+            sample.enabled = !request.learningMode.empty();
+            sample.decision = request.autoCommit ? "skipped" : "off";
+        }
         bool applied = false;
         bool cancelled = false;
         tiger::SentenceDecodeResult result;
@@ -334,37 +399,57 @@ void runDecodeWorker(Session& session) {
                 cancellation->load(std::memory_order_acquire);
             cancelled = cancelled || stopped;
             if (!stopped && request.decoder) {
-                if (session.learningStore) {
+                const auto learningStart = trace ? PerfClock::now() : PerfClock::time_point{};
+                if (!request.learningMode.empty() && session.learningStore) {
                     try {
                         session.learningStore->refresh();
                     } catch (...) {
                     }
                 }
-                const auto learning = session.learningStore
+                const auto learning = !request.learningMode.empty() && session.learningStore
                     ? session.learningStore->snapshot()
                     : std::shared_ptr<const tiger::SentenceLearningSnapshot>{};
+                if (trace) sample.learning = elapsedMicros(learningStart);
+                const auto lockStart = trace ? PerfClock::now() : PerfClock::time_point{};
                 std::unique_lock<std::mutex> decodeLock(session.decodeMutex);
+                if (trace) sample.lock = elapsedMicros(lockStart);
                 if (!session.destroyed.load(std::memory_order_acquire) &&
                     !cancellation->load(std::memory_order_acquire)) {
-                    request.decoder->setLearning(learning, sentenceLearningMode());
+                    request.decoder->setLearning(learning, request.learningMode);
                     result = request.decoder->decode(
                         request.ticket.raw,
                         20,
                         request.autoCommit,
                         request.ticket.requiredPrefix,
                         request.ticket.lockedPrefix,
-                        cancellation);
+                        cancellation, trace ? &sample.timing : nullptr);
+                    if (trace) {
+                        sample.cache = request.decoder->cacheStats();
+                        sample.affected = result.learningAffected;
+                        sample.truncated = result.earlyCommitEvidence.confidenceTruncated;
+                    }
                     request.decoder->retainCommittedHistory(
                         request.ticket.raw, request.ticket.committedRaw);
                 }
                 decodeLock.unlock();
                 if (!session.destroyed.load(std::memory_order_acquire) &&
                     !cancellation->load(std::memory_order_acquire)) {
+                    const auto applyStart = trace ? PerfClock::now() : PerfClock::time_point{};
                     std::lock_guard<std::mutex> lock(session.mutex);
                     if (session.engine && !session.destroyed.load(std::memory_order_acquire) &&
                         !cancellation->load(std::memory_order_acquire)) {
                         applied = session.engine->applySentenceResult(
                             request.ticket, std::move(result));
+                        if (applied && trace && !session.privateInput && session.performanceDiagnostics.load()) {
+                            sample.apply = elapsedMicros(applyStart);
+                            sample.model = static_cast<bool>(session.model);
+                            sample.ready = PerfClock::now();
+                            session.lastTrace = sample;
+                        }
+                        if (applied && request.autoCommit) {
+                            session.completedTicket = request.ticket;
+                            session.completedSequence = request.sequence;
+                        }
                     }
                 }
             }
@@ -379,7 +464,8 @@ void runDecodeWorker(Session& session) {
         {
             std::lock_guard<std::mutex> lock(session.mutex);
             if (!session.destroyed.load(std::memory_order_acquire) &&
-                !cancelled && !cancellation->load(std::memory_order_acquire)) {
+                !cancelled && !cancellation->load(std::memory_order_acquire) &&
+                request.sequence == session.decodeSequence) {
                 callback = session.decodeCallback;
             }
             if (session.runningCancellation == cancellation) {
@@ -482,7 +568,7 @@ void commitSentenceLearning(Session& session, const tiger::KeyResult& result) {
         return;
     }
     auto events = result.learning;
-    tiger::filterSentenceLearningForMode(events, sentenceLearningMode());
+    tiger::filterSentenceLearningForMode(events, session.learningMode);
     for (auto& event : events) {
         event.time = tiger::learningNow();
     }
@@ -540,7 +626,8 @@ void resetDecoder(Session& session) {
 void rebuildSentenceResources(Session& session) {
     if (session.engine && session.sentenceLexicon) {
         session.engine->enableSentenceInput(
-            true, session.sentenceResources, session.autoCommit, 0);
+            true, session.sentenceResources, session.autoCommit,
+            session.sentence.minimumRetainedRaw, session.sentence.minimumCommitCharacters);
     }
 }
 
@@ -571,13 +658,13 @@ std::intptr_t createSession(
         }
     }
 
-    tiger::SentenceSettings sentenceSettings;
+    const auto& sentenceSettings = session->sentence;
     if (!sentenceDictionaryPath.empty()) {
         try {
             const auto sentencePath = pathFromUtf8(sentenceDictionaryPath);
-            auto sentenceDictionary = tiger::Dictionary::Open(sentencePath);
+            session->sentenceDictionary = tiger::Dictionary::Open(sentencePath);
             session->sentenceLexicon = std::make_shared<tiger::SentenceLexicon>(
-                sentenceDictionary,
+                session->sentenceDictionary,
                 tiger::sentenceTopCharacters(sentenceSettings.commonCharacterLimit),
                 sentenceSettings.whitelist());
             const auto supplementPath = sidecarPath(dictionaryFile, ".supplement.tcd");
@@ -635,7 +722,7 @@ std::intptr_t createSession(
         session->queryDecoder = std::make_unique<tiger::SentenceDecoder>(
             session->sentenceLexicon,
             nullptr,
-            sentenceDecoderOptions(),
+            sentenceDecoderOptions(session->sentence),
             session->supplement,
             session->lexicalPrior);
         session->queries = makeQueries(session->queryDecoder.get());
@@ -814,24 +901,38 @@ KeyOutcome setChinese(std::intptr_t handle, bool chinese) {
     return outcomeFromResult(*session, result);
 }
 
-bool setCompositionRaw(std::intptr_t handle, const std::u16string& raw) {
-    auto session = findSession(handle);
-    std::lock_guard<std::mutex> lock(session->mutex);
-    cancelDecodeLocked(*session);
-    if (!session->engine) {
-        throw std::runtime_error("IME engine is not initialized");
+static void invalidateEditedDecode(Session& session, int editStart) {
+    if (editStart < 0 || !session.engine->sentenceDecodePending()) {
+        cancelDecodeLocked(session);
+        return;
     }
-    return session->engine->setCompositionRaw(raw);
+    // Reject old deliveries while a compatible running prefix is still useful.
+    ++session.decodeSequence;
+    session.pendingDecode.reset();
+    session.completedTicket.reset();
+    session.lastTrace = {};
 }
 
-bool setCompositionGroups(std::intptr_t handle, const std::vector<std::u16string>& groups) {
+bool setCompositionRaw(std::intptr_t handle, const std::u16string& raw, int editStart) {
     auto session = findSession(handle);
     std::lock_guard<std::mutex> lock(session->mutex);
-    cancelDecodeLocked(*session);
     if (!session->engine) {
         throw std::runtime_error("IME engine is not initialized");
     }
-    return session->engine->setCompositionGroups(groups);
+    if (!session->engine->setCompositionRaw(raw, editStart)) return false;
+    invalidateEditedDecode(*session, editStart);
+    return true;
+}
+
+bool setCompositionGroups(std::intptr_t handle, const std::vector<std::u16string>& groups, int editStart) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->engine) {
+        throw std::runtime_error("IME engine is not initialized");
+    }
+    if (!session->engine->setCompositionGroups(groups, editStart)) return false;
+    invalidateEditedDecode(*session, editStart);
+    return true;
 }
 
 bool decodeSentence(std::intptr_t handle) {
@@ -851,6 +952,7 @@ bool decodeSentence(std::intptr_t handle) {
     std::shared_ptr<tiger::SentenceDecoder> decoder;
     tiger::SentenceDecodeTicket ticket;
     bool autoCommit = false;
+    std::u16string learningMode;
     {
         const auto sessionLockStart = trace ? PerfClock::now() : PerfClock::time_point{};
         std::unique_lock<std::mutex> lock(session->mutex);
@@ -871,6 +973,7 @@ bool decodeSentence(std::intptr_t handle) {
         }
         ticket = *request;
         autoCommit = session->autoCommit;
+        if (session->selfLearningEnabled) learningMode = session->learningMode;
         decoder = decoderLocked(*session);
     }
     if (!decoder) {
@@ -878,16 +981,16 @@ bool decodeSentence(std::intptr_t handle) {
     }
 
     const auto learningStart = trace ? PerfClock::now() : PerfClock::time_point{};
-    if (session->learningStore) {
+    if (!learningMode.empty() && session->learningStore) {
         try {
             session->learningStore->refresh();
         } catch (...) {
         }
     }
-    const auto learning = session->learningStore
+    const auto learning = !learningMode.empty() && session->learningStore
         ? session->learningStore->snapshot()
         : std::shared_ptr<const tiger::SentenceLearningSnapshot>{};
-    decoder->setLearning(learning, sentenceLearningMode());
+    decoder->setLearning(learning, learningMode);
     if (trace) {
         addMicros(delta.decodeLearningMicros, learningStart);
     }
@@ -927,11 +1030,56 @@ bool decodeSentence(std::intptr_t handle) {
         return false;
     }
     const bool applied = session->engine->applySentenceResult(ticket, std::move(result));
+    if (applied && autoCommit) {
+        session->completedTicket = ticket;
+        session->completedSequence = 0;
+    }
     if (trace) {
         addMicros(delta.decodeApplyMicros, applyStart);
         addMetrics(session->performance, delta);
     }
     return applied;
+}
+
+// Only the editor thread may consume a completed prefix. A late callback must
+// never advance the composition for another input target or newer key.
+std::u16string takeSentenceAutoCommit(std::intptr_t handle, std::uint64_t sequence, int liveCursor) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->engine || !session->autoCommit || !session->completedTicket ||
+        session->completedSequence != sequence || session->engine->sentenceDecodePending()) return {};
+    auto ticket = session->engine->sentenceRequest();
+    if (!ticket || !sameTicket(*ticket, *session->completedTicket)) return {};
+    session->completedTicket.reset();
+    const bool trace = sequence && session->lastTrace.sequence == sequence;
+    const auto start = trace ? PerfClock::now() : PerfClock::time_point{};
+    auto result = session->engine->autoCommitSentence(session->queries, liveCursor);
+    if (trace) {
+        session->lastTrace.commit = elapsedMicros(start);
+        session->lastTrace.decision = session->engine->sentenceCommitDecision();
+    }
+    commitSentenceLearning(*session, result);
+    return outcomeFromResult(*session, result).commit;
+}
+
+std::string takeSentenceTrace(std::intptr_t handle, std::uint64_t sequence) {
+    auto session = findSession(handle);
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!sequence || session->privateInput || !session->performanceDiagnostics.load() ||
+        session->lastTrace.sequence != sequence) return {};
+    const auto s = session->lastTrace;
+    session->lastTrace = {};
+    std::ostringstream line;
+    line << "seq=" << s.sequence << " raw=" << s.raw << " live=" << s.live
+         << " model=" << s.model << " learn=" << s.enabled << " hit=" << s.affected
+         << " trunc=" << s.truncated << " path=" << static_cast<unsigned>(s.cache.lastPath)
+         << " reason=" << static_cast<unsigned>(s.cache.lastReason)
+         << " states=" << s.timing.expandedStates << " queue=" << s.queue
+         << " learning=" << s.learning << " lock=" << s.lock << " decode=" << s.timing.totalMicros
+         << " expand=" << s.timing.expandMicros << " emit=" << s.timing.emitMicros
+         << " apply=" << s.apply << " commit=" << s.commit << " decision=" << s.decision
+         << " delivery=" << elapsedMicros(s.ready);
+    return line.str();
 }
 
 bool sentenceDecodePending(std::intptr_t handle) {
@@ -953,7 +1101,9 @@ std::uint64_t requestSentenceDecode(std::intptr_t handle) {
     if (!request) {
         return 0;
     }
-    if (session->runningTicket && sameTicket(*session->runningTicket, *request)) {
+    const bool running = session->runningTicket && session->runningCancellation &&
+        !session->runningCancellation->load(std::memory_order_acquire);
+    if (running && sameTicket(*session->runningTicket, *request)) {
         return session->runningSequence;
     }
     if (session->pendingDecode && sameTicket(session->pendingDecode->ticket, *request)) {
@@ -963,11 +1113,25 @@ std::uint64_t requestSentenceDecode(std::intptr_t handle) {
     if (!decoder) {
         return 0;
     }
-    // A newer key supersedes the running request and replaces any waiting one.
-    cancelDecodeLocked(*session);
+    // Cancelling a partially expanded lattice discards the incremental cache.
+    // Finish reusable append/backspace work, replacing just the waiting ticket.
+    // Session::apply still rejects the obsolete generation before publication.
+    const bool sharedEdit = running && request->session == session->runningTicket->session &&
+        request->resources == session->runningTicket->resources &&
+        request->lockedPrefix == session->runningTicket->lockedPrefix &&
+        request->requiredPrefix == session->runningTicket->requiredPrefix &&
+        request->committedRaw == session->runningTicket->committedRaw &&
+        request->raw.size() >= 8 && request->raw.compare(0, 8, session->runningTicket->raw, 0, 8) == 0;
+    if (running && (sharedEdit || continuousTailEdit(*session->runningTicket, *request))) {
+        session->completedTicket.reset();
+    } else {
+        cancelDecodeLocked(*session);
+    }
     const auto sequence = ++session->decodeSequence;
     session->pendingDecode = Session::DecodeRequest{
-        *request, std::move(decoder), session->autoCommit, sequence};
+        *request, std::move(decoder), session->autoCommit, sequence,
+        session->selfLearningEnabled ? session->learningMode : std::u16string{},
+        session->performanceDiagnostics.load() && !session->privateInput ? PerfClock::now() : PerfClock::time_point{}};
     startDecodeWorkerLocked(*session);
     session->decodeCv.notify_all();
     return sequence;
@@ -1168,7 +1332,8 @@ bool configureShortcut(
     bool mixedInput,
     bool autoCommit,
     bool selfLearning,
-    bool commonCharsetOnly) {
+    bool commonCharsetOnly,
+    const tiger::SentenceSettings& sentence) {
     auto session = findSession(handle);
     std::lock_guard<std::mutex> lock(session->mutex);
     cancelDecodeLocked(*session);
@@ -1192,10 +1357,25 @@ bool configureShortcut(
     // PC-style paging uses - / =; [ / ] stay available for Chinese brackets.
     config.pageKeys = 0;
     session->autoCommit = autoCommit;
+    const bool learningChanged = session->selfLearningEnabled != selfLearning;
     session->selfLearningEnabled = selfLearning;
-    if (session->sentenceLexicon &&
-        session->sentenceLexicon->charsetFiltered() != commonCharsetOnly) {
-        session->sentenceLexicon = session->sentenceLexicon->filtered(commonCharsetOnly);
+    const bool dictionaryChanged = session->sentence.commonCharacterLimit != sentence.commonCharacterLimit ||
+        session->sentence.fullCodeWhitelist != sentence.fullCodeWhitelist;
+    const bool selectionChanged = session->sentence.autoSelectMinCodeLength != sentence.autoSelectMinCodeLength;
+    session->sentence = sentence;
+    if (dictionaryChanged || selectionChanged) {
+        session->learningMode = sentenceLearningMode(sentence);
+    }
+    if (session->sentenceLexicon && (dictionaryChanged || selectionChanged || learningChanged ||
+        session->sentenceLexicon->charsetFiltered() != commonCharsetOnly)) {
+        if (dictionaryChanged) {
+            session->sentenceLexicon = std::make_shared<tiger::SentenceLexicon>(
+                session->sentenceDictionary, tiger::sentenceTopCharacters(sentence.commonCharacterLimit),
+                sentence.whitelist());
+        }
+        if (session->sentenceLexicon->charsetFiltered() != commonCharsetOnly) {
+            session->sentenceLexicon = session->sentenceLexicon->filtered(commonCharsetOnly);
+        }
         ++session->sentenceResources;
         session->decoder.reset();
         session->decoderResources = 0;
@@ -1203,7 +1383,7 @@ bool configureShortcut(
             session->queryDecoder = std::make_unique<tiger::SentenceDecoder>(
                 session->sentenceLexicon,
                 nullptr,
-                sentenceDecoderOptions(),
+                sentenceDecoderOptions(session->sentence),
                 session->supplement,
                 session->lexicalPrior);
             session->queries = makeQueries(session->queryDecoder.get());
@@ -1218,6 +1398,7 @@ void setPrivateInput(std::intptr_t handle, bool privateInput) {
     auto session = findSession(handle);
     std::lock_guard<std::mutex> lock(session->mutex);
     session->privateInput = privateInput;
+    if (privateInput) session->lastTrace = {};
 }
 
 bool setTraditionalMode(std::intptr_t handle, int mode) {
@@ -1266,6 +1447,7 @@ void setPerformanceDiagnostics(std::intptr_t handle, bool enabled) {
     std::lock_guard<std::mutex> lock(session->mutex);
     session->performanceDiagnostics.store(enabled, std::memory_order_relaxed);
     if (!enabled) {
+        session->lastTrace = {};
         session->performanceRequest.store(0, std::memory_order_relaxed);
         session->performance = {};
     }

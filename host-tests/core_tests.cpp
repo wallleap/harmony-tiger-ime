@@ -765,6 +765,15 @@ void testGroupedSentenceInput(const std::filesystem::path& directory) {
         "grouped learned candidate boundary");
     require(learnedCandidate->boundary->actualCode == u"qe",
         "grouped boundary keeps expanded actual code");
+    for (auto selector : {u"2",u";",u"'"}) {
+        require(engine.setCompositionGroups({u"qw",u"er",selector,u"qw",u"er"},2),
+            "grouped middle edit accepts rank selectors");
+        auto edited=engine.sentenceRequest().value();
+        require(edited.raw==groupedKey+selector+groupedKey,
+            "selector stays before the untouched group suffix");
+    }
+    require(!engine.setCompositionGroups({u"qw",u"!",u"er"},1),
+        "grouped editing rejects non-selector punctuation");
 }
 
 void testGroupedSentenceSearch(const std::filesystem::path& directory) {
@@ -878,6 +887,59 @@ void testSentenceIncrementalDecode(const std::filesystem::path& directory) {
     require(repeatedStats.lastPath == SentenceDecodeCachePath::ExactHit &&
         repeatedStats.exactHits == 1 && repeated.expandedStates == 0,
         "identical decode reuses the published result");
+    SentenceLearningEvent event;
+    event.id = "append-learning";
+    event.mode = u"append";
+    event.code = u"wet";
+    event.text = u"己";
+    event.levels = 1;
+    event.time = 1;
+    decoder.setLearning(SentenceLearningSnapshot::build({event}), event.mode);
+    std::u16string raw = u"qetqet";
+    require(!decoder.decode(raw, 20, true).learningAffected, "initial prefix is unlearned");
+    for (auto suffix : {u"wet", u"qet", u"wet", u"qet"}) {
+        raw += suffix;
+        const auto incremental = decoder.decode(raw, 20, true);
+        const auto full = decoder.decodeFull(raw, 20, true);
+        require(incremental.learningAffected && full.learningAffected, "learned append exercised");
+        requireSameDecode(incremental, full, "learned append matches full decode");
+        require(decoder.cacheStats().lastPath == SentenceDecodeCachePath::AppendReuse &&
+            incremental.expandedStates < full.expandedStates, "learned append avoids rebuilding prefix");
+    }
+    const auto stillLearned = decoder.decode(u"qetqetwet", 20, true);
+    require(stillLearned.learningAffected && stillLearned.expandedStates == 0 &&
+        decoder.cacheStats().lastPath == SentenceDecodeCachePath::BackspaceReuse,
+        "learned backspace retains earlier hit without rebuilding");
+    requireSameDecode(stillLearned, decoder.decodeFull(u"qetqetwet", 20, true), "retained hit matches full");
+    const auto shortened = decoder.decode(u"qetqet", 20, true);
+    require(shortened.expandedStates == 0, "removing last learning hit reuses prefix");
+    require(!shortened.learningAffected, "backspace removes learning influence");
+    requireSameDecode(shortened, decoder.decodeFull(u"qetqet", 20, true), "learned backspace matches full");
+    for (int mode : {0,1,2}) {
+        SentenceDecoderOptions rankOptions;
+        rankOptions.autoSelectMinCodeLength=0;
+        SentenceDecoder rankOnly(lexicon,nullptr,rankOptions);
+        auto hit=event;
+        hit.text=u"戊";
+        if(mode)rankOnly.setLearning(SentenceLearningSnapshot::build({hit}),hit.mode);
+        auto before=mode==1?u"wetqetqetqet":u"qetqetqetqet";
+        auto after=mode==1?u"wetqetqetwetqet":u"qetqetqetwetqet";
+        rankOnly.decode(before,20,true);
+        auto edited=rankOnly.decode(after,20,true);
+        auto reference=rankOnly.decodeFull(after,20,true);
+        requireSameDecode(edited,reference,"rank-only middle edit matches fresh decode");
+        require(edited.learningAffected==reference.learningAffected,"rank-only edit tracks learning");
+        if(mode!=2)require(rankOnly.cacheStats().lastPath==SentenceDecodeCachePath::MiddleReuse,
+            "rank-only middle edit reuses prefix when comparator stays fixed");
+    }
+    decoder.decode(u"qetqetwetqet",20,true);
+    for (auto edited : {u"qetqetwetwetqet", u"qetqetwetqet", u"qetqetqetqet"}) {
+        auto actual=decoder.decode(edited,20,true);
+        auto full=decoder.decodeFull(edited,20,true);
+        requireSameDecode(actual,full,"middle edit preserves full ranking and evidence");
+        require(actual.learningAffected==full.learningAffected && actual.expandedStates<full.expandedStates,
+            "middle edit reuses unchanged prefix and rolls back learned suffix");
+    }
     (void)initial;
 }
 
@@ -926,6 +988,164 @@ void testFivegramScoreCache(const std::filesystem::path& directory) {
         "score is identical after cache eviction");
 }
 
+void testSharedBoundaryMass(const std::filesystem::path& directory) {
+    const auto file = writeFixture(directory, prepareSentenceLexicon({
+        {u"ab", {u"甲"}}, {u"cd", {u"乙"}}, {u"abcd", {u"甲"}}, {u"ef", {u"丙"}}
+    }), u"history-split.tcd");
+    auto lexicon = std::make_shared<SentenceLexicon>(Dictionary::Open(file));
+    SentenceDecoder decoder(lexicon);
+    // "ab cd" and "abcd" reach offset 4 with different text lengths.
+    // Both affect boundary confidence even when "甲" is already committed.
+    const auto result = decoder.decode(u"abcdef", 20, true, u"甲");
+    require(result.candidates.size() == 2, "two paths cross the same raw boundary");
+    bool found = false;
+    for (const auto& p : result.earlyCommitEvidence.prefixes) {
+        if (p.text == u"甲乙" && p.rawLength == 4) {
+            require(p.boundaryClosed && p.share < 1 && p.boundaryShare == 1,
+                "include shorter competing path in live boundary mass");
+            found = true;
+        }
+    }
+    require(found, "live shared offset is retained");
+    require(decoder.competingBoundaryEnd(u"efabcd", 2, 4, 1) == 6,
+        "tail-only reachability returns absolute offset");
+}
+
+void testCommittedHistoryCost(const std::filesystem::path& directory) {
+    const auto file = writeFixture(directory, prepareSentenceLexicon({
+        {u"abc", {u"龘"}}, {u"def", {u"好"}}, {u"qet", {u"甲", u"𠀀", u"丙", u"丁"}}
+    }), u"committed-cost.tcd");
+    auto lexicon = std::make_shared<SentenceLexicon>(Dictionary::Open(file));
+    std::vector<std::string> tokens;
+    auto model = SentenceFivegram::Open(writeEmptyFivegram(directory, tokens));
+    SentenceDecoderOptions options;
+    options.canonicalIsolationFactor = 0;
+    options.preserveTruncatedEarlyCommitEvidence = true;
+    options.beamWidth = 64;
+    for (const int count : {50, 100, 200, 300}) {
+        SentenceDecoder decoder(lexicon, model, options);
+        std::u16string raw, committed;
+        for (int i = 0; i < count; ++i) {
+            raw += i % 2 ? u"abc" : u"def";
+            committed += i % 2 ? u"龘" : u"好";
+        }
+        const int offset = static_cast<int>(raw.size());
+        raw += u"defqetqetqetqet";
+        decoder.decode(raw, 20, true, committed);
+        decoder.retainCommittedHistory(raw, offset);
+        SentenceAutoCommit policy, referencePolicy;
+        for (int step = 0; step < 2; ++step) {
+            raw += step == 0 ? u"qet" : u"q";
+            SentenceDecodeMetrics metrics;
+            const auto live = decoder.decode(raw, 20, true, committed, {}, {}, &metrics);
+            const auto full = decoder.decodeFull(raw, 20, true);
+            require(decoder.cacheStats().lastPath == SentenceDecodeCachePath::AppendReuse,
+                "long committed history keeps incremental search");
+            require(live.confidencePool().size() == full.confidencePool().size() &&
+                live.candidates.size() == full.candidates.size(), "preserve complete scoring pool and visible menu");
+            require(step == 0 ? live.candidates.size() == 20 : live.earlyCommitEvidence.mergedIncompleteTail,
+                "complete and partial tails both provide evidence");
+            for (std::size_t i = 0; i < full.confidencePool().size(); ++i) {
+                const auto& a = live.confidencePool()[i];
+                const auto& b = full.confidencePool()[i];
+                require(a.text == b.text && a.finalScore == b.finalScore &&
+                    a.confidenceScore == b.confidenceScore, "history reuse preserves exact scores and order");
+            }
+            const auto& prefixes = live.earlyCommitEvidence.prefixes;
+            std::size_t index = 0;
+            for (const auto& p : full.earlyCommitEvidence.prefixes) {
+                if (p.text.size() <= committed.size()) continue;
+                require(index < prefixes.size(), "all live boundaries present");
+                const auto& q = prefixes[index++];
+                require(q.text == p.text && q.rawLength == p.rawLength && q.share == p.share &&
+                    q.baseShare == p.baseShare && q.boundaryShare == p.boundaryShare,
+                    "unchanged live prefix confidence");
+            }
+            require(index == prefixes.size(), "no historical prefixes in live evidence");
+            SentenceAutoCommitInput input;
+            input.enabled = input.matchingLexicon = true;
+            input.raw = raw;
+            input.committedRaw = offset;
+            input.committedText = committed;
+            const auto actual = policy.evaluate(input, live);
+            const auto expected = referencePolicy.evaluate(input, full);
+            require(actual.has_value() == expected.has_value() && (!actual ||
+                (actual->text == expected->text && actual->rawLength == expected->rawLength)),
+                "same automatic commit after prefix optimization");
+            if (step == 1) require(actual.has_value(), "stable live prefix commits");
+            std::cout << "history=" << count << " emit_us=" << metrics.emitMicros
+                      << " live_prefixes=" << index << std::endl;
+        }
+    }
+}
+
+void testBoundedSentenceHistory(const std::filesystem::path& directory) {
+    const auto file = writeFixture(directory, prepareSentenceLexicon({
+        {u"abc", {u"甲"}}, {u"def", {u"乙"}}, {u"qet", {u"丙", u"丁"}}
+    }), u"bounded-history.tcd");
+    auto lexicon = std::make_shared<SentenceLexicon>(Dictionary::Open(file));
+    std::vector<std::string> tokens;
+    auto model = SentenceFivegram::Open(writeEmptyFivegram(directory, tokens));
+    SentenceDecoder decoder(lexicon, model);
+    SentenceLearningEvent event;
+    event.id = "cross-commit"; event.mode = u"test"; event.time = 1; event.levels = 1;
+    event.code = u"defqet"; event.text = u"乙丁";
+    decoder.setLearning(SentenceLearningSnapshot::build({event}), event.mode);
+    SentenceSession session;
+    std::u16string input, text;
+    for (int i=0;i<50;++i) { input+=u"abcdef"; text+=u"甲乙"; }
+    session.start(input+u"qet", 1);
+    auto decode = [&] {
+        auto t = session.request().value();
+        auto r = decoder.decode(t.raw,20,true,t.requiredPrefix,t.lockedPrefix);
+        require(session.apply(t,std::move(r)), "bounded history applies");
+    };
+    decode();
+    require(session.commitPrefix(text, input.size()) == text, "commit long history exactly once");
+    const auto stale = session.request().value();
+    session.backspace();
+    auto reduced = session.request().value();
+    require(reduced.lockedPrefix && reduced.committedRaw <= 60 && session.liveRaw() == u"qe",
+        "long committed prefix reduced to bounded locked context");
+    require(!session.apply(stale, {}), "compaction rejects stale ticket");
+    decode();
+    session.append(u't');
+    decode();
+    const auto full = decoder.decodeFull(input+u"qet",20,true);
+    require(session.result().candidates.size()==full.candidates.size() && full.learningAffected &&
+        session.result().learningAffected, "cross-boundary learning survives compaction");
+    for (std::size_t i=0;i<full.candidates.size();++i) {
+        require(session.candidateText(i)==full.candidates[i].text.substr(text.size()) &&
+            session.result().candidates[i].learningScore==full.candidates[i].learningScore,
+            "compacted candidate order and learned scores match full");
+    }
+    require(decoder.memoryStatus().positions <= 64 && decoder.memoryStatus().boundaryNodes < 32,
+        "committed search nodes released");
+    require(session.commitCandidate(0)==full.candidates.front().text.substr(text.size()),
+        "manual selection never repeats committed text");
+    // Repeatedly confirm part of the live tail, keeping one character uncommitted.
+    session.start(u"abcdef",1);
+    for(int i=0;i<500;++i) {
+        decode();
+        auto ticket=session.request().value();
+        require(ticket.committedRaw<=72 && ticket.raw.size()<=78,
+            "committed history stays bounded over repeated edits");
+        const std::u16string next=i%2?u"乙":u"甲";
+        require(session.commitPrefix(ticket.requiredPrefix+next,ticket.committedRaw+3)==next,
+            "rolling commit emits only the new character");
+        for(auto c:std::u16string_view(i%2?u"def":u"abc"))session.append(c);
+    }
+    decode();
+    require(session.liveRaw()==u"abcdef" && session.candidateText(0)==u"甲乙",
+        "rolling context preserves final live suffix");
+    session.moveSelection(0,1,true);
+    require(session.appendAutomatic(u'q',true,0,{})==u"甲乙" && session.liveRaw()==u"q",
+        "tab confirmation rebases committed context before new input");
+    session.append(u'e');session.append(u't');decode();
+    require(session.result().learningAffected && session.request()->committedRaw<=54,
+        "learned edge crosses a rebased tab confirmation");
+}
+
 void testSentenceLongMemoryControl(const std::filesystem::path& directory) {
     const auto file = writeFixture(directory, prepareSentenceLexicon({
         {u"qet", {u"甲", u"乙", u"丙", u"丁"}}
@@ -950,6 +1170,18 @@ void testSentenceLongMemoryControl(const std::filesystem::path& directory) {
     require(shortRetained.discardedPositions > 0 &&
         shortRetained.positions < shortRaw.size(),
         "100-key committed history is discarded");
+
+    // Coalesced appends must reuse the retained frontier and preserve ranking.
+    const auto burstRaw = repeated(35);
+    const auto burst = decoder.decode(burstRaw, 20, true);
+    require(decoder.cacheStats().lastPath == SentenceDecodeCachePath::AppendReuse,
+        "three-key burst reuses long-sentence cache");
+    SentenceDecoder reference(lexicon, {}, options);
+    const auto rebuilt = reference.decode(burstRaw, 20, true);
+    require(burst.expandedStates < rebuilt.expandedStates && !burst.candidates.empty() &&
+        burst.candidates.size() == rebuilt.candidates.size(), "burst expands fewer states than full rebuild");
+    for (std::size_t i = 0; i < rebuilt.candidates.size(); ++i)
+        require(burst.candidates[i].text == rebuilt.candidates[i].text, "burst matches full ranking");
 
     const auto longRaw = repeated(100);
     decoder.decode(longRaw, 20, true);
@@ -1522,6 +1754,40 @@ void testBridgeSentenceLearningAndPrivacy(const std::filesystem::path& directory
     require(selected.handled, "bridge sentence selection");
     require(!selected.commit.empty(), "bridge sentence commit");
     require(tigerime::learningCount(handle) > 0, "bridge sentence learning persisted");
+    const auto stored = tigerime::learningCount(handle);
+    for (int key : {'A','B','C','D'}) sendBridgeKey(handle, key);
+    require(tigerime::snapshot(handle).candidates.front().commit == selected.commit,
+        "learned ranking active before toggle");
+    auto toggle = [&](bool enabled, bool background) {
+        require(tigerime::configureShortcut(handle, 4, 5, true, false, true, true,
+            true, false, true, enabled, false), "toggle sentence learning");
+        require(tigerime::sentenceDecodePending(handle), "learning toggle invalidates previous selection");
+        if (background) {
+            const auto seq = tigerime::requestSentenceDecode(handle);
+            require(seq && tigerime::waitSentenceDecode(handle, 5000), "settle learning toggle asynchronously");
+            const auto trace = tigerime::takeSentenceTrace(handle, seq);
+            require(trace.find(enabled ? "learn=1 hit=1" : "learn=0 hit=0") != std::string::npos &&
+                trace.find("decode=") != std::string::npos && trace.find("abcd") == std::string::npos,
+                "diagnostics show learning state without input");
+            require(tigerime::takeSentenceTrace(handle, seq).empty(), "consume diagnostics once");
+        } else {
+            require(tigerime::decodeSentence(handle), "settle learning toggle synchronously");
+        }
+        auto view = tigerime::snapshot(handle);
+        require(!view.candidates.empty() && view.raw == u"abcd" &&
+            view.candidates.front().commit == (enabled ? selected.commit : decoded.candidates.front().commit),
+            "learning toggle controls score lookup without losing raw");
+        require(tigerime::learningCount(handle) == stored, "learning toggle preserves records");
+    };
+    toggle(false, false);
+    tigerime::setPerformanceDiagnostics(handle, true);
+    toggle(true, true);
+    toggle(false, true);
+    toggle(true, false);
+    toggle(false, false);
+    require(tigerime::selectCandidate(handle, 1).handled && tigerime::learningCount(handle) == stored,
+        "disabled learning does not record corrections");
+    tigerime::cancel(handle);
     require(tigerime::clearLearning(handle), "bridge clear learning");
     require(tigerime::learningCount(handle) == 0, "bridge learning cleared");
     require(tigerime::setCompositionRaw(handle, u"ab"), "bridge set composition raw");
@@ -1542,6 +1808,14 @@ void testBridgeSentenceLearningAndPrivacy(const std::filesystem::path& directory
         "private sentence candidates");
     tigerime::selectCandidate(privateHandle, 1);
     require(tigerime::learningCount(privateHandle) == 0, "private input does not learn");
+    tigerime::setPerformanceDiagnostics(privateHandle, true);
+    sendBridgeKeyWithoutDecode(privateHandle, 'A');
+    auto privateSequence = tigerime::requestSentenceDecode(privateHandle);
+    require(privateSequence && tigerime::waitSentenceDecode(privateHandle, 5000),
+        "private async decode completed");
+    tigerime::setPrivateInput(privateHandle, false);
+    require(tigerime::takeSentenceTrace(privateHandle, privateSequence).empty(),
+        "private decode leaves no trace after leaving private input");
     tigerime::destroySession(privateHandle);
 
     std::u16string error;
@@ -1558,6 +1832,282 @@ void testBridgeSentenceLearningAndPrivacy(const std::filesystem::path& directory
         destroyedSessionRejected = true;
     }
     require(destroyedSessionRejected, "destroyed session rejects late access");
+}
+
+void testSkippedSentenceDecodes() {
+    for (int cursor : {4, 7, 9}) {
+        SentenceSession edit;
+        edit.start(u"abcdefghij",1);
+        auto observe=[&](int position) {
+            SentenceDecodeResult r;
+            r.earlyCommitEvidence.mergedIncompleteTail=true;
+            r.earlyCommitEvidence.prefixes.push_back({u"稳定",5,1,1,true,1});
+            require(edit.apply(*edit.request(),std::move(r)), "apply middle edit evidence");
+            return edit.tryAutoCommit(true,0,{},position);
+        };
+        require(!observe(10), "first middle observation waits");
+        auto old=edit.request().value();
+        auto changed=old.raw;
+        changed.insert(cursor-1,1,u'x');
+        require(edit.editLive(changed,cursor-1) && !edit.apply(old,{}), "reject pre-edit callback");
+        const auto commit=observe(cursor);
+        require(cursor==9 ? commit==u"稳定" : !commit, "commit only outside the protected caret region");
+        if(commit) {
+            require(edit.editLive(u"fghyzj",3) && edit.request()->requiredPrefix==u"稳定" &&
+                edit.request()->raw==u"abcdefghyzj", "edit retains previously committed codes");
+        }
+        const auto before=edit.request().value();
+        require(!edit.editLive(std::u16string(129,u'a'),1) && edit.request()->generation==before.generation &&
+            edit.request()->raw==before.raw, "oversized edit leaves ticket and composition unchanged");
+    }
+    SentenceSession moved;
+    moved.start(u"abcdefghij",1);
+    for(int n=0;n<2;++n) {
+        SentenceDecodeResult r;
+        r.earlyCommitEvidence.mergedIncompleteTail=true;
+        r.earlyCommitEvidence.prefixes.push_back({u"保护",5,1,1,true,1});
+        require(moved.apply(*moved.request(),std::move(r)), "apply caret move observation");
+        require(!moved.tryAutoCommit(true,0,{},6),"cursor move during decode protects composition");
+        if(!n)moved.append(u'k');
+    }
+    require(moved.tryAutoCommit(true,0,{},11)==u"保护","moving back to end allows stable prefix");
+    SentenceSession learned;
+    auto observeLearned = [&](double base) {
+        SentenceDecodeResult result;
+        result.learningAffected = true;
+        auto& e = result.earlyCommitEvidence;
+        e.confidenceTruncated = e.mergedIncompleteTail = true;
+        e.prefixes.push_back({u"测试", 5, 1, 1, true, base});
+        require(learned.apply(*learned.request(), std::move(result)), "apply learned evidence");
+        return learned.tryAutoCommit(true);
+    };
+    for (double base : {0.998, std::numeric_limits<double>::quiet_NaN(), 0.999}) {
+        learned.start(u"abcdefgh", 1);
+        require(!observeLearned(base), "learned evidence needs confirmation");
+        require(!learned.appendAutomatic(u'x', true, 0, {}), "stale learning cannot commit");
+        auto commit = observeLearned(base);
+        require(base >= .999 ? commit == u"测试" : !commit, "learned truncation requires strong explicit base mass");
+    }
+    learned.start(std::u16string(128, u'a'), 1);
+    require(!learned.append(u'b') && learned.liveRaw().size() == 128, "full live buffer blocks more codes");
+    learned.backspace();
+    require(learned.append(u'b') && learned.liveRaw().back() == u'b', "backspace restores input at limit");
+    // Only completed decodes contribute. Simulate a worker that coalesces keys.
+    for (int step : {1, 2, 3, 4}) {
+        for (bool truncated : {false, true}) {
+            SentenceSession session;
+            session.start(u"abcdefgh", 1);
+            auto observe = [&](int boundary) {
+                SentenceDecodeResult result;
+                auto& evidence = result.earlyCommitEvidence;
+                evidence.confidenceTruncated = truncated;
+                evidence.mergedIncompleteTail = true;
+                evidence.prefixes.push_back({u"延迟", boundary, 1, 1, true, 1});
+                require(session.apply(*session.request(), std::move(result)), "apply burst evidence");
+                return session.tryAutoCommit(true);
+            };
+            auto type = [&]() {
+                for (int i = 0; i < step; ++i)
+                    require(!session.appendAutomatic(u'x', true, 0, {}), "pending keys add no evidence");
+            };
+            require(!observe(5), "first observation alone is insufficient");
+            type();
+            const auto commit = observe(5);
+            require(step <= 3 ? commit == u"延迟" : !commit, "bound evidence reuse across skipped decodes");
+            session.start(u"abcdefgh", 1);
+            require(!observe(5), "restart clears evidence");
+            type();
+            require(!observe(4), "changed segmentation cannot inherit evidence");
+            session.backspace();
+            type();
+            require(!observe(4), "backspace breaks observation continuity");
+        }
+    }
+}
+
+void testSentenceCommitPolicy(const std::filesystem::path& directory) {
+    std::vector<std::string> tokens;
+    auto model = SentenceFivegram::Open(writeEmptyFivegram(directory, tokens));
+    auto file = writeFixture(directory, prepareSentenceLexicon({
+        {u"abc", {u"我"}}, {u"qet", {u"甲", u"乙", u"丙", u"丁", u"戊"}}, {u"bc", {u"好"}}
+    }), u"commit-policy.tcd");
+    auto lexicon = std::make_shared<SentenceLexicon>(Dictionary::Open(file));
+    SentenceDecoderOptions options;
+    options.preserveTruncatedEarlyCommitEvidence = true;
+    options.emittedCharacterReward = 2;
+    options.wholeInputSingleCharacterReward = 5;
+    options.canonicalIsolationFactor = 0;
+    SentenceDecoder decoder(lexicon, model, options);
+    SentencePathQueries queries;
+    queries.complete = [&](auto raw, auto prefix, auto excluded, bool grouped, auto locked) {
+        return decoder.hasCompleteCandidate(raw, prefix, excluded, grouped, locked);
+    };
+    queries.properPrefix = [&](auto raw) { return decoder.isProperCodePrefix(raw); };
+    queries.competingBoundaryEnd = [&](auto raw, int start, int end, int length) {
+        return decoder.competingBoundaryEnd(raw, start, end, length);
+    };
+    for (int minimum : {1, 2}) {
+        SentenceSession session;
+        session.setMinimumCommitCharacters(minimum);
+        session.start(u"abcqetqetqetqetqet", 1);
+        auto decode = [&]() {
+            auto ticket = session.request().value();
+            auto result = decoder.decode(ticket.raw, 20, true, ticket.requiredPrefix, ticket.lockedPrefix);
+            require(result.earlyCommitEvidence.confidenceTruncated, "fixture exceeds search width");
+            require(session.apply(ticket, std::move(result)), "apply truncated evidence");
+            return session.tryAutoCommit(true, 0, queries);
+        };
+        require(!decode() && !session.tryAutoCommit(true, 0, queries), "one generation counts once");
+        require(!session.appendAutomatic(u'a', true, 0, queries), "old truncated result cannot commit");
+        auto commit = decode();
+        require(minimum == 1 ? commit == u"我" : !commit, "current strong evidence respects minimum");
+        session.start(u"abc", 1);
+        require(session.apply(*session.request(), decoder.decode(u"abc", 20, true)), "short unique");
+        auto shortcut = session.appendAutomatic(u'b', true, 0, queries);
+        require(minimum == 1 ? shortcut == u"我" : !shortcut, "empty code respects minimum");
+        session.start(u"abc", 1);
+        require(session.apply(*session.request(), decoder.decode(u"abc", 20, true)), "retained tail fixture");
+        require(!session.appendAutomatic(u'b', true, 3, queries), "shortcut retains configured tail");
+        session.start(u"abc", 1);
+        require(session.apply(*session.request(), decoder.decode(u"abc", 20, true)), "manual fixture");
+        require(session.commitCandidate(0) == u"我", "manual selection bypasses minimum");
+    }
+    SentenceLearningEvent event;
+    event.id = "learned-commit";
+    event.mode = u"test";
+    event.code = u"abc";
+    event.text = u"我";
+    event.levels = 1;
+    event.time = 1;
+    decoder.setLearning(SentenceLearningSnapshot::build({event}), event.mode);
+    SentenceSession session;
+    session.start(u"abcqetqetqetqetqet", 1);
+    for (int round = 0; round < 2; ++round) {
+        const auto ticket = session.request().value();
+        auto result = decoder.decode(ticket.raw, 20, true);
+        require(result.learningAffected && result.earlyCommitEvidence.confidenceTruncated,
+            "fivegram learned truncation exercised");
+        require(session.apply(ticket, std::move(result)), "apply learned fivegram snapshot");
+        auto commit = session.tryAutoCommit(true, 0, queries);
+        require(round ? commit == u"我" : !commit, "stable fivegram prefix survives learning");
+        if (!round) require(!session.appendAutomatic(u'a', true, 0, queries), "no stale learned commit");
+    }
+}
+
+void testLiveSentenceSettings(const std::filesystem::path& directory) {
+    const auto main=writeFixture(directory,buildImportedLexicon(parseLexiconRows(u"我\two\t100\n",false)),u"live-main.tcd");
+    const auto dict=writeFixture(directory,prepareSentenceLexicon({
+        {u"qet",{u"甲",u"乙"}},{u"wet",{u"丙"}}
+    }),u"live-settings.tcd");
+    for(int minimum:{0,3,4}) {
+        auto h=tigerime::createSession(main.string(),dict.string(),{},{},{});
+        SentenceSettings s;
+        s.autoSelectMinCodeLength=minimum;
+        auto configure=[&](bool learn){
+            require(tigerime::configureShortcut(h,4,5,true,false,true,true,true,false,true,learn,false,s),
+                "configure live sentence");
+        };
+        configure(true);
+        for(int k:{81,69,84,9})sendBridgeKey(h,k);
+        require(sendBridgeKey(h,'W').commit==u"乙","tab confirms alternate before changing settings");
+        sendBridgeKey(h,'E');sendBridgeKey(h,'T');
+        for(bool learn:{false,true}) {
+            if(learn)s.autoSelectMinCodeLength=minimum==0?4:0;
+            configure(learn);
+            auto seq=tigerime::requestSentenceDecode(h);
+            require(seq && tigerime::waitSentenceDecode(h,5000),"refresh live options");
+            const auto view=tigerime::snapshot(h);
+            require(view.raw==u"wet" && !view.candidates.empty() && view.candidates.front().commit==u"丙",
+                "changing settings keeps confirmed alternate and valid tail");
+        }
+        require(sendBridgeKey(h,190).commit==u"丙。","punctuation never leaks raw after resource switch");
+        tigerime::destroySession(h);
+    }
+}
+
+void testBridgeSentencePreferences(const std::filesystem::path& directory) {
+    const auto main = writeFixture(directory,
+        buildImportedLexicon(parseLexiconRows(u"我\two\t100\n", false)), u"prefs-main.tcd");
+    const auto dict = writeFixture(directory, prepareSentenceLexicon({
+        {u"abc", {u"甲"}}, {u"wo", {u"我"}}, {u"wxyz", {u"我"}},
+        {u"def", {u"乙", u"丙"}}
+    }), u"prefs-sentence.tcd");
+    const auto handle = tigerime::createSession(main.string(), dict.string(), {}, {}, {});
+    SentenceSettings settings;
+    auto configure = [&]() {
+        require(tigerime::configureShortcut(handle, 4, 5, true, false, true, true,
+            true, false, true, false, false, settings), "apply sentence preferences");
+    };
+    configure();
+    sendBridgeKeyWithoutDecode(handle, 'A');
+    tigerime::setPerformanceDiagnostics(handle,true);
+    tigerime::setDecodeDelayForTests(handle,30);
+    require(tigerime::setCompositionRaw(handle,u"abcabcabcabc") && tigerime::decodeSentence(handle),
+        "prepare middle edit cache");
+    require(tigerime::setCompositionRaw(handle,u"abcabcabcabxc",11),"first insertion before last code");
+    const auto obsolete=tigerime::requestSentenceDecode(handle);
+    require(tigerime::setCompositionRaw(handle,u"abcabcabcabdefc",11),"replace live suffix while worker runs");
+    const auto latest=tigerime::requestSentenceDecode(handle);
+    require(latest>obsolete && tigerime::waitSentenceDecode(handle,5000),"coalesced middle edit settles");
+    require(tigerime::takeSentenceAutoCommit(handle,obsolete,0).empty() &&
+        tigerime::snapshot(handle).raw==u"abcabcabcabdefc","only the latest middle edit is visible");
+    require(tigerime::takeSentenceTrace(handle,latest).find("path=6 ")!=std::string::npos,
+        "background middle edit reuses prefix");
+    require(!tigerime::setCompositionRaw(handle,std::u16string(129,u'a'),1) &&
+        tigerime::snapshot(handle).raw==u"abcabcabcabdefc","native bridge rejects overlong insertion");
+    tigerime::setDecodeDelayForTests(handle,0);
+    tigerime::setPerformanceDiagnostics(handle,false);
+    enum Case { Normal, MinimumTwo, RetainFour, Stale, Disabled, TwoCharacters };
+    for (Case mode : {Normal, MinimumTwo, RetainFour, Stale, Disabled, TwoCharacters}) {
+        settings.minimumCommitCharacters = mode == MinimumTwo || mode == TwoCharacters ? 2 : 1;
+        settings.minimumRetainedRaw = mode == RetainFour ? 4 : 0;
+        configure();
+        if (mode == Disabled) {
+            require(tigerime::configureShortcut(handle, 4, 5, true, false, true, true,
+                true, false, false, false, false, settings), "disable auto commit");
+        }
+        const auto raw = mode == TwoCharacters ? u"abcabcab" : u"abcab";
+        require(tigerime::setCompositionRaw(handle, raw) && tigerime::decodeSentence(handle),
+            "prepare prefix using synchronous fallback");
+        require(tigerime::takeSentenceAutoCommit(handle, 0).empty(), "first evidence only");
+        sendBridgeKeyWithoutDecode(handle, 'C');
+        auto sequence = tigerime::requestSentenceDecode(handle);
+        require(sequence && tigerime::waitSentenceDecode(handle, 5000), "asynchronous prefix ready");
+        require(tigerime::takeSentenceAutoCommit(handle, sequence + 1).empty(), "ignore wrong callback");
+        if (mode == Stale) {
+            require(tigerime::setCompositionRaw(handle, u"def"), "replace composition before delivery");
+        }
+        auto commit = tigerime::takeSentenceAutoCommit(handle, sequence);
+        require(tigerime::takeSentenceTrace(handle, sequence).empty(), "diagnostics off by default");
+        const auto expected = mode == Normal ? u"甲" : mode == TwoCharacters ? u"甲甲" : u"";
+        require(commit == expected, "bridge prefix policy and stale ticket");
+        require(tigerime::takeSentenceAutoCommit(handle, sequence).empty(), "consume prefix once");
+        const auto remaining = mode == Normal || mode == TwoCharacters ? u"abc" : mode == Stale ? u"def" : u"abcabc";
+        require(tigerime::snapshot(handle).raw == remaining,
+            "preserve uncommitted encoding");
+    }
+    auto candidateCount = [&]() {
+        require(tigerime::sentenceDecodePending(handle) && tigerime::decodeSentence(handle),
+            "changed dictionary or selection triggers decode");
+        return tigerime::snapshot(handle).candidates.size();
+    };
+    require(tigerime::setCompositionRaw(handle, u"wxyz"), "full code");
+    require(candidateCount() == 0, "high-frequency restriction");
+    settings.fullCodeWhitelist = u"我";
+    configure();
+    require(candidateCount() == 1, "custom whitelist permits full code");
+    settings.fullCodeWhitelist.clear();
+    configure();
+    require(candidateCount() == 0, "explicit empty whitelist");
+    settings.commonCharacterLimit = 0;
+    configure();
+    require(candidateCount() == 1, "unlimited high-frequency setting");
+    require(tigerime::setCompositionRaw(handle, u"abcdef"), "compound with duplicate");
+    require(candidateCount() == 2, "three-code automatic selection");
+    settings.autoSelectMinCodeLength = 0;
+    configure();
+    require(candidateCount() == 1, "disable automatic selection");
+    tigerime::destroySession(handle);
 }
 
 void testBridgeSentenceCharsetToggle(const std::filesystem::path& directory) {
@@ -1690,8 +2240,8 @@ void testBridgeBackgroundDecode(const std::filesystem::path& directory) {
         "background final candidates match sync");
     require(!actual.sentenceDecodePending, "background latest result is current");
 
-    // Rapid requests must keep only the latest state. The controlled delay
-    // forces the first task to be cancelled while the queue replaces later ones.
+    // Continuous appends may finish an older computation for cache reuse,
+    // but only the newest pending request may publish candidates.
     tigerime::cancel(asyncHandle);
     const std::u16string rapid = u"abcdabcdabcdabcdabcdabcdabcdabcdabcdabcd"
         u"abcdabcdabcdabcdabcdabcdabcdabcdabcdabcd"
@@ -1956,6 +2506,9 @@ int main() {
         testGroupedSentenceSearch(temp);
         testSentenceIncrementalDecode(temp);
         testFivegramScoreCache(temp);
+        testSharedBoundaryMass(temp);
+        testCommittedHistoryCost(temp);
+        testBoundedSentenceHistory(temp);
         testSentenceLongMemoryControl(temp);
         testSentenceSearchWidthComparison(temp);
         testGroupedLearningDiffUsesExpandedCode();
@@ -1966,6 +2519,10 @@ int main() {
         testBridgeTraditionalInput(temp);
         testBridgeGroupedInput(temp);
         testBridgeSentenceLearningAndPrivacy(temp);
+        testSkippedSentenceDecodes();
+        testSentenceCommitPolicy(temp);
+        testLiveSentenceSettings(temp);
+        testBridgeSentencePreferences(temp);
         testBridgeSentenceCharsetToggle(temp);
         testBridgeBackgroundDecode(temp);
         testBridgePerformanceMetrics(temp);

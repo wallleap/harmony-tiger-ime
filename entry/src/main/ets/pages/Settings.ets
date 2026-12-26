@@ -418,7 +418,7 @@ struct Settings {
     Column() {
       SettingsLinkRow({
         title: '整句输入',
-        subtitle: '自动上屏与整句自学习',
+        subtitle: '提前上屏、自动选重、组句与自学习',
         icon: $r('app.media.ic_sentence_line'),
         tint: $r('app.color.settings_purple_fg'),
         iconBackground: $r('app.color.settings_purple_bg'),

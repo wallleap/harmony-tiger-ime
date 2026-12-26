@@ -1,3 +1,4 @@
+import { SentencePreferences } from '../components/SentencePreferences';
 import { drawing } from '@kit.ArkGraphics2D';
 import { mediaquery } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -154,6 +155,10 @@ const PHRASE_CANDIDATE_LIMIT = 5;
 const EMPTY_PHRASE_CANDIDATES: PhraseItemView[] = [];
 const KEY_RADIUS = 7;
 const KEY_SWIPE_THRESHOLD = 10;
+const CURSOR_SWIPE_THRESHOLD = 20;
+function startsCursorSwipe(dx: number, dy: number): boolean {
+  return Math.abs(dx) >= CURSOR_SWIPE_THRESHOLD && Math.abs(dx) >= Math.abs(dy) * 1.5;
+}
 const KEY_FAST_SWIPE_SPEED = 300;
 const KEY_SWIPE_SPEED_SAMPLE_MS = 80;
 const HORIZONTAL_SWIPE_STEP = 12;
@@ -887,8 +892,9 @@ struct KeyCap {
             }
             return;
           }
-          if (Math.abs(deltaX) >= KEY_SWIPE_THRESHOLD &&
-            Math.abs(deltaX) > verticalDistance) {
+          if (this.horizontalSwipeEnabled ?
+            (Math.abs(deltaX) >= KEY_SWIPE_THRESHOLD && Math.abs(deltaX) > verticalDistance) :
+            startsCursorSwipe(deltaX, deltaY)) {
             this.cancelRepeatTimers();
             this.activeSwipeDirection = '';
             this.hideGestureBubble();
@@ -1546,6 +1552,7 @@ struct ImePanel {
   private readonly symbolPanelRowsCache: Map<number, string[][]> = new Map<number, string[][]>();
   private candidateSwipeStart?: CandidateSwipeStart;
   private candidatePageGestureHandled: boolean = false;
+  private sentenceLimitNotified: boolean = false;
   private annotationCacheMode: number = -1;
   private annotationCacheSettings: ImeSettings | null = null;
   private readonly annotationCache: Map<string, string> = new Map<string, string>();
@@ -1755,7 +1762,7 @@ struct ImePanel {
       while (Math.abs(x - this.panelCursorLastStepX) >= HORIZONTAL_SWIPE_STEP) {
         const direction = x > this.panelCursorLastStepX ? 1 : -1;
         this.panelCursorLastStepX += direction * HORIZONTAL_SWIPE_STEP;
-        this.controller()?.moveCursor(direction);
+        this.controller()?.moveCursor(direction, true);
         triggerKeyHaptic();
       }
       return;
@@ -1766,14 +1773,14 @@ struct ImePanel {
     }
     const deltaX = x - this.panelCursorTouchStartX;
     const deltaY = event.touches[0].y - this.panelCursorTouchStartY;
-    if (Math.abs(deltaX) < KEY_SWIPE_THRESHOLD || Math.abs(deltaX) <= Math.abs(deltaY)) {
+    if (!startsCursorSwipe(deltaX, deltaY)) {
       return;
     }
     this.panelCursorSwipeActive = true;
     this.startSwipeFeedback('滑动移动光标');
     const direction = deltaX > 0 ? 1 : -1;
-    this.panelCursorLastStepX = this.panelCursorTouchStartX + direction * HORIZONTAL_SWIPE_STEP;
-    this.controller()?.moveCursor(direction);
+    this.panelCursorLastStepX = x;
+    this.controller()?.moveCursor(direction, true);
     triggerKeyHaptic();
   }
 
@@ -2285,6 +2292,11 @@ struct ImePanel {
   }
 
   onCandidateSnapshotChanged(): void {
+    const atLimit = this.isSentenceMode() && this.snapshot.raw.length >= 128;
+    if (atLimit && !this.sentenceLimitNotified) {
+      this.showToast('编码已达 128 码，请选词上屏或退格后继续');
+    }
+    this.sentenceLimitNotified = atLimit;
     if (this.nineKeyQuickSymbolsVisible) {
       this.nineKeyQuickSymbolsVisible = false;
     }
@@ -2294,7 +2306,8 @@ struct ImePanel {
     if (controller !== null) {
       controller.completeCandidateDisplay(
         this.snapshot.raw.length,
-        this.snapshot.allCandidates.length
+        this.snapshot.allCandidates.length,
+        this.snapshot.version
       );
     }
     if (this.snapshot.raw.length > 0 || this.hasCandidateContent()) {
@@ -2458,6 +2471,15 @@ struct ImePanel {
   @Builder
   CompositionCode(height: number, topPadding: number, rightPadding: number, leftPadding: number = 0) {
     Row() {
+      if (this.isSentenceMode() && this.snapshot.raw.length >= 128) {
+        Text('已满，请选词或退格')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.keyboardColor($r('app.color.brand_primary')))
+          .margin({ right: 6 })
+          .maxLines(1)
+          .flexShrink(0)
+      }
       Text(this.compositionBeforeCursor())
         .fontSize(12)
         .lineHeight(COMPOSITION_ROW_HEIGHT)
@@ -10402,25 +10424,13 @@ struct ImePanel {
     Scroll() {
       Column() {
         Column() {
-          SettingSwitchRow({
-            title: '整句自动上屏',
-            subtitle: '模型判定整句可确定时自动提交',
-            isOn: this.settings.autoCommit,
-            onToggle: (value: boolean) => {
-              this.updateBoolean('autoCommit', value);
-            }
-          })
-          Divider()
-            .color($r('app.color.divider'))
-            .strokeWidth(1)
-            .margin({ left: 16, right: 16 })
-          SettingSwitchRow({
-            title: '整句自学习',
-            subtitle: '根据你的选词调整后续整句候选',
-            isOn: this.settings.selfLearning,
-            onToggle: (value: boolean) => {
-              this.updateBoolean('selfLearning', value);
-            }
+          SentencePreferences({
+            settings: this.settings,
+            inKeyboard: true,
+            onToggle: (name: string, value: boolean) => this.updateBoolean(name, value),
+            onNumber: (name: string, value: number) => this.controller()?.setSettingNumber(name, value),
+            onOpenApp: () => this.controller()?.openMainApp('pages/PreferenceSettings', 'sentence'),
+            onReset: () => this.controller()?.resetSentenceSettings()
           })
         }
         .width('100%')
@@ -10744,7 +10754,7 @@ struct ImePanel {
         Column() {
           SettingSwitchRow({
             title: '整句自学习',
-            subtitle: '关闭后不再记录新的选词偏好',
+            subtitle: '关闭后暂停学习和使用选词偏好，已有记录会保留',
             isOn: this.settings.selfLearning,
             onToggle: (value: boolean) => {
               this.updateBoolean('selfLearning', value);

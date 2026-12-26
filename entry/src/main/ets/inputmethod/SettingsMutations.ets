@@ -1,4 +1,4 @@
-import { cloneSettings, ImeSettings, normalizeSettings } from './ImeTypes';
+import { cloneSettings, DEFAULT_SETTINGS, ImeSettings, normalizeSettings } from './ImeTypes';
 
 export function withBooleanSetting(current: ImeSettings, name: string, value: boolean): ImeSettings | null {
   const next = cloneSettings(current);
@@ -54,12 +54,32 @@ export function withNumberSetting(current: ImeSettings, name: string, value: num
   const next = cloneSettings(current);
   if (name === 'maxCodeLength') {
     next.maxCodeLength = value;
+  } else if (name === 'minimumRetainedRaw') {
+    next.minimumRetainedRaw = value;
+  } else if (name === 'minimumCommitCharacters') {
+    next.minimumCommitCharacters = value;
+  } else if (name === 'autoSelectMinCodeLength') {
+    next.autoSelectMinCodeLength = value;
+  } else if (name === 'commonCharacterLimit') {
+    next.commonCharacterLimit = value;
   } else if (name === 'pageSize') {
     next.pageSize = value;
   } else {
     return null;
   }
   return normalizeSettings(next);
+}
+
+export function withSentenceDefaults(current: ImeSettings): ImeSettings {
+  const next = cloneSettings(current);
+  next.minimumRetainedRaw = DEFAULT_SETTINGS.minimumRetainedRaw;
+  next.minimumCommitCharacters = DEFAULT_SETTINGS.minimumCommitCharacters;
+  next.autoSelectMinCodeLength = DEFAULT_SETTINGS.autoSelectMinCodeLength;
+  next.commonCharacterLimit = DEFAULT_SETTINGS.commonCharacterLimit;
+  next.fullCodeWhitelist = DEFAULT_SETTINGS.fullCodeWhitelist;
+  next.autoCommit = DEFAULT_SETTINGS.autoCommit;
+  next.selfLearning = DEFAULT_SETTINGS.selfLearning;
+  return next;
 }
 
 export function withCommentOrder(current: ImeSettings, temporary: boolean, order: string[]): ImeSettings {

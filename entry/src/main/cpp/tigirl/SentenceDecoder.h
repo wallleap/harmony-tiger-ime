@@ -36,6 +36,12 @@ struct SentencePathBoundary {
 struct SentenceLockedPrefix {
     std::u16string rawCode,text;
     std::shared_ptr<const SentencePathBoundary> boundary;
+    // Automaton state before the retained text. Never replay a graph index
+    // against a different resource or reuse scores from a changed snapshot.
+    int supplementStart=0;
+    std::weak_ptr<const MappedSentenceSupplement> supplement;
+    std::weak_ptr<const SentenceLearningSnapshot> learning;
+    std::u16string learningMode;
 };
 struct SentenceCandidate {
     std::u16string text,segmentedCode;
@@ -75,7 +81,7 @@ struct SentenceDecoderMemory {
     std::size_t peakPositions=0,peakStates=0,peakBoundaryNodes=0;
 };
 enum class SentenceDecodeCachePath : unsigned {
-    None,ExactHit,ResultReuse,AppendReuse,BackspaceReuse,FullRebuild
+    None,ExactHit,ResultReuse,AppendReuse,BackspaceReuse,FullRebuild,MiddleReuse
 };
 enum class SentenceDecodeRebuildReason : unsigned {
     None,NoPrevious,InvalidRaw,LockedPrefix,BeamWidth,LearningAffected,

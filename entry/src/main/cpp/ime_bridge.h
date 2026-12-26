@@ -1,5 +1,6 @@
 #pragma once
 
+#include "tigirl/SentenceSettings.h"
 #include <cstdint>
 #include <cstddef>
 #include <functional>
@@ -110,8 +111,10 @@ KeyOutcome selectCandidateChecked(
     std::uint64_t version,
     const std::u16string& expectedCommit);
 KeyOutcome setChinese(std::intptr_t handle, bool chinese);
-bool setCompositionRaw(std::intptr_t handle, const std::u16string& raw);
-bool setCompositionGroups(std::intptr_t handle, const std::vector<std::u16string>& groups);
+bool setCompositionRaw(std::intptr_t handle, const std::u16string& raw, int editStart=-1);
+bool setCompositionGroups(std::intptr_t handle, const std::vector<std::u16string>& groups, int editStart=-1);
+std::string takeSentenceTrace(std::intptr_t handle, std::uint64_t sequence);
+std::u16string takeSentenceAutoCommit(std::intptr_t handle, std::uint64_t sequence, int liveCursor=-1);
 bool decodeSentence(std::intptr_t handle);
 bool sentenceDecodePending(std::intptr_t handle);
 // Queue the latest background decode. No more than one request is retained
@@ -158,7 +161,8 @@ bool configureShortcut(
     bool mixedInput,
     bool autoCommit,
     bool selfLearning,
-    bool commonCharsetOnly);
+    bool commonCharsetOnly,
+    const tiger::SentenceSettings& sentence = {});
 
 void setPrivateInput(std::intptr_t handle, bool privateInput);
 bool setTraditionalMode(std::intptr_t handle, int mode);

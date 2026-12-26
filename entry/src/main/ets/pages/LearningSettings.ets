@@ -174,7 +174,7 @@ struct LearningSettings {
             Column() {
               SettingsSwitchRow({
                 title: '整句自学习',
-                subtitle: '关闭后不再记录新的选词偏好，已有记录会保留',
+                subtitle: '关闭后暂停学习和使用选词偏好，已有记录会保留',
                 isOn: this.settings.selfLearning,
                 onToggle: (value: boolean) => {
                   this.toggleLearning(value);
